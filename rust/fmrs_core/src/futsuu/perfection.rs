@@ -1719,12 +1719,55 @@ pub(crate) fn refine_short_tsume_pv_if_needed<P: PositionBackend>(
 
         let mut spliced = false;
         for &(ply, ref and_pos, pv_ev, rem_next, cur_is_futile) in and_nodes.iter().rev() {
-            if cur_is_futile {
-                continue;
-            }
             let checker_dest = pv[ply - 1].dest();
             scratch.clear();
             let (evs, _, invalid_flag) = and_pos.generate_evasion(&mut scratch);
+            if cur_is_futile {
+                // A futile interposition on the PV does not make its siblings futile.
+                // Re-solve the root if another defense may outlast it, since that can
+                // change which checking move is shortest.
+                let has_real_evasion = evs.iter().flat_map(|it| it.all_moves()).any(|emv| {
+                    emv != pv_ev
+                        && ((!emv.is_drop()
+                            && (emv.dest() == checker_dest
+                                || (and_pos.board_at(emv.prev_pos as usize) & 15) == SOU))
+                            || !is_constructive_futile_inter_ev(and_pos, emv, &mut scratch, 0))
+                });
+                if !has_real_evasion {
+                    continue;
+                }
+                // A deep proof can use the budget before it finds a much shorter
+                // mate, especially when the checking ray permits many drops.
+                for cap in [7, 13] {
+                    bnd.clear_for_root();
+                    let (shortest, nodes) =
+                        bnd.prove_tsume_mate_within(&froot, cap, None, false, 16_384);
+                    *extra_nodes += nodes;
+                    let Some(steps) = shortest.filter(|_| !bnd.suspended) else {
+                        continue;
+                    };
+                    let mut witnesses = HashMap::new();
+                    bnd.extract_witness_map(&froot, steps, None, root_tn, &mut witnesses);
+                    let Some(line) = extract_witness_line(
+                        &froot, root_tn, steps as usize, &witnesses, false, &mut scratch,
+                    ) else {
+                        continue;
+                    };
+                    let Some((line, measured)) =
+                        validate_and_measure_mate_line(&froot, &line, &mut scratch)
+                    else {
+                        continue;
+                    };
+                    if measured != steps as usize {
+                        continue;
+                    }
+                    *redundant = unused_atk_pieces_effective(&froot, &line, root_tn) > 0;
+                    *mate_steps = steps;
+                    *pv = line;
+                    return;
+                }
+                continue;
+            }
             let mut best_longer: Option<(u16, bool, Move, Vec<Move>)> = None;
 
             for it in &evs {
