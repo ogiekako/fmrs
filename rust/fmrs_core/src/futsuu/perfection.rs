@@ -2202,7 +2202,7 @@ pub fn resolve_alt_check_sound(
                         let shadow_probe_b = eff_max_b.min(8_192);
                         // 1. Check for any shadowed `< rem_sh - 2` (`<= rem_sh - 4`) EarlyShortcut (clean or redundant)!
                         if rem_sh >= 5 {
-                            let (any4_opt, a_nodes) = bounded.prove_tsume_mate_within(
+                            let (mut any4_opt, a_nodes) = bounded.prove_tsume_mate_within(
                                 &slot.next_or,
                                 rem_sh - 4,
                                 slot.init_undef_drop,
@@ -2210,6 +2210,35 @@ pub fn resolve_alt_check_sound(
                                 shadow_probe_b,
                             );
                             *nodes_acc += a_nodes;
+                            if any4_opt.is_none() && require_exact_disproof {
+                                let (dis4, d4_nodes) = bounded.disprove_within(
+                                    &slot.next_or,
+                                    rem_sh - 4,
+                                    slot.init_inter_sq,
+                                    eff_max_b,
+                                );
+                                *nodes_acc += d4_nodes;
+                                if dis4 == Some(false) && eff_max_b > shadow_probe_b {
+                                    // `DisproveNoStall` found a `<= rem_sh - 4` no-stall mate path;
+                                    // retry constructive Tsume mate proof with full `eff_max_b` budget.
+                                    let (full_any4, fa_nodes) = bounded.prove_tsume_mate_within(
+                                        &slot.next_or,
+                                        rem_sh - 4,
+                                        slot.init_undef_drop,
+                                        false,
+                                        eff_max_b,
+                                    );
+                                    *nodes_acc += fa_nodes;
+                                    any4_opt = full_any4;
+                                }
+                                if any4_opt.is_none() && dis4 != Some(true) {
+                                    if is_final_tier {
+                                        return Err(());
+                                    }
+                                    phase_all_solved = false;
+                                    continue;
+                                }
+                            }
                             if let Some(ash) = any4_opt {
                                 min_any_sh = ash;
                                 bounded.extract_witness_map(
@@ -2219,27 +2248,12 @@ pub fn resolve_alt_check_sound(
                                     root_tn,
                                     &mut extra_witnesses,
                                 );
-                            } else if require_exact_disproof {
-                                let (dis4, d4_nodes) = bounded.disprove_within(
-                                    &slot.next_or,
-                                    rem_sh - 4,
-                                    slot.init_inter_sq,
-                                    eff_max_b,
-                                );
-                                *nodes_acc += d4_nodes;
-                                if dis4 != Some(true) {
-                                    if is_final_tier {
-                                        return Err(());
-                                    }
-                                    phase_all_solved = false;
-                                    continue;
-                                }
                             }
                         }
 
                         // 2. If `std_red` OR `std_br_sh >= rem_sh`, check if a shadowed CLEAN mate `<= rem_sh - 2` exists!
                         if (std_red || std_br_sh >= rem_sh) && min_any_sh >= rem_sh - 2 {
-                            let (clean2_opt, c2_nodes) = bounded.prove_tsume_mate_within(
+                            let (mut clean2_opt, c2_nodes) = bounded.prove_tsume_mate_within(
                                 &slot.next_or,
                                 rem_sh - 2,
                                 slot.init_undef_drop,
@@ -2247,18 +2261,8 @@ pub fn resolve_alt_check_sound(
                                 shadow_probe_b,
                             );
                             *nodes_acc += c2_nodes;
-                            if let Some(csh) = clean2_opt {
-                                std_br_sh = csh;
-                                std_red = false;
-                                min_any_sh = min_any_sh.min(csh);
-                                bounded.extract_witness_map(
-                                    &slot.next_or,
-                                    csh,
-                                    slot.init_undef_drop,
-                                    root_tn,
-                                    &mut extra_witnesses,
-                                );
-                            } else if std_br_sh >= rem_sh && slot.is_king_or_cap {
+                            let clean2_suspended = bounded.suspended;
+                            if clean2_opt.is_none() && std_br_sh >= rem_sh && slot.is_king_or_cap {
                                 if !require_exact_disproof {
                                     return Ok(AltResolved::Refuted {
                                         escaping_ev: None,
@@ -2278,11 +2282,59 @@ pub fn resolve_alt_check_sound(
                                         used_hint: slot.from_hint,
                                     });
                                 }
-                                if is_final_tier {
-                                    return Err(());
+                                if dis2 == Some(false) && eff_max_b > shadow_probe_b {
+                                    let (full_clean2, fc_nodes) = bounded.prove_tsume_mate_within(
+                                        &slot.next_or,
+                                        rem_sh - 2,
+                                        slot.init_undef_drop,
+                                        true,
+                                        eff_max_b,
+                                    );
+                                    *nodes_acc += fc_nodes;
+                                    clean2_opt = full_clean2;
                                 }
-                                phase_all_solved = false;
-                                continue;
+                                if clean2_opt.is_none() {
+                                    if is_final_tier {
+                                        return Err(());
+                                    }
+                                    phase_all_solved = false;
+                                    continue;
+                                }
+                            } else if clean2_opt.is_none()
+                                && std_red
+                                && require_exact_disproof
+                                && clean2_suspended
+                            {
+                                if eff_max_b > shadow_probe_b {
+                                    let (full_clean2, fc_nodes) = bounded.prove_tsume_mate_within(
+                                        &slot.next_or,
+                                        rem_sh - 2,
+                                        slot.init_undef_drop,
+                                        true,
+                                        eff_max_b,
+                                    );
+                                    *nodes_acc += fc_nodes;
+                                    clean2_opt = full_clean2;
+                                }
+                                if clean2_opt.is_none() && bounded.suspended {
+                                    if is_final_tier {
+                                        return Err(());
+                                    }
+                                    phase_all_solved = false;
+                                    continue;
+                                }
+                            }
+                            if let Some(csh) = clean2_opt {
+                                std_br_sh = csh;
+                                std_red = false;
+                                min_any_sh = min_any_sh.min(csh);
+                                bounded.extract_witness_map(
+                                    &slot.next_or,
+                                    csh,
+                                    slot.init_undef_drop,
+                                    root_tn,
+                                    &mut extra_witnesses,
+                                );
                             }
                         }
                     }
@@ -3880,7 +3932,7 @@ impl ConventionalVerifier {
         });
         Self {
             cfg,
-            require_exact_disproof: false,
+            require_exact_disproof: true,
             threads: 1,
             time_limit_secs: None,
             solve_solver,
@@ -4195,6 +4247,7 @@ impl ConventionalVerifier {
                     let next_idx = AtomicUsize::new(0);
                     let found_ply = AtomicUsize::new(usize::MAX);
                     let timed_out = AtomicBool::new(false);
+                    let saw_undecided = AtomicBool::new(false);
                     let total_check_nodes = AtomicU64::new(0);
                     let minor_flaw_total = AtomicU64::new(minor_flaw_init as u64);
                     let best_flaw: Mutex<Option<(u16, Move, Move, FlawKind, u16, Vec<EvSolved>)>> =
@@ -4334,8 +4387,8 @@ impl ConventionalVerifier {
                                     match resolved {
                                         Ok(AltResolved::Refuted { .. }) => continue,
                                         Err(()) => {
-                                            timed_out.store(true, Ordering::Release);
-                                            break;
+                                            saw_undecided.store(true, Ordering::Release);
+                                            continue;
                                         }
                                         Ok(AltResolved::Mated {
                                             std_steps,
@@ -4490,7 +4543,10 @@ impl ConventionalVerifier {
                             minor_flaw_count,
                         };
                     }
-                    if timed_out.load(Ordering::Acquire) || self.is_cancelled(verify_start) {
+                    if timed_out.load(Ordering::Acquire)
+                        || saw_undecided.load(Ordering::Acquire)
+                        || self.is_cancelled(verify_start)
+                    {
                         return PerfectionReport {
                             status: PerfectionStatus::Timeout,
                             mate_steps: res.mate_steps,
@@ -4522,6 +4578,7 @@ impl ConventionalVerifier {
             let mut shortcut_or_count = 0u16;
             let mut minor_flaw_count = 0u16;
             let mut first_flaw: Option<(u16, Move, Move, FlawKind, u16, Vec<EvSolved>)> = None;
+            let mut saw_undecided = false;
 
             for &(ply, ref or_pos, intended_mv, rem_sh) in &pv_ors {
                 if self.is_cancelled(verify_start) {
@@ -4654,16 +4711,8 @@ impl ConventionalVerifier {
                         match resolved {
                             Ok(AltResolved::Refuted { .. }) => continue,
                             Err(()) => {
-                                return PerfectionReport {
-                                    status: PerfectionStatus::Timeout,
-                                    mate_steps: res.mate_steps,
-                                    pv: res.pv,
-                                    shortcut_pv: Vec::new(),
-                                    solve_nodes,
-                                    check_nodes: self.check_solver_nodes_acc,
-                                    shortcut_or_count,
-                                    minor_flaw_count,
-                                };
+                                saw_undecided = true;
+                                continue;
                             }
                             Ok(AltResolved::Mated {
                                 std_steps,
@@ -4889,6 +4938,19 @@ impl ConventionalVerifier {
                     solve_nodes,
                     check_nodes: self.check_solver_nodes_acc,
                     shortcut_or_count,
+                    minor_flaw_count,
+                };
+            }
+
+            if saw_undecided {
+                return PerfectionReport {
+                    status: PerfectionStatus::Timeout,
+                    mate_steps: res.mate_steps,
+                    pv: res.pv,
+                    shortcut_pv: Vec::new(),
+                    solve_nodes,
+                    check_nodes: self.check_solver_nodes_acc,
+                    shortcut_or_count: 0,
                     minor_flaw_count,
                 };
             }

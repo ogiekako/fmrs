@@ -553,3 +553,39 @@ fn test_futsuu_perfection_conventions_and_oss_classics() {
         }
     }
 }
+
+#[test]
+fn test_shadowed_early_shortcut_never_false_perfect() {
+    // Regression test: `solve_unbounded_pn` finds a non-shortest 77-ply PV whose ply-14
+    // alternative `7f7g` has a real <=69-ply EarlyShortcut (e.g. `1a2a 7g8g 2a1a` -> 39p = 57p total,
+    // `4a3c 7g3c 1a2a` -> 51p = 69p total), while `solve_unbounded_pn` on `7f7g 1a2a` returns a
+    // non-shortest 65-ply mate (`>= rem_sh=63`) that previously triggered an unsound `Refuted`
+    // return when `require_exact_disproof` defaulted to `false`.
+    let pos = FmrsPos::from_sfen(
+        "5ngk1/3s4p/1P1l2+BPP/3P2Lrs/6pGr/2n2+p3/1nn6/1G7/1+p7 b - 1",
+    )
+    .unwrap();
+    let mut verifier = ConventionalVerifier::new(PerfectionConfig {
+        hash_mb: 64,
+        solve_node_limit: 2_000_000,
+        check_node_limit_per_move: 200_000,
+        search_level: 1,
+        fail_fast: true,
+        endgame_transposition_rem_sh: 5,
+    });
+    let rep = verifier.evaluate(&pos);
+    assert_ne!(
+        rep.status,
+        PerfectionStatus::Perfect,
+        "Position with ply-14 7f7g EarlyShortcut must NEVER be reported as Perfect"
+    );
+    if let PerfectionStatus::Shortcut {
+        kind,
+        ..
+    } = rep.status
+    {
+        assert_eq!(kind, FlawKind::EarlyShortcut);
+        assert!(!rep.shortcut_pv.is_empty());
+        verify_physical_mate_pv(&pos, &rep.shortcut_pv);
+    }
+}
