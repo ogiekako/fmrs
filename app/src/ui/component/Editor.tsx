@@ -21,6 +21,7 @@ import {
   isRootFutsuuUrl,
   solverModeFromUrl,
   isSolvedFromUrl,
+  isEmptyPosition,
 } from "../../model";
 import { positionStone } from "../../model/position";
 import {
@@ -41,6 +42,11 @@ export function Editor(props: {}) {
   );
 
   const sfen = encodeSfen(state.position);
+  // 普通詰ページは、開いたときの URL を書き換えない。URL が局面に追従するのは、
+  // 利用者が局面を変えてから（ここに開いたときの局面を覚えておき、変わったら null にする）。
+  const futsuuLoadedSfen = useRef<string | null>(
+    state.mode === "futsuu" ? sfen : null
+  );
   const isSolvedOgiekako =
     state.mode === "helpmate" &&
     state.solveResponse?.ty === "solved" &&
@@ -82,7 +88,20 @@ export function Editor(props: {}) {
       return;
     }
 
-    const targetPath = sfenToPath(sfen, state.mode);
+    if (state.mode !== "futsuu") {
+      futsuuLoadedSfen.current = null;
+    } else if (futsuuLoadedSfen.current !== null) {
+      if (sfen === futsuuLoadedSfen.current) {
+        return;
+      }
+      futsuuLoadedSfen.current = null;
+    }
+
+    // 駒の無い普通詰の局面は SFEN 無しの /futsuu で表す。
+    const targetPath =
+      state.mode === "futsuu" && isEmptyPosition(state.position)
+        ? futsuuPagePath()
+        : sfenToPath(sfen, state.mode);
     const targetSearch = isSolvedOgiekako ? "?solved=1" : "";
     if (url.pathname !== targetPath || url.search !== targetSearch) {
       const newHref =

@@ -41,6 +41,16 @@ function count(position: Position, kind: Kind): number {
   return res + position.hands["black"][kind] + position.hands["white"][kind];
 }
 
+// 盤にも両者の持駒にも駒が一枚も無い局面。
+export function isEmptyPosition(position: Position): boolean {
+  return (
+    position.board.every((row) => row.every((p) => !p)) &&
+    (Object.keys(position.hands.black) as Kind[]).every(
+      (k) => !position.hands.black[k] && !position.hands.white[k]
+    )
+  );
+}
+
 export function emptyPosition(): Position {
   return {
     board: emptyBoard(),

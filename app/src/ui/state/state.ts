@@ -82,7 +82,8 @@ function saveProblems(
 
 function defaultPositionForMode(mode: model.SolverMode): model.Position {
   if (mode === "futsuu") {
-    return model.decodeSfen(FUTSUU_PRESET_PROBLEMS[2][0]);
+    // SFEN の無い /futsuu は空の盤で開く（プリセット局面は読み込まず、URL も書き換えない）。
+    return model.emptyPosition();
   }
   return position.create();
 }

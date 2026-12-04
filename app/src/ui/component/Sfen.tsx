@@ -7,7 +7,10 @@ export default function Sfen(props: {
   dispatch: types.Dispatcher;
   disabled: boolean;
 }) {
-  const sfen = model.encodeSfen(props.position);
+  // 駒の無い局面は空欄で表示する（貼り付ければその局面になる）。
+  const sfen = model.isEmptyPosition(props.position)
+    ? ""
+    : model.encodeSfen(props.position);
   return (
     <div>
       SFEN{" "}
@@ -22,7 +25,10 @@ export default function Sfen(props: {
           }
           props.dispatch({
             ty: "set-position",
-            position: decodeSfen(e.target.value),
+            position:
+              e.target.value.trim() === ""
+                ? model.emptyPosition()
+                : decodeSfen(e.target.value),
           });
         }}
         style={{ width: 250 }}
