@@ -1,0 +1,237 @@
+import Fmrs.Spec
+import Fmrs.BitBoard
+
+namespace Fmrs
+
+/-- Layer 1 primitives corresponding 1-to-1 to `fmrs_core` bitboard/position queries
+    whose Rust implementations are exhaustively verified in `exhaustive_primitive_tests.rs`. -/
+
+def occBoard (occ : BitBoard) : Square → Cell :=
+  fun sq => if occ.contains sq then .stone else .empty
+
+theorem clearRayAux_congr {b1 b2 : Square → Cell}
+    (h : ∀ sq, (b1 sq == .empty) = (b2 sq == .empty))
+    (sc sr dc dr : Int) (dist : Nat) :
+    Spec.clearRayAux b1 sc sr dc dr dist = Spec.clearRayAux b2 sc sr dc dr dist := by
+  induction dist with
+  | zero => rfl
+  | succ n ih =>
+      cases n with
+      | zero => rfl
+      | succ m =>
+          simp only [Spec.clearRayAux]
+          cases Spec.sqAtInt? (sc + ↑(m + 1) * dc) (sr + ↑(m + 1) * dr) with
+          | none => rfl
+          | some mid =>
+              dsimp only
+              rw [h mid, ih]
+
+theorem attacks_congr {b1 b2 : Square → Cell}
+    (h : ∀ sq, (b1 sq == .empty) = (b2 sq == .empty))
+    (c : Color) (k : Kind) (src dst : Square) :
+    Spec.attacks b1 c k src dst = Spec.attacks b2 c k src dst := by
+  unfold Spec.attacks
+  dsimp only
+  congr 1
+  apply List.any_congr rfl
+  intro d
+  apply List.any_congr rfl
+  intro m
+  rw [clearRayAux_congr h]
+
+def power (c : Color) (sq : Square) (k : Kind) : BitBoard :=
+  BitBoard.buildFromPred (fun dst => Spec.attacks (fun _ => .empty) c k sq dst)
+
+def pawn_power (c : Color) (sq : Square) : BitBoard := power c sq .pawn
+def knight_power (c : Color) (sq : Square) : BitBoard := power c sq .knight
+def silver_power (c : Color) (sq : Square) : BitBoard := power c sq .silver
+def gold_power (c : Color) (sq : Square) : BitBoard := power c sq .gold
+def king_power (sq : Square) : BitBoard := power .black sq .king
+def lance_power (c : Color) (sq : Square) : BitBoard := power c sq .lance
+def bishop_power (sq : Square) : BitBoard := power .black sq .bishop
+def rook_power (sq : Square) : BitBoard := power .black sq .rook
+
+def lion_king_power (sq : Square) : BitBoard :=
+  BitBoard.buildFromPred (fun dst =>
+    let dc := (dst.colInt - sq.colInt).natAbs
+    let dr := (dst.rowInt - sq.rowInt).natAbs
+    let cheb := Nat.max dc dr
+    1 ≤ cheb && cheb ≤ 2)
+
+def betweenPred (a b sq : Square) : Bool :=
+  let dc := b.colInt - a.colInt
+  let dr := b.rowInt - a.rowInt
+  if a == b then false
+  else if !(dc == 0 || dr == 0 || dc.natAbs == dr.natAbs) then false
+  else
+    let sc := if dc > 0 then (1 : Int) else if dc < 0 then -1 else 0
+    let sr := if dr > 0 then (1 : Int) else if dr < 0 then -1 else 0
+    let steps := Nat.max dc.natAbs dr.natAbs
+    (List.range 8).any (fun m =>
+      let k := m + 1
+      k < steps &&
+        sq.colInt == a.colInt + (k : Int) * sc &&
+        sq.rowInt == a.rowInt + (k : Int) * sr)
+
+def rook_between (a b : Square) : BitBoard :=
+  BitBoard.buildFromPred (fun sq =>
+    (a.col == b.col || a.row == b.row) && betweenPred a b sq)
+
+def bishop_between (a b : Square) : BitBoard :=
+  BitBoard.buildFromPred (fun sq =>
+    let dc := (b.colInt - a.colInt).natAbs
+    let dr := (b.rowInt - a.rowInt).natAbs
+    (a != b) && (dc == dr) && betweenPred a b sq)
+
+def lance_reachable (occ : BitBoard) (c : Color) (sq : Square) : BitBoard :=
+  BitBoard.buildFromPred (fun dst => Spec.attacks (occBoard occ) c .lance sq dst)
+
+def bishop_reachable (occ : BitBoard) (sq : Square) : BitBoard :=
+  BitBoard.buildFromPred (fun dst => Spec.attacks (occBoard occ) .black .bishop sq dst)
+
+def pro_bishop_reachable (occ : BitBoard) (sq : Square) : BitBoard :=
+  BitBoard.buildFromPred (fun dst => Spec.attacks (occBoard occ) .black .proBishop sq dst)
+
+def rook_reachable (occ : BitBoard) (sq : Square) : BitBoard :=
+  BitBoard.buildFromPred (fun dst => Spec.attacks (occBoard occ) .black .rook sq dst)
+
+def pro_rook_reachable (occ : BitBoard) (sq : Square) : BitBoard :=
+  BitBoard.buildFromPred (fun dst => Spec.attacks (occBoard occ) .black .proRook sq dst)
+
+/-- Position wrapper matching `PositionAux` read-only methods used by `black_kernel.rs`. -/
+structure PositionAux where
+  spec : Spec.SpecPos
+
+namespace PositionAux
+
+def occupied_bb (pos : PositionAux) : BitBoard :=
+  BitBoard.buildFromPred (fun sq => (pos.spec.board sq).isOccupied)
+
+def black_bb (pos : PositionAux) : BitBoard :=
+  BitBoard.buildFromPred (fun sq => (pos.spec.board sq).isBlack)
+
+def white_bb (pos : PositionAux) : BitBoard :=
+  BitBoard.buildFromPred (fun sq => (pos.spec.board sq).isWhite)
+
+def color_bb (pos : PositionAux) (c : Color) : BitBoard :=
+  if c.isBlack then pos.black_bb else pos.white_bb
+
+def color_bb_and_stone (pos : PositionAux) (c : Color) : BitBoard :=
+  let other := if c.isBlack then pos.white_bb else pos.black_bb
+  pos.occupied_bb.andNot other
+
+def kind_bb (pos : PositionAux) (k : Kind) : BitBoard :=
+  BitBoard.buildFromPred (fun sq => (pos.spec.board sq).kind? == some k)
+
+def bitboard (pos : PositionAux) (c : Color) (k : Kind) : BitBoard :=
+  pos.kind_bb k &&& pos.color_bb c
+
+def isGoldishKind : Kind → Bool
+  | .gold | .proPawn | .proLance | .proKnight | .proSilver => true
+  | _ => false
+
+def isPawnSilverGoldishKind : Kind → Bool
+  | .pawn | .silver | .gold | .proPawn | .proLance | .proKnight | .proSilver => true
+  | _ => false
+
+def isBishopishKind : Kind → Bool
+  | .bishop | .proBishop => true
+  | _ => false
+
+def isRookishKind : Kind → Bool
+  | .rook | .proRook => true
+  | _ => false
+
+def isPromotedOrKingKind : Kind → Bool
+  | .king | .proPawn | .proLance | .proKnight | .proSilver | .proBishop | .proRook => true
+  | _ => false
+
+def goldish (pos : PositionAux) : BitBoard :=
+  BitBoard.buildFromPred (fun sq =>
+    match (pos.spec.board sq).kind? with
+    | some k => isGoldishKind k
+    | none => false)
+
+def pawn_silver_goldish (pos : PositionAux) : BitBoard :=
+  BitBoard.buildFromPred (fun sq =>
+    match (pos.spec.board sq).kind? with
+    | some k => isPawnSilverGoldishKind k
+    | none => false)
+
+def bishopish (pos : PositionAux) : BitBoard :=
+  BitBoard.buildFromPred (fun sq =>
+    match (pos.spec.board sq).kind? with
+    | some k => isBishopishKind k
+    | none => false)
+
+def rookish (pos : PositionAux) : BitBoard :=
+  BitBoard.buildFromPred (fun sq =>
+    match (pos.spec.board sq).kind? with
+    | some k => isRookishKind k
+    | none => false)
+
+def kind_bb_promote_layer (pos : PositionAux) : BitBoard :=
+  BitBoard.buildFromPred (fun sq =>
+    match (pos.spec.board sq).kind? with
+    | some k => isPromotedOrKingKind k
+    | none => false)
+
+def king_pos (pos : PositionAux) (c : Color) : Option Square :=
+  (pos.bitboard c .king).toList.head?
+
+def white_king_pos (pos : PositionAux) : Square :=
+  (pos.bitboard .white .king).singleton
+
+def black_king_pos (pos : PositionAux) : Option Square :=
+  pos.king_pos .black
+
+def get_kind (pos : PositionAux) (sq : Square) : Option Kind :=
+  (pos.spec.board sq).kind?
+
+def must_get_kind (pos : PositionAux) (sq : Square) : Kind :=
+  match (pos.spec.board sq).kind? with
+  | some k => k
+  | none => .king
+
+def black_hand_kinds (pos : PositionAux) : List Kind :=
+  Kind.handKinds.filter (fun k => pos.spec.blackHand k)
+
+def black_col_has_pawn (pos : PositionAux) (sq : Square) : Bool :=
+  Spec.colHasBlackPawn pos.spec.board sq.col
+
+end PositionAux
+
+def reachable_sub (pos : PositionAux) (c : Color) (sq : Square) (k : Kind) : BitBoard :=
+  match k with
+  | .lance => lance_reachable pos.occupied_bb c sq
+  | .bishop => bishop_reachable pos.occupied_bb sq
+  | .rook => rook_reachable pos.occupied_bb sq
+  | .proBishop => pro_bishop_reachable pos.occupied_bb sq
+  | .proRook => pro_rook_reachable pos.occupied_bb sq
+  | _ => power c sq k
+
+def reachable (pos : PositionAux) (c : Color) (sq : Square) (k : Kind)
+    (capture_same_color : Bool) : BitBoard :=
+  let exclude := if bne c.isWhite capture_same_color then
+    pos.color_bb_and_stone .white
+  else
+    pos.color_bb_and_stone .black
+  (reachable_sub pos c sq k).andNot exclude
+
+class IntoList (α : Type) (β : outParam Type) where
+  toIterList : α → List β
+
+instance : IntoList BitBoard Square where
+  toIterList bb := bb.toList
+
+instance : IntoList (List α) α where
+  toIterList xs := xs
+
+def emit_drop (_pos : PositionAux) (sq : Square) (kind : Kind) : List HintedMovement :=
+  [.drop sq kind]
+
+def emit_move (pos : PositionAux) (source : Square) (source_kind : Kind)
+    (dest : Square) (promote : Bool) : List HintedMovement :=
+  [.move source source_kind dest promote (pos.get_kind dest)]
+
+end Fmrs

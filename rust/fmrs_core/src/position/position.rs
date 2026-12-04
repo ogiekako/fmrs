@@ -425,6 +425,21 @@ impl PositionAux {
         self.core.turn()
     }
 
+    #[inline(always)]
+    pub(crate) fn goldish(&self) -> BitBoard {
+        self.core.kind_bb().goldish()
+    }
+
+    #[inline(always)]
+    pub(crate) fn black_hand_kinds(&self) -> crate::piece::Kinds {
+        self.hands().kinds(Color::BLACK)
+    }
+
+    #[inline(always)]
+    pub(crate) fn black_col_has_pawn(&self, sq: Square) -> bool {
+        self.col_has_pawn(Color::BLACK, sq.col())
+    }
+
     pub(crate) fn pawn_silver_goldish(&self) -> BitBoard {
         self.core.kind_bb().pawn_silver_goldish()
     }

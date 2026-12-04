@@ -1,0 +1,10 @@
+name = "Fmrs"
+version = "0.1.0"
+defaultTargets = ["fmrs"]
+
+[[lean_lib]]
+name = "Fmrs"
+
+[[lean_exe]]
+name = "fmrs"
+root = "Main"

@@ -32,3 +32,4 @@ url = "*"
 
 [dev-dependencies]
 pretty_assertions = "*"
+syn = { version = "2.0", features = ["full"] }

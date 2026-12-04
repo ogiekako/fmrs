@@ -39,3 +39,17 @@ pub fn pro_rook_reachable(occupied: BitBoard, pos: Square) -> BitBoard {
 }
 #[cfg(not(feature = "gen-magic"))]
 include!("generated_magics_incl.rs");
+
+#[cfg(all(test, not(feature = "gen-magic")))]
+pub(crate) fn magic_masks_for_test(
+    pos: Square,
+) -> (BitBoard, BitBoard, BitBoard, BitBoard, BitBoard) {
+    let m = &MAGICS[pos.index()];
+    (
+        m.lance[0].full,
+        m.lance[1].full,
+        m.bishop.full,
+        m.rook.full,
+        m.king,
+    )
+}

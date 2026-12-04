@@ -70,6 +70,33 @@ static BETWEEN_TABLE: [[BitBoard; 81]; 81] = {
     res
 };
 
+static RAY_FROM_TABLE: [[BitBoard; 81]; 81] = {
+    let mut res = [[BitBoard::EMPTY; 81]; 81];
+    let mut i = 0;
+    while i < 81 {
+        let a = Square::from_index(i);
+        let mut j = 0;
+        while j < 81 {
+            if i != j {
+                let b = Square::from_index(j);
+                let dx = b.col() as i32 - a.col() as i32;
+                let dy = b.row() as i32 - a.row() as i32;
+                if dx == 0 || dy == 0 || dx.abs() == dy.abs() {
+                    let dir = (dx.signum(), dy.signum());
+                    let mut pos = (a.col() as i32 + dir.0, a.row() as i32 + dir.1);
+                    while pos.0 >= 0 && pos.0 < 9 && pos.1 >= 0 && pos.1 < 9 {
+                        res[i][j].set(Square::new(pos.0 as usize, pos.1 as usize));
+                        pos = (pos.0 + dir.0, pos.1 + dir.1);
+                    }
+                }
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    res
+};
+
 impl BitBoard {
     pub const EMPTY: Self = Self(0);
     pub const FULL: Self = Self::from_u128((1 << 81) - 1);
@@ -107,6 +134,22 @@ impl BitBoard {
     #[inline(always)]
     pub fn between(a: Square, b: Square) -> Self {
         BETWEEN_TABLE[a.index()][b.index()]
+    }
+
+    /// Half-line starting strictly from `origin` and passing through `through`
+    /// (includes `through` and all squares beyond it in the same orthogonal/diagonal
+    /// direction; empty if `origin == through` or not collinear).
+    #[inline(always)]
+    pub fn ray_from(origin: Square, through: Square) -> Self {
+        RAY_FROM_TABLE[origin.index()][through.index()]
+    }
+
+    #[inline]
+    pub fn fold_squares<B, F: FnMut(B, Square) -> B>(self, mut init: B, mut f: F) -> B {
+        for sq in self {
+            init = f(init, sq);
+        }
+        init
     }
 
     pub const fn is_empty(&self) -> bool {

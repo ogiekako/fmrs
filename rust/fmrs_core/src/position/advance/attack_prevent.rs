@@ -60,6 +60,11 @@ static ORDERED_BETWEEN: [[[u8; 8]; 81]; 81] = {
     res
 };
 
+#[cfg(test)]
+pub(crate) fn ordered_between_for_test() -> &'static [[[u8; 8]; 81]; 81] {
+    &ORDERED_BETWEEN
+}
+
 // #[inline(never)]
 pub(super) fn attack_preventing_movements<'a>(
     position: &'a PositionAux,
@@ -188,8 +193,8 @@ impl<'a> Context<'a> {
     // #[inline(never)]
     fn block(&mut self, attacker_pos: Square, attacker_kind: Kind) -> AdvanceResult<()> {
         if attacker_kind.is_line_piece() {
-            let entry = &ORDERED_BETWEEN[self.position.must_turn_king_pos().index()]
-                [attacker_pos.index()];
+            let entry =
+                &ORDERED_BETWEEN[self.position.must_turn_king_pos().index()][attacker_pos.index()];
             let len = entry[0] as usize;
             for i in 0..len {
                 self.add_movements_to(Square::from_index(entry[1 + i] as usize), true)?;
@@ -510,11 +515,7 @@ impl Attacker {
     }
 }
 
-pub fn attacker(
-    position: &PositionAux,
-    king_color: Color,
-    early_return: bool,
-) -> Option<Attacker> {
+pub fn attacker(position: &PositionAux, king_color: Color, early_return: bool) -> Option<Attacker> {
     let king_pos = position.king_pos(king_color)?;
 
     let mut attacker: Option<Attacker> = None;
@@ -539,7 +540,8 @@ pub fn attacker(
     let occupied = position.occupied_bb();
 
     // Lance: pre-filter by enemy lances on the forward ray before computing `lance_reachable`.
-    let lance_cands = position.kind_bb(Kind::Lance) & opponent_bb & lance_power(king_color, king_pos);
+    let lance_cands =
+        position.kind_bb(Kind::Lance) & opponent_bb & lance_power(king_color, king_pos);
     if !lance_cands.is_empty() {
         let attacking_lances = lance_reachable(occupied, king_color, king_pos) & lance_cands;
         if !attacking_lances.is_empty() {

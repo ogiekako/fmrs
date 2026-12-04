@@ -89,13 +89,23 @@ const fn build_bishop_between() -> [[BitBoard; 81]; 81] {
 }
 
 #[inline(always)]
-fn rook_between(a: Square, b: Square) -> BitBoard {
+pub(super) fn rook_between(a: Square, b: Square) -> BitBoard {
     ROOK_BETWEEN[a.index()][b.index()]
 }
 
 #[inline(always)]
-fn bishop_between(a: Square, b: Square) -> BitBoard {
+pub(super) fn bishop_between(a: Square, b: Square) -> BitBoard {
     BISHOP_BETWEEN[a.index()][b.index()]
+}
+
+#[cfg(test)]
+pub(crate) fn rook_between_for_test(a: Square, b: Square) -> BitBoard {
+    rook_between(a, b)
+}
+
+#[cfg(test)]
+pub(crate) fn bishop_between_for_test(a: Square, b: Square) -> BitBoard {
+    bishop_between(a, b)
 }
 
 // pinned piece and its movable positions (capturing included) pairs.
@@ -228,12 +238,7 @@ fn check_line_pin(
 }
 
 #[inline]
-fn lance_pinned(
-    position: &PositionAux,
-    king_color: Color,
-    blocker_color: Color,
-    res: &mut Pinned,
-) {
+fn lance_pinned(position: &PositionAux, king_color: Color, blocker_color: Color, res: &mut Pinned) {
     let attacker_color = king_color.opposite();
 
     let lances = position.bitboard(attacker_color, Kind::Lance);
