@@ -481,6 +481,11 @@ fn alloc_zeroed_slice<T: Copy>(len: usize) -> MmapSlice<T> {
     }
 }
 
+#[inline(always)]
+fn flat_slot_idx(key: u64, mask: usize) -> usize {
+    (((key ^ (key >> 33)).wrapping_mul(0xFF51_AFD7_ED55_8CCD)) as usize) & mask
+}
+
 impl ShardedFlatMemo {
     fn with_per_shard_capacity(per_shard: usize) -> Self {
         let mut shards = Vec::with_capacity(NUM_SHARDS);
@@ -522,7 +527,7 @@ impl ShardedFlatMemo {
         }
         let shard = unsafe { self.shards.get_unchecked(shard_index(key)) };
         let inner = unsafe { &*shard.inner.get() };
-        let idx = (key as usize) & inner.mask;
+        let idx = flat_slot_idx(key, inner.mask);
         let key_ptr = unsafe { inner.keys.get_unchecked(idx) } as *const u64;
         #[cfg(target_arch = "x86_64")]
         unsafe {
@@ -661,7 +666,7 @@ unsafe fn probe_insert_into_clear(
     key: u64,
     packed: u64,
 ) {
-    let mut idx = (key as usize) & mask;
+    let mut idx = flat_slot_idx(key, mask);
     loop {
         let slot = unsafe { keys.get_unchecked_mut(idx) };
         if *slot == FLAT_EMPTY_KEY {
@@ -728,7 +733,7 @@ impl FlatShard {
         // for *this* shard.
         let inner = unsafe { &*self.inner.get() };
         let mask = inner.mask;
-        let mut idx = (key as usize) & mask;
+        let mut idx = flat_slot_idx(key, mask);
         loop {
             let slot_key = unsafe { *inner.keys.get_unchecked(idx) };
             if slot_key == FLAT_EMPTY_KEY {
@@ -753,7 +758,7 @@ impl FlatShard {
         }
         let packed = pack_step_range(value);
         let mask = inner.mask;
-        let mut idx = (key as usize) & mask;
+        let mut idx = flat_slot_idx(key, mask);
         loop {
             let slot_key = unsafe { inner.keys.get_unchecked_mut(idx) };
             if *slot_key == FLAT_EMPTY_KEY {
@@ -805,7 +810,7 @@ impl FlatShard {
         debug_assert!(key != FLAT_EMPTY_KEY);
         let inner = unsafe { &mut *self.inner.get() };
         let mask = inner.mask;
-        let mut idx = (key as usize) & mask;
+        let mut idx = flat_slot_idx(key, mask);
         let mut hole_idx;
         let removed_value;
         loop {
@@ -829,7 +834,7 @@ impl FlatShard {
             if candidate_key == FLAT_EMPTY_KEY {
                 break;
             }
-            let preferred = (candidate_key as usize) & mask;
+            let preferred = flat_slot_idx(candidate_key, mask);
             let belongs = if preferred <= probe_idx {
                 hole_idx >= preferred && hole_idx < probe_idx
             } else {
@@ -966,12 +971,14 @@ fn bottom_k_key(digest: u64) -> u64 {
 ///   undo2_idx: u16    (2 B) — index into undo2[] produced by previous(q1);
 ///                              `u16::MAX` is the sentinel for the 1-ply path
 ///                              (`advance_parallel_filtered`).
+/// 16-byte candidate reference (`digest: u64` + `packed: u64`).
+/// Packs `(frontier_idx [26b], undo1 [19b], undo2 [19b])` directly into `packed`
+/// so Phase 2 reconstructs `q1` / `q2` in two O(1) `undo_move` calls without
+/// re-running `previous()` in Phase 2.
 #[derive(Clone, Copy, Debug)]
 struct CandRef {
     digest: u64,
-    frontier_idx: u32,
-    undo1_idx: u16,
-    undo2_idx: u16,
+    packed: u64,
 }
 
 /// Per-chunk scratch for the experimental mid-ply uniqueness prune
@@ -1002,10 +1009,105 @@ impl MidVerify {
 }
 
 impl CandRef {
-    /// Sentinel for `undo2_idx` when the candidate came from the 1-ply
-    /// `advance_parallel_filtered` path — reconstruct stops after applying
-    /// `undo1`.
-    const UNDO2_NONE: u16 = u16::MAX;
+    const UNDO_NONE: u32 = 0x7_FFFF;
+
+    #[inline(always)]
+    fn pack_undo(u: &UndoMove) -> u32 {
+        match *u {
+            UndoMove::UnDrop(sq, pd) => (6561 + sq.index() * 2 + usize::from(pd)) as u32,
+            UndoMove::UnMove {
+                source,
+                dest,
+                promote,
+                capture,
+                pawn_drop,
+            } => {
+                let pair = (source.index() * 81 + dest.index()) as u32;
+                let cap_code = match capture {
+                    None => 0u32,
+                    Some(k) => (k.index() as u32) + 1,
+                };
+                pair | ((promote as u32) << 13) | (cap_code << 14) | ((pawn_drop as u32) << 18)
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn unpack_undo(code: u32) -> UndoMove {
+        let pair = (code & 0x1FFF) as usize;
+        if pair >= 6561 {
+            let rem = pair - 6561;
+            UndoMove::UnDrop(
+                crate::position::Square::from_index(rem >> 1),
+                (rem & 1) != 0,
+            )
+        } else {
+            let source = crate::position::Square::from_index(pair / 81);
+            let dest = crate::position::Square::from_index(pair % 81);
+            let promote = ((code >> 13) & 1) != 0;
+            let cap_code = ((code >> 14) & 0xF) as u8;
+            let capture = if cap_code == 0 {
+                None
+            } else {
+                Some(Kind::from_u8_unchecked(cap_code - 1))
+            };
+            let pawn_drop = ((code >> 18) & 1) != 0;
+            UndoMove::UnMove {
+                source,
+                dest,
+                promote,
+                capture,
+                pawn_drop,
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn new_2ply(digest: u64, frontier_idx: u32, m1: &UndoMove, m2: &UndoMove) -> Self {
+        debug_assert!(frontier_idx < (1 << 26));
+        let u1 = Self::pack_undo(m1) as u64;
+        let u2 = Self::pack_undo(m2) as u64;
+        Self {
+            digest,
+            packed: (frontier_idx as u64) | (u1 << 26) | (u2 << 45),
+        }
+    }
+
+    #[inline(always)]
+    fn new_1ply(digest: u64, frontier_idx: u32, m1: &UndoMove) -> Self {
+        debug_assert!(frontier_idx < (1 << 26));
+        let u1 = Self::pack_undo(m1) as u64;
+        let u2 = Self::UNDO_NONE as u64;
+        Self {
+            digest,
+            packed: (frontier_idx as u64) | (u1 << 26) | (u2 << 45),
+        }
+    }
+
+    #[cfg(test)]
+    fn dummy(digest: u64) -> Self {
+        Self { digest, packed: 0 }
+    }
+
+    #[inline(always)]
+    fn frontier_idx(self) -> usize {
+        (self.packed & ((1u64 << 26) - 1)) as usize
+    }
+
+    #[inline(always)]
+    fn undo1(self) -> UndoMove {
+        Self::unpack_undo(((self.packed >> 26) & 0x7_FFFF) as u32)
+    }
+
+    #[inline(always)]
+    fn undo2(self) -> Option<UndoMove> {
+        let code = ((self.packed >> 45) & 0x7_FFFF) as u32;
+        if code == Self::UNDO_NONE {
+            None
+        } else {
+            Some(Self::unpack_undo(code))
+        }
+    }
 }
 
 /// Max-heap wrapper that orders `CandRef` by `bottom_k_key(digest)` ascending
@@ -2581,66 +2683,46 @@ impl BackwardSearch {
                         previous(&mut q0, step > 0, &mut undo1);
 
                         let mut any_survived = false;
-                        for (i1, m1) in undo1.iter().enumerate() {
+                        for m1 in undo1.iter() {
                             if !mid_candidate_filter(&q0, m1) {
                                 continue;
                             }
-                            let mut q1 = q0.clone();
-                            q1.undo_move(m1);
-                            if !is_backward_candidate_legal(&mut q1) {
+                            let r1 = q0.undo_move_with_redo(m1);
+                            if !is_backward_candidate_legal(&mut q0)
+                                || !satisfies_backward_constraints(&q0, no_black_goldish)
+                                || !mid_filter(&q0)
+                            {
+                                q0.redo_move_fast(r1);
                                 continue;
                             }
-                            if !satisfies_backward_constraints(&q1, no_black_goldish) {
-                                continue;
-                            }
-                            if !mid_filter(&q1) {
-                                continue;
-                            }
-                            // q1 is a valid (filtered, unverified) intermediate.
-                            // Expand it one more ply without storing it.
                             undo2.clear();
-                            previous(&mut q1, step + 1 > 0, &mut undo2);
+                            previous(&mut q0, step + 1 > 0, &mut undo2);
                             if let Some(midv) = midv.as_mut() {
-                                // Experimental mid-ply uniqueness prune: buffer
-                                // this mid's filtered out-candidates, then commit
-                                // them only if q1 is a unique mate in step+1.
-                                // A non-unique even ply cannot yield a unique odd
-                                // ply, so the dropped candidates would all fail
-                                // Phase-2 V anyway (frontier-preserving). The mid
-                                // V is paid only when the mid is not a dead end.
                                 midv.buf.clear();
-                                for (i2, m2) in undo2.iter().enumerate() {
-                                    if !out_candidate_filter(&q1, m2) {
+                                for m2 in undo2.iter() {
+                                    if !out_candidate_filter(&q0, m2) {
                                         continue;
                                     }
-                                    let mut q2 = q1.clone();
-                                    q2.undo_move(m2);
-                                    if !is_backward_candidate_legal(&mut q2) {
-                                        continue;
+                                    let r2 = q0.undo_move_with_redo(m2);
+                                    if is_backward_candidate_legal(&mut q0)
+                                        && satisfies_backward_constraints(&q0, no_black_goldish)
+                                        && out_filter(&q0)
+                                    {
+                                        midv.buf.push(CandRef::new_2ply(
+                                            q0.core().digest(),
+                                            frontier_idx,
+                                            m1,
+                                            m2,
+                                        ));
                                     }
-                                    if !satisfies_backward_constraints(&q2, no_black_goldish) {
-                                        continue;
-                                    }
-                                    if !out_filter(&q2) {
-                                        continue;
-                                    }
-                                    midv.buf.push(CandRef {
-                                        digest: q2.core().digest(),
-                                        frontier_idx,
-                                        undo1_idx: i1 as u16,
-                                        undo2_idx: i2 as u16,
-                                    });
+                                    q0.redo_move_fast(r2);
                                 }
                                 if midv.buf.is_empty() {
+                                    q0.redo_move_fast(r1);
                                     continue;
                                 }
-                                // Warm-memo overlay: reads from the shared base
-                                // (prev_memo/memo at step N, read-only = safe),
-                                // writes to per-chunk deltas. Same pattern as
-                                // Phase 2's solutions_overlay calls.
-                                let mut q1_v = q1.clone();
                                 let ans = solutions_overlay(
-                                    &mut q1_v,
+                                    &mut q0,
                                     mid_v_base_memo,
                                     &mut midv.prev_memo_delta,
                                     mid_v_base_next_memo,
@@ -2653,6 +2735,7 @@ impl BackwardSearch {
                                     None,
                                 );
                                 if !ans.is_uniquely(step + 1) {
+                                    q0.redo_move_fast(r1);
                                     continue;
                                 }
                                 for cand in midv.buf.iter() {
@@ -2664,38 +2747,32 @@ impl BackwardSearch {
                                     }
                                 }
                             } else {
-                                for (i2, m2) in undo2.iter().enumerate() {
-                                    if !out_candidate_filter(&q1, m2) {
+                                for m2 in undo2.iter() {
+                                    if !out_candidate_filter(&q0, m2) {
                                         continue;
                                     }
-                                    let mut q2 = q1.clone();
-                                    q2.undo_move(m2);
-                                    if !is_backward_candidate_legal(&mut q2) {
-                                        continue;
+                                    let r2 = q0.undo_move_with_redo(m2);
+                                    if is_backward_candidate_legal(&mut q0)
+                                        && satisfies_backward_constraints(&q0, no_black_goldish)
+                                        && out_filter(&q0)
+                                    {
+                                        any_survived = true;
+                                        let digest = q0.core().digest();
+                                        let shard_idx = shard_index(digest);
+                                        if local_seens[shard_idx].insert(digest) {
+                                            local_outs[shard_idx].push(CandRef::new_2ply(
+                                                digest,
+                                                frontier_idx,
+                                                m1,
+                                                m2,
+                                            ));
+                                            chunk_dedup += 1;
+                                        }
                                     }
-                                    if !satisfies_backward_constraints(&q2, no_black_goldish) {
-                                        continue;
-                                    }
-                                    if !out_filter(&q2) {
-                                        continue;
-                                    }
-                                    any_survived = true;
-                                    let digest = q2.core().digest();
-                                    let shard_idx = shard_index(digest);
-                                    if local_seens[shard_idx].insert(digest) {
-                                        local_outs[shard_idx].push(CandRef {
-                                            digest,
-                                            frontier_idx,
-                                            undo1_idx: i1 as u16,
-                                            undo2_idx: i2 as u16,
-                                        });
-                                        chunk_dedup += 1;
-                                    }
-                                    // q2 dropped here — the candidate Position is
-                                    // reconstructed in Phase 2 from
-                                    // (frontier_idx, i1, i2).
+                                    q0.redo_move_fast(r2);
                                 }
                             }
+                            q0.redo_move_fast(r1);
                         }
                         if !any_survived {
                             chunk_dead += 1;
@@ -2871,39 +2948,20 @@ impl BackwardSearch {
                         let mut solution_scratch = vec![];
                         let mut killers = Killers::new();
                         let mut history = HistoryTable::new();
-                        // Per-chunk undo move buffers reused for each q2
-                        // reconstruction. Each `previous()` call clears and
-                        // refills these in-place.
-                        let mut undo1_buf: Vec<UndoMove> = vec![];
-                        let mut undo2_buf: Vec<UndoMove> = vec![];
+                        let _ = phase1_step;
 
                         for cand in chunk.iter() {
-                            // Reconstruct q2 from
-                            // (frontier[frontier_idx], undo1_idx, undo2_idx).
-                            // Determinism of `previous()` guarantees the indexed
-                            // undo move matches the one Phase 1 selected (see
-                            // previous_is_deterministic_2ply). The
-                            // `phase1_step` value is captured before
-                            // `self.step += 1`, so the `allow_drop_pawn`
-                            // arguments match Phase 1's exactly.
-                            let frontier_core = &frontier[cand.frontier_idx as usize];
-                            let mut q0 = PositionAux::new(frontier_core.clone(), stone);
-                            undo1_buf.clear();
-                            previous(&mut q0, phase1_step > 0, &mut undo1_buf);
-                            let mut q1 = q0;
-                            q1.undo_move(&undo1_buf[cand.undo1_idx as usize]);
-                            undo2_buf.clear();
-                            previous(&mut q1, phase1_step + 1 > 0, &mut undo2_buf);
-                            let mut pp = q1;
-                            pp.undo_move(&undo2_buf[cand.undo2_idx as usize]);
+                            let frontier_core = &frontier[cand.frontier_idx()];
+                            let mut pp = PositionAux::new(frontier_core.clone(), stone);
+                            pp.undo_move(&cand.undo1());
+                            if let Some(u2) = cand.undo2() {
+                                pp.undo_move(&u2);
+                            }
                             debug_assert_eq!(
                                 pp.core().digest(),
                                 cand.digest,
-                                "reconstructed q2 digest mismatch: \
-                                 frontier_idx={} i1={} i2={}",
-                                cand.frontier_idx,
-                                cand.undo1_idx,
-                                cand.undo2_idx,
+                                "reconstructed q2 digest mismatch: frontier_idx={}",
+                                cand.frontier_idx(),
                             );
 
                             // memo / shared_v lookup keys. Non-canonicalize
@@ -3204,35 +3262,28 @@ impl BackwardSearch {
                         previous(&mut position, step > 0, &mut undo_moves);
 
                         let mut any_survived = false;
-                        for (i1, m) in undo_moves.iter().enumerate() {
+                        for m in undo_moves.iter() {
                             if !candidate_filter(&position, m) {
                                 continue;
                             }
-                            let mut pp = position.clone();
-                            pp.undo_move(m);
-                            if !is_backward_candidate_legal(&mut pp) {
-                                continue;
+                            let r1 = position.undo_move_with_redo(m);
+                            if is_backward_candidate_legal(&mut position)
+                                && satisfies_backward_constraints(&position, no_black_goldish)
+                                && filter(&position)
+                            {
+                                any_survived = true;
+                                let digest = position.core().digest();
+                                let shard_idx = shard_index(digest);
+                                if local_seens[shard_idx].insert(digest) {
+                                    local_outs[shard_idx].push(CandRef::new_1ply(
+                                        digest,
+                                        frontier_idx,
+                                        m,
+                                    ));
+                                    chunk_dedup += 1;
+                                }
                             }
-                            if !satisfies_backward_constraints(&pp, no_black_goldish) {
-                                continue;
-                            }
-                            if !filter(&pp) {
-                                continue;
-                            }
-                            // A constraint-satisfying backward move exists for
-                            // this frontier position: not a dead-end.
-                            any_survived = true;
-                            let digest = pp.core().digest();
-                            let shard_idx = shard_index(digest);
-                            if local_seens[shard_idx].insert(digest) {
-                                local_outs[shard_idx].push(CandRef {
-                                    digest,
-                                    frontier_idx,
-                                    undo1_idx: i1 as u16,
-                                    undo2_idx: CandRef::UNDO2_NONE,
-                                });
-                                chunk_dedup += 1;
-                            }
+                            position.redo_move_fast(r1);
                         }
                         if !any_survived {
                             chunk_dead += 1;
@@ -3427,9 +3478,6 @@ impl BackwardSearch {
                         let mut solution_scratch = vec![];
                         let mut killers = Killers::new();
                         let mut history = HistoryTable::new();
-                        // Per-chunk undo move buffer reused across q1
-                        // reconstructions. 1-ply path only needs one buffer.
-                        let mut undo1_buf: Vec<UndoMove> = vec![];
 
                         // Software prefetch for prev_memo slot lookups.
                         // canonicalize=true 時は実 key (canonical_digest_for_smoke) と
@@ -3450,19 +3498,14 @@ impl BackwardSearch {
                             // value as Phase 1 because advance_parallel_filtered
                             // does not increment self.step between phases (the
                             // increment happens after Phase 2, at end of fn).
-                            let frontier_core = &positions[cand.frontier_idx as usize];
-                            let mut q0 = PositionAux::new(frontier_core.clone(), stone);
-                            undo1_buf.clear();
-                            previous(&mut q0, step > 0, &mut undo1_buf);
-                            let mut pp = q0;
-                            pp.undo_move(&undo1_buf[cand.undo1_idx as usize]);
+                            let frontier_core = &positions[cand.frontier_idx()];
+                            let mut pp = PositionAux::new(frontier_core.clone(), stone);
+                            pp.undo_move(&cand.undo1());
                             debug_assert_eq!(
                                 pp.core().digest(),
                                 cand.digest,
-                                "reconstructed q1 digest mismatch: \
-                                 frontier_idx={} i1={}",
-                                cand.frontier_idx,
-                                cand.undo1_idx,
+                                "reconstructed q1 digest mismatch: frontier_idx={}",
+                                cand.frontier_idx(),
                             );
 
                             let pp_digest = if canonicalize {
@@ -4002,6 +4045,12 @@ const INF_END: u16 = u16::MAX - 1;
 /// Swaps up to KILLER_COUNT remembered cutoff moves to the front, then brings
 /// the top-3 non-killer moves by history score forward. Used by both the
 /// sequential (`solutions_inner`) and parallel (`solutions_overlay_inner`) paths.
+#[inline(always)]
+fn killer_bloom_bits(key: u16) -> u64 {
+    let h = (key as u32).wrapping_mul(0x9E37_79B9);
+    (1u64 << (h >> 26)) | (1u64 << ((h >> 20) & 63))
+}
+
 #[inline]
 fn apply_move_ordering(
     movements: &mut Vec<Movement>,
@@ -4009,17 +4058,30 @@ fn apply_move_ordering(
     history: &HistoryTable,
     mate_in: u16,
 ) {
-    let killer_slots = killers.slots(mate_in);
+    let (killer_keys, killer_len) = killers.slots(mate_in);
     let mut next_swap = 0;
-    for k in killer_slots.iter().flatten() {
-        if let Some(rel_idx) = movements[next_swap..].iter().position(|m| m == k) {
-            let idx = next_swap + rel_idx;
-            if idx != next_swap {
-                movements.swap(next_swap, idx);
+    if killer_len > 0 && movements.len() > 1 {
+        let mut mov_bloom = 0u64;
+        for m in movements.iter() {
+            mov_bloom |= killer_bloom_bits(m.canonical_key());
+        }
+        for (ki, &k_key) in killer_keys[..killer_len].iter().enumerate() {
+            let bits = killer_bloom_bits(k_key);
+            if (mov_bloom & bits) != bits || killer_keys[..ki].contains(&k_key) {
+                continue;
             }
-            next_swap += 1;
-            if next_swap >= movements.len() {
-                break;
+            if let Some(rel_idx) = movements[next_swap..]
+                .iter()
+                .position(|m| m.canonical_key() == k_key)
+            {
+                let idx = next_swap + rel_idx;
+                if idx != next_swap {
+                    movements.swap(next_swap, idx);
+                }
+                next_swap += 1;
+                if next_swap >= movements.len() {
+                    break;
+                }
             }
         }
     }
@@ -4066,9 +4128,11 @@ fn solutions(
         memo_entry_limit,
         killers,
         history,
+        false,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn solutions_inner(
     position: &mut PositionAux,
     memo: &Memo,
@@ -4078,6 +4142,7 @@ fn solutions_inner(
     memo_entry_limit: Option<usize>,
     killers: &mut Killers,
     history: &mut HistoryTable,
+    black_safe: bool,
 ) -> StepRange {
     let mut ans = StepRange::unknown();
     if let Some(a) = memo.get(position.digest()) {
@@ -4087,12 +4152,13 @@ fn solutions_inner(
         ans = a;
     }
 
+    let is_black = position.turn().is_black();
     if mate_in == 0 {
         let mut movements = std::mem::take(&mut scratch[0]);
         movements.clear();
         let options = crate::position::AdvanceOptions {
             max_allowed_branches: Some(0),
-            ..Default::default()
+            assume_not_in_check: is_black && black_safe,
         };
         let advance_result = advance_aux(position, &options, &mut movements);
         let hint = if advance_result.is_err() {
@@ -4114,7 +4180,8 @@ fn solutions_inner(
     let scratch_index = mate_in as usize;
     let mut movements = std::mem::take(&mut scratch[scratch_index]);
     movements.clear();
-    let is_mate = advance_aux(position, &Default::default(), &mut movements).unwrap();
+    let adv_opts = crate::solve::low_mem_standard::black_options(is_black && black_safe);
+    let is_mate = advance_aux(position, &adv_opts, &mut movements).unwrap();
 
     let mut hint = StepRange::unknown();
     if is_mate {
@@ -4142,10 +4209,19 @@ fn solutions_inner(
     // solutions_overlay_inner; hides DRAM latency behind moved_digest work).
     let nchildren = movements.len().min(128);
     let mut child_digests = [0u64; 128];
-    for i in 0..nchildren {
-        let d = position.moved_digest(&movements[i]);
-        child_digests[i] = d;
-        next_memo.prefetch_key(d);
+    if position.turn().is_black() {
+        let blk_ctx = position.black_digest_ctx();
+        for i in 0..nchildren {
+            let d = blk_ctx.moved_digest(position, &movements[i]);
+            child_digests[i] = d;
+            next_memo.prefetch_key(d);
+        }
+    } else {
+        for i in 0..nchildren {
+            let d = position.moved_digest(&movements[i]);
+            child_digests[i] = d;
+            next_memo.prefetch_key(d);
+        }
     }
 
     // Two-pass move ordering: memoized children first; skip recursion if those
@@ -4175,14 +4251,22 @@ fn solutions_inner(
     }
 
     if !res.definitely_shorter_or_non_unique(mate_in) {
+        let black_king_pos = if !is_black {
+            position.black_king_pos()
+        } else {
+            None
+        };
         for (i, m) in movements.iter().enumerate() {
             if hit_mask[i / 64] & (1u64 << (i % 64)) != 0 {
                 continue;
             }
-            let mut np = position.clone();
-            np.do_move(m);
+            let next_black_safe = !is_black
+                && black_king_pos
+                    .map(|bk| crate::solve::low_mem_standard::black_safe_after_white_move(bk, m))
+                    .unwrap_or(true);
+            let undo = position.do_move_fast(m);
             let a = solutions_inner(
-                &mut np,
+                position,
                 next_memo,
                 memo,
                 mate_in - 1,
@@ -4190,8 +4274,10 @@ fn solutions_inner(
                 memo_entry_limit,
                 killers,
                 history,
+                next_black_safe,
             )
             .inc();
+            position.undo_move_fast(undo);
             debug_assert!(!a.needs_investigation(mate_in));
 
             res.update_with_child(&a);
@@ -4294,36 +4380,46 @@ const KILLER_DEPTH: usize = 64;
 const KILLER_COUNT: usize = 12;
 
 struct Killers {
-    by_mate_in: [[Option<Movement>; KILLER_COUNT]; KILLER_DEPTH],
+    by_mate_in: [[u16; KILLER_COUNT]; KILLER_DEPTH],
+    lens: [u8; KILLER_DEPTH],
 }
 
 impl Killers {
     fn new() -> Self {
         Self {
-            by_mate_in: [const { [const { None }; KILLER_COUNT] }; KILLER_DEPTH],
+            by_mate_in: [[u16::MAX; KILLER_COUNT]; KILLER_DEPTH],
+            lens: [0; KILLER_DEPTH],
         }
     }
 
     #[inline(always)]
-    fn slots(&self, mate_in: u16) -> &[Option<Movement>; KILLER_COUNT] {
-        // Out-of-range safe-guard; in practice mate_in stays well below 64.
-        self.by_mate_in
-            .get(mate_in as usize)
-            .unwrap_or(&[const { None }; KILLER_COUNT])
+    fn slots(&self, mate_in: u16) -> (&[u16; KILLER_COUNT], usize) {
+        let idx = mate_in as usize;
+        if idx < KILLER_DEPTH {
+            (&self.by_mate_in[idx], self.lens[idx] as usize)
+        } else {
+            (&[u16::MAX; KILLER_COUNT], 0)
+        }
     }
 
     #[inline(always)]
     fn record(&mut self, mate_in: u16, m: Movement) {
-        if let Some(slot) = self.by_mate_in.get_mut(mate_in as usize) {
-            if slot[0] == Some(m) {
-                return; // already at top
-            }
-            // LRU shift: push older killer down, new at top.
-            for i in (1..KILLER_COUNT).rev() {
-                slot[i] = slot[i - 1];
-            }
-            slot[0] = Some(m);
+        let idx = mate_in as usize;
+        if idx >= KILLER_DEPTH {
+            return;
         }
+        let key = m.canonical_key();
+        let slot = &mut self.by_mate_in[idx];
+        let len = self.lens[idx] as usize;
+        if len > 0 && slot[0] == key {
+            return;
+        }
+        let new_len = (len + 1).min(KILLER_COUNT);
+        if new_len > 1 {
+            slot.copy_within(0..(new_len - 1), 1);
+        }
+        slot[0] = key;
+        self.lens[idx] = new_len as u8;
     }
 }
 
@@ -4404,6 +4500,7 @@ fn solutions_overlay(
         history,
         shared_cur,
         shared_next,
+        false,
     )
 }
 
@@ -4439,6 +4536,7 @@ fn solutions_overlay_inner(
     history: &mut HistoryTable,
     shared_cur: Option<&SharedDfs>,
     shared_next: Option<&SharedDfs>,
+    black_safe: bool,
 ) -> StepRange {
     let digest = position.digest();
     let mut ans = StepRange::unknown();
@@ -4473,12 +4571,13 @@ fn solutions_overlay_inner(
         }
     }
 
+    let is_black = position.turn().is_black();
     if mate_in == 0 {
         let mut movements = std::mem::take(&mut scratch[0]);
         movements.clear();
         let options = crate::position::AdvanceOptions {
             max_allowed_branches: Some(0),
-            ..Default::default()
+            assume_not_in_check: is_black && black_safe,
         };
         let advance_result = advance_aux(position, &options, &mut movements);
         let hint = if advance_result.is_err() {
@@ -4502,7 +4601,8 @@ fn solutions_overlay_inner(
     let scratch_index = mate_in as usize;
     let mut movements = std::mem::take(&mut scratch[scratch_index]);
     movements.clear();
-    let is_mate = advance_aux(position, &Default::default(), &mut movements).unwrap();
+    let adv_opts = crate::solve::low_mem_standard::black_options(is_black && black_safe);
+    let is_mate = advance_aux(position, &adv_opts, &mut movements).unwrap();
 
     let mut hint = StepRange::unknown();
     if is_mate {
@@ -4545,10 +4645,19 @@ fn solutions_overlay_inner(
 
     let nchildren = movements.len().min(128);
     let mut child_digests = [0u64; 128];
-    for i in 0..nchildren {
-        let d = position.moved_digest(&movements[i]);
-        child_digests[i] = d;
-        next_memo_base.prefetch_key(d);
+    if position.turn().is_black() {
+        let blk_ctx = position.black_digest_ctx();
+        for i in 0..nchildren {
+            let d = blk_ctx.moved_digest(position, &movements[i]);
+            child_digests[i] = d;
+            next_memo_base.prefetch_key(d);
+        }
+    } else {
+        for i in 0..nchildren {
+            let d = position.moved_digest(&movements[i]);
+            child_digests[i] = d;
+            next_memo_base.prefetch_key(d);
+        }
     }
 
     let mut hit_mask = [0u64; 2];
@@ -4575,14 +4684,22 @@ fn solutions_overlay_inner(
     }
 
     if !res.definitely_shorter_or_non_unique(mate_in) {
+        let black_king_pos = if !is_black {
+            position.black_king_pos()
+        } else {
+            None
+        };
         for (i, m) in movements.iter().enumerate() {
             if hit_mask[i / 64] & (1u64 << (i % 64)) != 0 {
                 continue;
             }
-            let mut np = position.clone();
-            np.do_move(m);
+            let next_black_safe = !is_black
+                && black_king_pos
+                    .map(|bk| crate::solve::low_mem_standard::black_safe_after_white_move(bk, m))
+                    .unwrap_or(true);
+            let undo = position.do_move_fast(m);
             let a = solutions_overlay_inner(
-                &mut np,
+                position,
                 next_memo_base,
                 next_memo_delta,
                 memo_base,
@@ -4593,8 +4710,10 @@ fn solutions_overlay_inner(
                 history,
                 shared_next,
                 shared_cur,
+                next_black_safe,
             )
             .inc();
+            position.undo_move_fast(undo);
             debug_assert!(!a.needs_investigation(mate_in));
 
             res.update_with_child(&a);
@@ -5289,12 +5408,7 @@ mod tests {
         let mut buckets: Vec<ShardBucket> =
             (0..NUM_SHARDS).map(|_| ShardBucket::new(cap)).collect();
         for &d in digests.iter() {
-            buckets[shard_index(d)].try_insert(CandRef {
-                digest: d,
-                frontier_idx: 0,
-                undo1_idx: 0,
-                undo2_idx: 0,
-            });
+            buckets[shard_index(d)].try_insert(CandRef::dummy(d));
         }
 
         let (candidates, sampled) = super::build_candidates(buckets, Some(limit));
@@ -5347,12 +5461,7 @@ mod tests {
         let mut buckets: Vec<ShardBucket> =
             (0..NUM_SHARDS).map(|_| ShardBucket::new(cap)).collect();
         for &d in digests.iter() {
-            buckets[shard_index(d)].try_insert(CandRef {
-                digest: d,
-                frontier_idx: 0,
-                undo1_idx: 0,
-                undo2_idx: 0,
-            });
+            buckets[shard_index(d)].try_insert(CandRef::dummy(d));
         }
 
         let (candidates, sampled) = super::build_candidates(buckets, Some(limit));

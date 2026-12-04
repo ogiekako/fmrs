@@ -1030,6 +1030,14 @@ fn test_bishop_reachable_exhaustive() {
                         generated_magics::pro_bishop_reachable(occ, sq),
                         expected_pro
                     );
+                    assert_eq!(
+                        reachable_core(occ, Color::BLACK, sq, Kind::Bishop),
+                        expected
+                    );
+                    assert_eq!(
+                        reachable_core(occ, Color::BLACK, sq, Kind::ProBishop),
+                        expected_pro
+                    );
                 }
             }
         }
@@ -1089,6 +1097,11 @@ fn test_rook_reachable_exhaustive() {
                     assert_eq!(generated_magics::rook_reachable(occ, sq), expected);
                     assert_eq!(rook_reachable_no_magic(occ, sq), expected);
                     assert_eq!(generated_magics::pro_rook_reachable(occ, sq), expected_pro);
+                    assert_eq!(reachable_core(occ, Color::BLACK, sq, Kind::Rook), expected);
+                    assert_eq!(
+                        reachable_core(occ, Color::BLACK, sq, Kind::ProRook),
+                        expected_pro
+                    );
                 }
             }
         }

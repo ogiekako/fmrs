@@ -9,7 +9,7 @@ fn main() {
 
     let mut rng = StdRng::seed_from_u64(202412141622);
     let mut out = String::new();
-    out.push_str("pub const M: [u64; 4096] = [\n");
+    out.push_str("pub static M: [u64; 4096] = [\n");
     for _ in 0..4096 {
         out.push_str(&format!("    {},\n", rng.gen::<u64>()));
     }

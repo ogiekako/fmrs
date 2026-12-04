@@ -303,30 +303,20 @@ theorem contains_check_pin_between_iff (acc blocker_bb occupied between : BitBoa
   dsimp only
   by_cases hc1 : (between &&& occupied).countOnes == 1
   · have hc1' : (between &&& occupied).countOnes = 1 := of_decide_eq_true hc1
-    have ⟨hSingIn, hSingUniq⟩ := BitBoard.singleton_of_countOnes_eq_one hc1'
-    rw [BitBoard.contains_and, Bool.and_eq_true] at hSingIn
-    simp only [hc1, ↓reduceIte]
-    by_cases hblk : blocker_bb.contains (between &&& occupied).singleton
-    · simp only [hblk, ↓reduceIte, BitBoard.contains_withSq]
-      congr 1
-      apply Bool.eq_iff_iff.mpr
-      simp only [beq_iff_eq, decide_eq_true_eq]
-      constructor
-      · rintro rfl
-        refine ⟨hSingIn.1, hSingIn.2, hblk, ?_⟩
-        intro m hm1 hm2
-        exact hSingUniq m (by simp [hm1, hm2])
-      · rintro ⟨hb1, hb2, _, huniq⟩
-        exact hSingUniq b (by simp [hb1, hb2])
-    · simp only [hblk, Bool.false_eq_true, ↓reduceIte]
-      have hNot : ¬(between.contains b = true ∧ occupied.contains b = true ∧
-          blocker_bb.contains b = true ∧
-          ∀ m, between.contains m = true → occupied.contains m = true → m = b) := by
-        rintro ⟨hb1, hb2, hb3, _⟩
-        have heq : b = (between &&& occupied).singleton := hSingUniq b (by simp [hb1, hb2])
-        rw [← heq] at hblk
-        exact hblk hb3
-      simp [hNot]
+    have ⟨_, hSingUniq⟩ := BitBoard.singleton_of_countOnes_eq_one hc1'
+    simp only [hc1, ↓reduceIte, BitBoard.contains_or, BitBoard.contains_and]
+    congr 1
+    apply Bool.eq_iff_iff.mpr
+    simp only [Bool.and_eq_true, decide_eq_true_eq]
+    constructor
+    · rintro ⟨⟨hb1, hb2⟩, hb3⟩
+      refine ⟨hb1, hb2, hb3, ?_⟩
+      intro m hm1 hm2
+      have hmb := hSingUniq m (by simp [hm1, hm2])
+      have hbb := hSingUniq b (by simp [hb1, hb2])
+      exact hmb.trans hbb.symm
+    · rintro ⟨hb1, hb2, hb3, _⟩
+      exact ⟨⟨hb1, hb2⟩, hb3⟩
   · simp only [hc1, Bool.false_eq_true, ↓reduceIte]
     have hNot : ¬(between.contains b = true ∧ occupied.contains b = true ∧
         blocker_bb.contains b = true ∧
@@ -388,40 +378,36 @@ theorem contains_compute_pinned_bb_iff (pos : PositionAux)
         cases kingColor <;> simp [Spec.slideDirs, Color.isBlack] at hd ⊢ <;> subst hd <;> simp
       let ortho_att := pos.color_bb kingColor.opposite &&& rook_power kingSq
       let diag_att := pos.color_bb kingColor.opposite &&& bishop_power kingSq
-      have hLEq : (if !ortho_att.isEmpty then pos.kind_bb .lance &&& ortho_att &&& lance_power kingColor kingSq else BitBoard.EMPTY) = lance_attackers := by
-        rw [BitBoard.if_not_isEmpty_and3]
+      let ortho_attackers := rook_attackers ||| lance_attackers
+      have hOEq : (if !ortho_att.isEmpty then (pos.rookish ||| (pos.kind_bb .lance &&& lance_power kingColor kingSq)) &&& ortho_att else BitBoard.EMPTY) = ortho_attackers := by
+        rw [BitBoard.if_not_isEmpty_and]
         ext sq
-        simp only [ortho_att, lance_attackers, PositionAux.bitboard, BitBoard.contains_and]
+        simp only [ortho_att, ortho_attackers, rook_attackers, lance_attackers, PositionAux.bitboard,
+          BitBoard.contains_or, BitBoard.contains_and]
         cases hlp : (lance_power kingColor kingSq).contains sq
-        · simp
-        · simp [hLanceSubRook sq hlp]
+        · cases (pos.rookish.contains sq) <;> cases ((pos.color_bb kingColor.opposite).contains sq) <;>
+            cases ((rook_power kingSq).contains sq) <;> simp
+        · have hrp := hLanceSubRook sq hlp
+          cases (pos.rookish.contains sq) <;> cases ((pos.color_bb kingColor.opposite).contains sq) <;>
+            cases ((pos.kind_bb .lance).contains sq) <;> simp [hrp]
       have hBEq : (if !diag_att.isEmpty then pos.bishopish &&& diag_att else BitBoard.EMPTY) = bishop_attackers := by
         rw [BitBoard.if_not_isEmpty_and]
         ext sq
         simp [diag_att, bishop_attackers, Bool.and_assoc]
-      have hREq : (if !ortho_att.isEmpty then pos.rookish &&& ortho_att else BitBoard.EMPTY) = rook_attackers := by
-        rw [BitBoard.if_not_isEmpty_and]
-        ext sq
-        simp [ortho_att, rook_attackers, Bool.and_assoc]
       have hOuterEq :
           ((if (pos.color_bb blockerColor).isEmpty then BitBoard.EMPTY
             else if (ortho_att ||| diag_att).isEmpty then BitBoard.EMPTY
-            else if ((lance_attackers ||| bishop_attackers) ||| rook_attackers).isEmpty then BitBoard.EMPTY
+            else if (ortho_attackers ||| bishop_attackers).isEmpty then BitBoard.EMPTY
             else
-              rook_attackers.foldSquares
-                (bishop_attackers.foldSquares
-                  (lance_attackers.foldSquares BitBoard.EMPTY (stepPin (rook_between kingSq)))
-                  (stepPin (bishop_between kingSq)))
-                (stepPin (rook_between kingSq))).contains b) =
-          ((rook_attackers.foldSquares
-              (bishop_attackers.foldSquares
-                (lance_attackers.foldSquares BitBoard.EMPTY (stepPin (rook_between kingSq)))
-                (stepPin (bishop_between kingSq)))
-              (stepPin (rook_between kingSq))).contains b) := by
+              bishop_attackers.foldSquares
+                (ortho_attackers.foldSquares BitBoard.EMPTY (stepPin (rook_between kingSq)))
+                (stepPin (bishop_between kingSq))).contains b) =
+          ((bishop_attackers.foldSquares
+              (ortho_attackers.foldSquares BitBoard.EMPTY (stepPin (rook_between kingSq)))
+              (stepPin (bishop_between kingSq))).contains b) := by
         by_cases hbe : (pos.color_bb blockerColor).isEmpty = true
         · simp only [hbe, ↓reduceIte, BitBoard.contains_empty]
-          rw [foldSquares_or_contains _ _ _ _ (hStep (rook_between kingSq)),
-              foldSquares_or_contains _ _ _ _ (hStep (bishop_between kingSq)),
+          rw [foldSquares_or_contains _ _ _ _ (hStep (bishop_between kingSq)),
               foldSquares_or_contains _ _ _ _ (hStep (rook_between kingSq))]
           have hnb : (pos.color_bb blockerColor).contains b = false :=
             (BitBoard.isEmpty_eq_true_iff _).mp hbe b
@@ -433,8 +419,7 @@ theorem contains_compute_pinned_bb_iff (pos : PositionAux)
           simp only [hbeF, Bool.false_eq_true, ↓reduceIte]
           by_cases hode : (ortho_att ||| diag_att).isEmpty = true
           · simp only [hode, ↓reduceIte, BitBoard.contains_empty]
-            rw [foldSquares_or_contains _ _ _ _ (hStep (rook_between kingSq)),
-                foldSquares_or_contains _ _ _ _ (hStep (bishop_between kingSq)),
+            rw [foldSquares_or_contains _ _ _ _ (hStep (bishop_between kingSq)),
                 foldSquares_or_contains _ _ _ _ (hStep (rook_between kingSq))]
             symm
             apply Bool.eq_false_iff.mpr
@@ -442,64 +427,93 @@ theorem contains_compute_pinned_bb_iff (pos : PositionAux)
             simp only [BitBoard.contains_empty, Bool.false_or, Bool.or_eq_true, List.any_eq_true,
               BitBoard.mem_toList] at hOr
             have hNotOD := (BitBoard.isEmpty_eq_true_iff _).mp hode
-            rcases hOr with (⟨a, ha, _⟩ | ⟨a, ha, _⟩) | ⟨a, ha, _⟩
-            · simp only [lance_attackers, PositionAux.bitboard, BitBoard.contains_and, Bool.and_eq_true] at ha
-              have hr := hLanceSubRook a ha.2
-              have hf := hNotOD a; simp [ortho_att, ha.1.2, hr] at hf
+            rcases hOr with ⟨a, ha, _⟩ | ⟨a, ha, _⟩
+            · simp only [ortho_attackers, BitBoard.contains_or, Bool.or_eq_true] at ha
+              rcases ha with ha | ha
+              · simp only [rook_attackers, BitBoard.contains_and, Bool.and_eq_true] at ha
+                have hf := hNotOD a; simp [ortho_att, ha.1.2, ha.2] at hf
+              · simp only [lance_attackers, PositionAux.bitboard, BitBoard.contains_and, Bool.and_eq_true] at ha
+                have hr := hLanceSubRook a ha.2
+                have hf := hNotOD a; simp [ortho_att, ha.1.2, hr] at hf
             · simp only [bishop_attackers, BitBoard.contains_and, Bool.and_eq_true] at ha
               have hf := hNotOD a; simp [diag_att, ha.1.2, ha.2] at hf
-            · simp only [rook_attackers, BitBoard.contains_and, Bool.and_eq_true] at ha
-              have hf := hNotOD a; simp [ortho_att, ha.1.2, ha.2] at hf
           · have hodeF : (ortho_att ||| diag_att).isEmpty = false := Bool.eq_false_iff.mpr hode
             simp only [hodeF, Bool.false_eq_true, ↓reduceIte]
-            by_cases hae : ((lance_attackers ||| bishop_attackers) ||| rook_attackers).isEmpty = true
+            by_cases hae : (ortho_attackers ||| bishop_attackers).isEmpty = true
             · simp only [hae, ↓reduceIte, BitBoard.contains_empty]
-              rw [foldSquares_or_contains _ _ _ _ (hStep (rook_between kingSq)),
-                  foldSquares_or_contains _ _ _ _ (hStep (bishop_between kingSq)),
+              rw [foldSquares_or_contains _ _ _ _ (hStep (bishop_between kingSq)),
                   foldSquares_or_contains _ _ _ _ (hStep (rook_between kingSq))]
               symm
               apply Bool.eq_false_iff.mpr
               intro hOr
               simp only [BitBoard.contains_empty, Bool.false_or, Bool.or_eq_true, List.any_eq_true,
                 BitBoard.mem_toList] at hOr
-              rcases hOr with (⟨a, ha, _⟩ | ⟨a, ha, _⟩) | ⟨a, ha, _⟩
+              rcases hOr with ⟨a, ha, _⟩ | ⟨a, ha, _⟩
               · have hf := (BitBoard.isEmpty_eq_true_iff _).mp hae a; simp [ha] at hf
               · have hf := (BitBoard.isEmpty_eq_true_iff _).mp hae a; simp [ha] at hf
-              · have hf := (BitBoard.isEmpty_eq_true_iff _).mp hae a; simp [ha] at hf
-            · have haeF : ((lance_attackers ||| bishop_attackers) ||| rook_attackers).isEmpty = false :=
+            · have haeF : (ortho_attackers ||| bishop_attackers).isEmpty = false :=
                 Bool.eq_false_iff.mpr hae
               simp [haeF]
       change (if (pos.color_bb blockerColor).isEmpty then BitBoard.EMPTY
             else if (ortho_att ||| diag_att).isEmpty then BitBoard.EMPTY
-            else if (((if !ortho_att.isEmpty then pos.kind_bb .lance &&& ortho_att &&& lance_power kingColor kingSq else BitBoard.EMPTY) |||
-                      (if !diag_att.isEmpty then pos.bishopish &&& diag_att else BitBoard.EMPTY)) |||
-                     (if !ortho_att.isEmpty then pos.rookish &&& ortho_att else BitBoard.EMPTY)).isEmpty then BitBoard.EMPTY
+            else if ((if !ortho_att.isEmpty then (pos.rookish ||| (pos.kind_bb .lance &&& lance_power kingColor kingSq)) &&& ortho_att else BitBoard.EMPTY) |||
+                     (if !diag_att.isEmpty then pos.bishopish &&& diag_att else BitBoard.EMPTY)).isEmpty then BitBoard.EMPTY
             else
-              (if !ortho_att.isEmpty then pos.rookish &&& ortho_att else BitBoard.EMPTY).foldSquares
-                ((if !diag_att.isEmpty then pos.bishopish &&& diag_att else BitBoard.EMPTY).foldSquares
-                  ((if !ortho_att.isEmpty then pos.kind_bb .lance &&& ortho_att &&& lance_power kingColor kingSq else BitBoard.EMPTY).foldSquares
-                    BitBoard.EMPTY (stepPin (rook_between kingSq)))
-                  (stepPin (bishop_between kingSq)))
-                (stepPin (rook_between kingSq))).contains b = true ↔ _
-      rw [hLEq, hBEq, hREq, hOuterEq,
-          foldSquares_or_contains _ _ _ _ (hStep (rook_between kingSq)),
+              (if !diag_att.isEmpty then pos.bishopish &&& diag_att else BitBoard.EMPTY).foldSquares
+                ((if !ortho_att.isEmpty then (pos.rookish ||| (pos.kind_bb .lance &&& lance_power kingColor kingSq)) &&& ortho_att else BitBoard.EMPTY).foldSquares
+                  BitBoard.EMPTY (stepPin (rook_between kingSq)))
+                (stepPin (bishop_between kingSq))).contains b = true ↔ _
+      rw [hOEq, hBEq, hOuterEq,
           foldSquares_or_contains _ _ _ _ (hStep (bishop_between kingSq)),
           foldSquares_or_contains _ _ _ _ (hStep (rook_between kingSq))]
-      dsimp only [lance_attackers, bishop_attackers, rook_attackers]
+      dsimp only [ortho_attackers, lance_attackers, bishop_attackers, rook_attackers]
       simp only [BitBoard.contains_empty, Bool.false_or, Bool.or_eq_true, List.any_eq_true,
-        BitBoard.mem_toList, predPin, decide_eq_true_eq, Option.some.injEq, exists_eq_left']
+        BitBoard.mem_toList, BitBoard.contains_or, predPin, decide_eq_true_eq, Option.some.injEq, exists_eq_left']
       constructor
       · intro hDisj
-        rcases hDisj with (⟨attSq, hAttIn, hBetB, _, hBlkB, hUniq⟩ |
-                           ⟨attSq, hAttIn, hBetB, _, hBlkB, hUniq⟩) |
+        rcases hDisj with ⟨attSq, hRookOrLance, hBetB, _, hBlkB, hUniq⟩ |
                           ⟨attSq, hAttIn, hBetB, _, hBlkB, hUniq⟩
-        · -- Lance attacker
-          rw [BitBoard.contains_and, Bool.and_eq_true, contains_bitboard, beq_iff_eq] at hAttIn
-          have hEqBet := lance_power_rook_between hAttIn.2
-          rw [hEqBet b] at hBetB
-          refine ⟨hBlkB, attSq, .lance, hAttIn.1, hAttIn.2, hBetB, ?_⟩
-          intro m hm hocc
-          exact hUniq m (by rw [hEqBet m]; exact hm) (by simpa using hocc)
+        · rcases hRookOrLance with hAttIn | hAttIn
+          · -- Rook / ProRook attacker
+            simp only [BitBoard.contains_and, Bool.and_eq_true] at hAttIn
+            rcases hAttIn with ⟨⟨hRook, hColAtt⟩, hRookPow⟩
+            have hEqBet := rook_power_rook_between hRookPow
+            rw [hEqBet b] at hBetB
+            simp only [PositionAux.rookish, BitBoard.contains_buildFromPred] at hRook
+            cases hCell : pos.spec.board attSq with
+            | empty => simp [hCell, Cell.kind?] at hRook
+            | stone => simp [hCell, Cell.kind?] at hRook
+            | piece c k =>
+                have hc : c = kingColor.opposite := by
+                  rw [contains_color_bb] at hColAtt
+                  rw [hCell] at hColAtt
+                  cases kingColor <;> cases c <;> simp [Color.opposite, Color.isBlack, Cell.isBlack, Cell.isWhite] at hColAtt ⊢
+                subst hc
+                have hk : k = .rook ∨ k = .proRook := by
+                  rw [hCell] at hRook
+                  cases k <;> simp [Cell.kind?, PositionAux.isRookishKind] at hRook ⊢
+                have hPowK : (power kingColor kingSq k).contains attSq = true := by
+                  rcases hk with rfl | rfl
+                  · unfold rook_power at hRookPow
+                    unfold power at hRookPow ⊢
+                    rw [BitBoard.contains_buildFromPred] at hRookPow ⊢
+                    rwa [rook_attacks_color_indep]
+                  · unfold power
+                    rw [BitBoard.contains_buildFromPred, proRook_attacks_eq]
+                    unfold rook_power power at hRookPow
+                    rw [BitBoard.contains_buildFromPred] at hRookPow
+                    rw [rook_attacks_color_indep _ kingColor, hRookPow]
+                    rfl
+                refine ⟨hBlkB, attSq, k, hCell, hPowK, hBetB, ?_⟩
+                intro m hm hocc
+                exact hUniq m (by rw [hEqBet m]; exact hm) (by simpa using hocc)
+          · -- Lance attacker
+            rw [BitBoard.contains_and, Bool.and_eq_true, contains_bitboard, beq_iff_eq] at hAttIn
+            have hEqBet := lance_power_rook_between hAttIn.2
+            rw [hEqBet b] at hBetB
+            refine ⟨hBlkB, attSq, .lance, hAttIn.1, hAttIn.2, hBetB, ?_⟩
+            intro m hm hocc
+            exact hUniq m (by rw [hEqBet m]; exact hm) (by simpa using hocc)
         · -- Bishop / ProBishop attacker
           simp only [BitBoard.contains_and, Bool.and_eq_true] at hAttIn
           rcases hAttIn with ⟨⟨hBish, hColAtt⟩, hBishPow⟩
@@ -533,39 +547,6 @@ theorem contains_compute_pinned_bb_iff (pos : PositionAux)
               refine ⟨hBlkB, attSq, k, hCell, hPowK, hBetB, ?_⟩
               intro m hm hocc
               exact hUniq m (by rw [hEqBet m]; exact hm) (by simpa using hocc)
-        · -- Rook / ProRook attacker
-          simp only [BitBoard.contains_and, Bool.and_eq_true] at hAttIn
-          rcases hAttIn with ⟨⟨hRook, hColAtt⟩, hRookPow⟩
-          have hEqBet := rook_power_rook_between hRookPow
-          rw [hEqBet b] at hBetB
-          simp only [PositionAux.rookish, BitBoard.contains_buildFromPred] at hRook
-          cases hCell : pos.spec.board attSq with
-          | empty => simp [hCell, Cell.kind?] at hRook
-          | stone => simp [hCell, Cell.kind?] at hRook
-          | piece c k =>
-              have hc : c = kingColor.opposite := by
-                rw [contains_color_bb] at hColAtt
-                rw [hCell] at hColAtt
-                cases kingColor <;> cases c <;> simp [Color.opposite, Color.isBlack, Cell.isBlack, Cell.isWhite] at hColAtt ⊢
-              subst hc
-              have hk : k = .rook ∨ k = .proRook := by
-                rw [hCell] at hRook
-                cases k <;> simp [Cell.kind?, PositionAux.isRookishKind] at hRook ⊢
-              have hPowK : (power kingColor kingSq k).contains attSq = true := by
-                rcases hk with rfl | rfl
-                · unfold rook_power at hRookPow
-                  unfold power at hRookPow ⊢
-                  rw [BitBoard.contains_buildFromPred] at hRookPow ⊢
-                  rwa [rook_attacks_color_indep]
-                · unfold power
-                  rw [BitBoard.contains_buildFromPred, proRook_attacks_eq]
-                  unfold rook_power power at hRookPow
-                  rw [BitBoard.contains_buildFromPred] at hRookPow
-                  rw [rook_attacks_color_indep _ kingColor, hRookPow]
-                  rfl
-              refine ⟨hBlkB, attSq, k, hCell, hPowK, hBetB, ?_⟩
-              intro m hm hocc
-              exact hUniq m (by rw [hEqBet m]; exact hm) (by simpa using hocc)
       · rintro ⟨hBlkB, attSq, attKind, hAttCell, hPowAtt, hBetB, hUniq⟩
         have hOccB : pos.occupied_bb.contains b = true := by
           rw [contains_color_bb] at hBlkB
@@ -579,15 +560,15 @@ theorem contains_compute_pinned_bb_iff (pos : PositionAux)
           cases kingColor <;> simp [Color.opposite, Color.isBlack, Cell.isBlack, Cell.isWhite]
         have ⟨_, hCases⟩ := line_piece_power_of_between kingColor attKind kingSq attSq b hPowAtt hBetB
         rcases hCases with ⟨rfl, hLancePow⟩ | ⟨hBishKind, hBishPow⟩ | ⟨hRookKind, hRookPow⟩
-        · left; left
+        · left
           have hEqBet := lance_power_rook_between hLancePow
-          refine ⟨attSq, ?_, ?_, hOccB, hBlkB, ?_⟩
+          refine ⟨attSq, Or.inr ?_, ?_, hOccB, hBlkB, ?_⟩
           · simp [hAttCell, hLancePow]
           · rw [hEqBet b]; exact hBetB
           · intro m hm hocc
             rw [hEqBet m] at hm
             exact hUniq m hm (by simpa using hocc)
-        · left; right
+        · right
           have hEqBet := bishop_power_bishop_between hBishPow
           refine ⟨attSq, ?_, ?_, hOccB, hBlkB, ?_⟩
           · simp [PositionAux.bishopish, hAttCell, Cell.kind?, hBishKind, hColAtt, hBishPow]
@@ -595,9 +576,9 @@ theorem contains_compute_pinned_bb_iff (pos : PositionAux)
           · intro m hm hocc
             rw [hEqBet m] at hm
             exact hUniq m hm (by simpa using hocc)
-        · right
+        · left
           have hEqBet := rook_power_rook_between hRookPow
-          refine ⟨attSq, ?_, ?_, hOccB, hBlkB, ?_⟩
+          refine ⟨attSq, Or.inl ?_, ?_, hOccB, hBlkB, ?_⟩
           · simp [PositionAux.rookish, hAttCell, Cell.kind?, hRookKind, hColAtt, hRookPow]
           · rw [hEqBet b]; exact hBetB
           · intro m hm hocc
@@ -1685,27 +1666,28 @@ theorem compute_discovered_blockers_with_masks_eq (pos : PositionAux)
   have hBishEq : (if !diag_all.isEmpty then pos.bishopish &&& diag_all else BitBoard.EMPTY) = diag_b := by
     rw [BitBoard.if_not_isEmpty_and]
     ext sq; simp [diag_all, diag_b, Bool.and_assoc]
-  have hRookEq : (if !ortho_att.isEmpty then pos.rookish &&& ortho_att else BitBoard.EMPTY) =
-      ((pos.rookish &&& pos.black_bb) &&& ortho_att) := by
+  let ortho_sub := ((pos.rookish ||| (pos.kind_bb .lance &&& lance_power .white pos.white_king_pos)) &&& ortho_att)
+  have hOrthoL : (if !ortho_att.isEmpty then ((pos.rookish &&& pos.black_bb) ||| (pos.kind_bb .lance &&& lance_power .white pos.white_king_pos)) &&& ortho_att else BitBoard.EMPTY) = ortho_sub := by
     rw [BitBoard.if_not_isEmpty_and]
     ext sq
-    simp only [ortho_att, BitBoard.contains_and]
-    cases (pos.rookish.contains sq) <;> cases (pos.black_bb.contains sq) <;> simp
-  let lance_att := if !ortho_att.isEmpty then pos.kind_bb .lance &&& ortho_att &&& lance_power .white pos.white_king_pos else BitBoard.EMPTY
+    simp only [ortho_att, ortho_sub, BitBoard.contains_and, BitBoard.contains_or]
+    cases (pos.black_bb.contains sq) <;> cases (pos.rookish.contains sq) <;> simp
+  have hOrthoR : (if !ortho_att.isEmpty then (pos.rookish ||| (pos.kind_bb .lance &&& lance_power .white pos.white_king_pos)) &&& ortho_att else BitBoard.EMPTY) = ortho_sub := by
+    rw [BitBoard.if_not_isEmpty_and]
   let fR := fun acc attacker_pos => Generated.check_pin_between acc pos.black_bb pos.occupied_bb (rook_between pos.white_king_pos attacker_pos)
   let fB := fun acc attacker_pos => Generated.check_pin_between acc pos.black_bb pos.occupied_bb (bishop_between pos.white_king_pos attacker_pos)
   change (if pos.black_bb.isEmpty then BitBoard.EMPTY
     else if (ortho_att ||| diag_b).isEmpty then BitBoard.EMPTY
-    else if ((lance_att ||| diag_b) ||| ((pos.rookish &&& pos.black_bb) &&& ortho_att)).isEmpty then BitBoard.EMPTY
-    else ((pos.rookish &&& pos.black_bb) &&& ortho_att).foldSquares (diag_b.foldSquares (lance_att.foldSquares BitBoard.EMPTY fR) fB) fR) =
+    else if ((if !ortho_att.isEmpty then ((pos.rookish &&& pos.black_bb) ||| (pos.kind_bb .lance &&& lance_power .white pos.white_king_pos)) &&& ortho_att else BitBoard.EMPTY) ||| diag_b).isEmpty then BitBoard.EMPTY
+    else diag_b.foldSquares
+           ((if !ortho_att.isEmpty then ((pos.rookish &&& pos.black_bb) ||| (pos.kind_bb .lance &&& lance_power .white pos.white_king_pos)) &&& ortho_att else BitBoard.EMPTY).foldSquares BitBoard.EMPTY fR) fB) =
     (if pos.black_bb.isEmpty then BitBoard.EMPTY
     else if (ortho_att ||| diag_all).isEmpty then BitBoard.EMPTY
-    else if ((lance_att ||| (if !diag_all.isEmpty then pos.bishopish &&& diag_all else BitBoard.EMPTY)) |||
-             (if !ortho_att.isEmpty then pos.rookish &&& ortho_att else BitBoard.EMPTY)).isEmpty then BitBoard.EMPTY
-    else (if !ortho_att.isEmpty then pos.rookish &&& ortho_att else BitBoard.EMPTY).foldSquares
-           ((if !diag_all.isEmpty then pos.bishopish &&& diag_all else BitBoard.EMPTY).foldSquares
-             (lance_att.foldSquares BitBoard.EMPTY fR) fB) fR)
-  rw [hBishEq, hRookEq]
+    else if ((if !ortho_att.isEmpty then (pos.rookish ||| (pos.kind_bb .lance &&& lance_power .white pos.white_king_pos)) &&& ortho_att else BitBoard.EMPTY) |||
+             (if !diag_all.isEmpty then pos.bishopish &&& diag_all else BitBoard.EMPTY)).isEmpty then BitBoard.EMPTY
+    else (if !diag_all.isEmpty then pos.bishopish &&& diag_all else BitBoard.EMPTY).foldSquares
+           ((if !ortho_att.isEmpty then (pos.rookish ||| (pos.kind_bb .lance &&& lance_power .white pos.white_king_pos)) &&& ortho_att else BitBoard.EMPTY).foldSquares BitBoard.EMPTY fR) fB)
+  rw [hBishEq, hOrthoL, hOrthoR]
   by_cases hbe : pos.black_bb.isEmpty = true
   · simp [hbe]
   · have hbeF : pos.black_bb.isEmpty = false := Bool.eq_false_iff.mpr hbe
@@ -1716,12 +1698,11 @@ theorem compute_discovered_blockers_with_masks_eq (pos : PositionAux)
       · simp [h2]
       · have h2F : (ortho_att ||| diag_all).isEmpty = false := Bool.eq_false_iff.mpr h2
         simp only [h2F, Bool.false_eq_true, ↓reduceIte]
-        have h3 : ((lance_att ||| diag_b) ||| ((pos.rookish &&& pos.black_bb) &&& ortho_att)).isEmpty = true := by
+        have h3 : (ortho_sub ||| diag_b).isEmpty = true := by
           rw [BitBoard.isEmpty_eq_true_iff]
           intro sq
           have hn := (BitBoard.isEmpty_eq_true_iff _).mp h1 sq
-          dsimp only [lance_att]
-          rw [BitBoard.if_not_isEmpty_and3]
+          dsimp only [ortho_sub]
           simp only [BitBoard.contains_or, BitBoard.contains_and] at hn ⊢
           cases ho : ortho_att.contains sq
           · simp [ho] at hn ⊢; exact hn

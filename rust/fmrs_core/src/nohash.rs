@@ -25,10 +25,10 @@ impl Hasher for NoHasher {
         unimplemented!()
     }
 
-    #[inline]
+    #[inline(always)]
     fn write_u64(&mut self, hash: u64) {
         debug_assert_eq!(self.hash, 0);
-        self.hash = hash;
+        self.hash = (hash ^ (hash >> 32)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     }
 }
 

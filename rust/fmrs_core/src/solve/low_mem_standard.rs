@@ -22,7 +22,7 @@ use super::standard_solve::SolverStatus;
 /// for white-escape moves that obviously can't put black in check (the common
 /// case in tsumeshogi: white pieces are clustered defensively far from black
 /// king).
-fn black_safe_after_white_move(black_king_pos: Square, m: &Movement) -> bool {
+pub(crate) fn black_safe_after_white_move(black_king_pos: Square, m: &Movement) -> bool {
     let (dest, dest_kind, source) = if m.is_drop() {
         (m.drop_pos(), m.drop_kind(), None)
     } else {
@@ -67,7 +67,8 @@ fn black_safe_after_white_move(black_king_pos: Square, m: &Movement) -> bool {
 
 /// Build AdvanceOptions for a black-to-move advance call where we may know
 /// black is not in check.
-fn black_options(black_safe: bool) -> AdvanceOptions {
+#[inline(always)]
+pub(crate) fn black_options(black_safe: bool) -> AdvanceOptions {
     AdvanceOptions {
         max_allowed_branches: None,
         assume_not_in_check: black_safe,
@@ -207,10 +208,10 @@ impl LowMemStandardSolver {
             let mate_positions = std::mem::take(&mut self.mate_positions);
             let memo_white_turn = std::mem::take(&mut self.memo_white_turn);
 
-            let reconstructor = Reconstructor::new(
+            let reconstructor = Reconstructor::new_seq(
                 std::mem::take(&mut self.initial_position_digests),
                 mate_positions,
-                Box::new(memo_white_turn),
+                memo_white_turn,
                 self.solutions_upto,
             );
 
@@ -224,15 +225,13 @@ impl LowMemStandardSolver {
     fn next_next_positions(&mut self) {
         self.tmp_positions.clear();
         std::mem::swap(&mut self.tmp_positions, &mut self.positions);
+        let next_step = self.step + 2;
 
         for cp in self.tmp_positions.iter() {
-            // Inherit the cache maintained when this entry was pushed —
-            // avoids the O(occupied) rebuild PositionAux::new would do.
             let mut outer = cp.to_aux(self.stone);
 
             self.movements.clear();
-            let is_mate =
-                advance_aux(&mut outer, &Default::default(), &mut self.movements).unwrap();
+            let is_mate = advance_aux(&outer, &Default::default(), &mut self.movements).unwrap();
 
             if is_mate {
                 self.mate_positions.push(outer.clone());
@@ -241,49 +240,26 @@ impl LowMemStandardSolver {
             }
 
             std::mem::swap(&mut self.tmp_movements, &mut self.movements);
-            // Black king pos is stable across white escapes (white's move
-            // doesn't move the BLACK king); look up once.
             let black_king_pos = outer.black_king_pos();
-            for m in self.tmp_movements.iter() {
-                // Clone the outer PositionAux (carries cached king_pos +
-                // occupied/white_bb after advance_aux's lazy fill), then apply
-                // white's escape via PositionAux::do_move which incrementally
-                // updates the caches. Avoids re-running PositionAux::new from
-                // a Position clone and lets the next advance_aux skip its lazy
-                // king_pos lookup.
-                let mut position = outer.clone();
-                position.do_move(m);
-
-                // Hint: in tsumeshogi, white pieces are mostly defensive and
-                // far from the black king, so most escapes can't possibly
-                // check black. Skipping attacker() here is the bulk of this
-                // optimization's payoff.
+            for wm in self.tmp_movements.iter() {
                 let black_safe = black_king_pos
-                    .map(|bk| black_safe_after_white_move(bk, m))
+                    .map(|bk| black_safe_after_white_move(bk, wm))
                     .unwrap_or(true);
+                let undo = outer.do_move_fast(wm);
 
                 self.movements.clear();
-                advance_aux(
-                    &mut position,
-                    &black_options(black_safe),
-                    &mut self.movements,
-                )
-                .unwrap();
+                advance_aux(&outer, &black_options(black_safe), &mut self.movements).unwrap();
 
+                let blk_ctx = outer.black_digest_ctx();
                 for m in self.movements.iter() {
-                    let digest = position.moved_digest(m);
-                    if self
-                        .memo_white_turn
-                        .contains_or_insert(digest, self.step + 2)
-                    {
-                        continue;
+                    let digest = blk_ctx.moved_digest(&outer, m);
+                    if !self.memo_white_turn.contains_or_insert(digest, next_step) {
+                        self.positions
+                            .push(CachedPosition::from_aux_after_move(&outer, m));
                     }
-
-                    // Inherit position's cache and apply `m` incrementally so
-                    // the next step's load is a cheap `CachedPosition::to_aux`.
-                    self.positions
-                        .push(CachedPosition::from_aux(&position).after_movement(m));
                 }
+
+                outer.undo_move_fast(undo);
             }
         }
     }
@@ -298,16 +274,17 @@ fn next_positions(
 ) {
     let mut movements = vec![];
     for cp in std::mem::take(positions) {
-        let mut position = cp.to_aux(*stone);
+        let position = cp.to_aux(*stone);
         movements.clear();
-        let is_mate = advance_aux(&mut position, &Default::default(), &mut movements).unwrap();
+        let is_mate = advance_aux(&position, &Default::default(), &mut movements).unwrap();
 
         if is_mate {
             mate_positions.push(position.clone());
         }
 
+        let blk_ctx = position.black_digest_ctx();
         for m in movements.iter() {
-            let digest = position.moved_digest(m);
+            let digest = blk_ctx.moved_digest(&position, m);
             if memo_next.contains_or_insert(digest, step + 1) {
                 continue;
             }

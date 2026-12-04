@@ -1,13 +1,15 @@
-use crate::piece::{Color, Kind};
+use crate::piece::Kind;
 
 use super::{
-    bitboard::{self},
+    bitboard::{self, BitBoard},
     position::PositionAux,
-    rule, Square, UndoMove,
+    rule,
+    zobrist::zobrist,
+    UndoMove,
 };
 
 pub fn previous(position: &mut PositionAux, allow_drop_pawn: bool, movements: &mut Vec<UndoMove>) {
-    previous_with_digest(position, allow_drop_pawn, |movement, _digest| {
+    previous_impl::<false, _>(position, allow_drop_pawn, |movement, _digest| {
         movements.push(movement);
     });
 }
@@ -17,89 +19,227 @@ pub fn previous_with_digest<F: FnMut(UndoMove, u64)>(
     allow_drop_pawn: bool,
     f: F,
 ) {
-    let mut ctx = Context::new(position, allow_drop_pawn, f);
-    ctx.previous();
+    previous_impl::<true, F>(position, allow_drop_pawn, f);
 }
 
-struct Context<'a, F> {
-    position: &'a mut PositionAux,
+#[inline]
+fn previous_impl<const WITH_DIGEST: bool, F: FnMut(UndoMove, u64)>(
+    position: &mut PositionAux,
     allow_drop_pawn: bool,
-    turn: Color,
-    f: F,
-    pawn_mask: usize,
-}
+    mut f: F,
+) {
+    let turn = position.turn();
+    let opp = turn.opposite();
+    let board_xor = if WITH_DIGEST {
+        position.board_digest()
+    } else {
+        0
+    };
 
-impl<'a, F: FnMut(UndoMove, u64)> Context<'a, F> {
-    fn new(position: &'a mut PositionAux, allow_drop_pawn: bool, f: F) -> Self {
-        let turn = position.turn();
-        let mut pawn_mask = 0;
-        for pos in position.bitboard(turn, Kind::Pawn) {
-            pawn_mask |= 1 << pos.col()
-        }
-
-        Self {
-            position,
-            allow_drop_pawn,
-            turn,
-            f,
-            pawn_mask,
-        }
-    }
-
-    fn previous(&mut self) {
-        for kind in Kind::iter() {
-            let dests = self.position.bitboard(self.turn.opposite(), kind);
-            for dest in dests {
-                self.add_undo_moves_to(dest, kind, false);
-                self.add_undo_moves_to(dest, kind, true);
-            }
-        }
-    }
-
-    #[inline]
-    fn add_undo_moves_to(&mut self, dest: Square, kind: Kind, was_pawn_drop: bool) {
-        if self.position.pawn_drop() {
-            if kind != Kind::Pawn || !self.allow_drop_pawn {
-                return;
-            }
-            self.maybe_add_undo_move(UndoMove::UnDrop(dest, was_pawn_drop));
+    if position.pawn_drop() {
+        if !allow_drop_pawn {
             return;
         }
-        // Drop
-        if kind.is_hand_piece() && kind != Kind::Pawn {
-            self.maybe_add_undo_move(UndoMove::UnDrop(dest, was_pawn_drop));
+        let dests = position.bitboard(opp, Kind::Pawn);
+        if dests.is_empty() {
+            return;
         }
-        // Move
-        let prev_kinds = [(kind.unpromote(), true), (kind.into(), false)]
-            .into_iter()
-            .filter_map(|x| x.0.map(|k| (k, x.1)));
-        for (prev_kind, promote) in prev_kinds {
-            let sources = bitboard::reachable(self.position, self.turn, dest, prev_kind, false)
-                .and_not(self.position.occupied_bb());
-            for source in sources {
-                self.maybe_add_undo_move(UndoMove::UnMove {
-                    source,
-                    dest,
-                    promote,
-                    capture: None,
-                    pawn_drop: was_pawn_drop,
-                });
-                for capture in self.position.hands().kinds(self.turn.opposite()) {
-                    self.maybe_add_undo_move(UndoMove::UnMove {
-                        source,
-                        dest,
-                        promote,
-                        capture: capture.into(),
-                        pawn_drop: was_pawn_drop,
-                    });
-                    if let Some(promoted) = capture.promote() {
-                        self.maybe_add_undo_move(UndoMove::UnMove {
+        let (xor0, xor1) = if WITH_DIGEST {
+            let mut h = position.hands();
+            h.add(opp, Kind::Pawn);
+            h.toggle_turn();
+            let mut h0 = h;
+            h0.set_pawn_drop(false);
+            let mut h1 = h;
+            h1.set_pawn_drop(true);
+            (h0.fold() ^ board_xor, h1.fold() ^ board_xor)
+        } else {
+            (0, 0)
+        };
+        for dest in dests {
+            let z = if WITH_DIGEST {
+                zobrist(opp, dest, Kind::Pawn)
+            } else {
+                0
+            };
+            f(UndoMove::UnDrop(dest, false), xor0 ^ z);
+            f(UndoMove::UnDrop(dest, true), xor1 ^ z);
+        }
+        return;
+    }
+
+    let occ = position.occupied_bb();
+    let turn_no_pawn_cols = position.no_pawn_cols_mask(turn);
+    let opp_has_pawn_cols = position.bitboard(opp, Kind::Pawn).col_mask_bb();
+    let opp_promo_mask = rule::promotable_mask(opp);
+
+    let mut h_toggled = position.hands();
+    h_toggled.toggle_turn();
+    let mut h_nocap0 = h_toggled;
+    h_nocap0.set_pawn_drop(false);
+    let mut h_nocap1 = h_toggled;
+    h_nocap1.set_pawn_drop(true);
+    let nocap_xor = if WITH_DIGEST {
+        [h_nocap0.fold() ^ board_xor, h_nocap1.fold() ^ board_xor]
+    } else {
+        [0, 0]
+    };
+
+    let mut hand_caps = [(Kind::Pawn, None, 0u64, 0u64); 7];
+    let mut n_hand_caps = 0usize;
+    for hk in position.hands().kinds(opp) {
+        let (cx0, cx1) = if WITH_DIGEST {
+            let mut hc0 = h_nocap0;
+            hc0.remove(opp, hk);
+            let mut hc1 = h_nocap1;
+            hc1.remove(opp, hk);
+            (hc0.fold() ^ board_xor, hc1.fold() ^ board_xor)
+        } else {
+            (0, 0)
+        };
+        hand_caps[n_hand_caps] = (hk, hk.promote(), cx0, cx1);
+        n_hand_caps += 1;
+    }
+
+    for kind in Kind::iter() {
+        let dests = position.bitboard(opp, kind);
+        if dests.is_empty() {
+            continue;
+        }
+
+        let is_non_pawn_hand = kind.is_hand_piece() && kind != Kind::Pawn;
+        let undrop_xors = if is_non_pawn_hand {
+            if WITH_DIGEST {
+                let mut u0 = h_nocap0;
+                u0.add(opp, kind);
+                let mut u1 = h_nocap1;
+                u1.add(opp, kind);
+                Some([u0.fold() ^ board_xor, u1.fold() ^ board_xor])
+            } else {
+                Some([0, 0])
+            }
+        } else {
+            None
+        };
+
+        let unprom_opt = kind.unpromote();
+
+        for dest in dests {
+            let z_dest = if WITH_DIGEST {
+                zobrist(opp, dest, kind)
+            } else {
+                0
+            };
+
+            let mut dest_caps = [(Kind::Pawn, [0u64; 2]); 14];
+            let mut n_dest_caps = 0usize;
+            if n_hand_caps != 0 {
+                let allow_turn_pawn = turn_no_pawn_cols.contains(dest);
+                for &(hk, hk_prom, cx0, cx1) in &hand_caps[..n_hand_caps] {
+                    if (hk != Kind::Pawn || allow_turn_pawn) && rule::is_movable(turn, dest, hk) {
+                        let zc = if WITH_DIGEST {
+                            zobrist(turn, dest, hk)
+                        } else {
+                            0
+                        };
+                        dest_caps[n_dest_caps] = (hk, [cx0 ^ zc, cx1 ^ zc]);
+                        n_dest_caps += 1;
+                    }
+                    if let Some(pk) = hk_prom {
+                        let zc = if WITH_DIGEST {
+                            zobrist(turn, dest, pk)
+                        } else {
+                            0
+                        };
+                        dest_caps[n_dest_caps] = (pk, [cx0 ^ zc, cx1 ^ zc]);
+                        n_dest_caps += 1;
+                    }
+                }
+            }
+
+            let promo_srcs = match unprom_opt {
+                Some(unprom) if !(unprom == Kind::Pawn && opp_has_pawn_cols.contains(dest)) => {
+                    let raw = bitboard::reachable_core(occ, turn, dest, unprom).and_not(occ);
+                    let legal = if rule::promotable(dest, opp) {
+                        raw
+                    } else {
+                        raw & opp_promo_mask
+                    };
+                    Some((unprom, legal))
+                }
+                _ => None,
+            };
+
+            let unpromo_srcs = if rule::is_movable(opp, dest, kind) {
+                bitboard::reachable_core(occ, turn, dest, kind).and_not(occ)
+            } else {
+                BitBoard::EMPTY
+            };
+
+            for (pd_idx, was_pd) in [(0usize, false), (1usize, true)] {
+                if let Some(ux) = undrop_xors {
+                    f(UndoMove::UnDrop(dest, was_pd), ux[pd_idx] ^ z_dest);
+                }
+
+                if let Some((unprom, srcs)) = promo_srcs {
+                    for source in srcs {
+                        let z_move = if WITH_DIGEST {
+                            z_dest ^ zobrist(opp, source, unprom)
+                        } else {
+                            0
+                        };
+                        f(
+                            UndoMove::UnMove {
+                                source,
+                                dest,
+                                promote: true,
+                                capture: None,
+                                pawn_drop: was_pd,
+                            },
+                            nocap_xor[pd_idx] ^ z_move,
+                        );
+                        for &(cap_k, cx) in &dest_caps[..n_dest_caps] {
+                            f(
+                                UndoMove::UnMove {
+                                    source,
+                                    dest,
+                                    promote: true,
+                                    capture: Some(cap_k),
+                                    pawn_drop: was_pd,
+                                },
+                                cx[pd_idx] ^ z_move,
+                            );
+                        }
+                    }
+                }
+
+                for source in unpromo_srcs {
+                    let z_move = if WITH_DIGEST {
+                        z_dest ^ zobrist(opp, source, kind)
+                    } else {
+                        0
+                    };
+                    f(
+                        UndoMove::UnMove {
                             source,
                             dest,
-                            promote,
-                            capture: promoted.into(),
-                            pawn_drop: was_pawn_drop,
-                        })
+                            promote: false,
+                            capture: None,
+                            pawn_drop: was_pd,
+                        },
+                        nocap_xor[pd_idx] ^ z_move,
+                    );
+                    for &(cap_k, cx) in &dest_caps[..n_dest_caps] {
+                        f(
+                            UndoMove::UnMove {
+                                source,
+                                dest,
+                                promote: false,
+                                capture: Some(cap_k),
+                                pawn_drop: was_pd,
+                            },
+                            cx[pd_idx] ^ z_move,
+                        );
                     }
                 }
             }
@@ -107,46 +247,157 @@ impl<'a, F: FnMut(UndoMove, u64)> Context<'a, F> {
     }
 }
 
-// Helper methods
-impl<F: FnMut(UndoMove, u64)> Context<'_, F> {
-    fn maybe_add_undo_move(&mut self, movement: UndoMove) {
-        if let UndoMove::UnMove {
-            source: from,
-            dest: to,
-            promote,
-            capture,
-            pawn_drop: _,
-        } = &movement
-        {
-            if let Some(capture) = capture {
-                if !rule::is_legal_drop(self.position.turn(), *to, *capture, self.pawn_mask) {
-                    return;
-                }
-            }
-
-            let mut kind = self.position.get(*to).unwrap().1;
-            if *promote {
-                kind = kind.unpromote().unwrap();
-                if kind == Kind::Pawn
-                    && self
-                        .position
-                        .col_has_pawn(self.position.turn().opposite(), to.col())
-                {
-                    return;
-                }
-            }
-            if !rule::is_legal_move(self.position.turn().opposite(), *from, *to, kind, *promote) {
-                return;
-            }
-        }
-        let digest = self.position.undo_digest(&movement);
-        (self.f)(movement, digest);
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use crate::position::{position::PositionAux, previous};
+    use super::*;
+    use crate::piece::Color;
+    use crate::position::{Position, Square};
+    use rand::{rngs::StdRng, Rng, SeedableRng};
+
+    fn previous_reference_slow<F: FnMut(UndoMove, u64)>(
+        position: &mut PositionAux,
+        allow_drop_pawn: bool,
+        mut f: F,
+    ) {
+        let turn = position.turn();
+        let mut pawn_mask = 0;
+        for pos in position.bitboard(turn, Kind::Pawn) {
+            pawn_mask |= 1 << pos.col();
+        }
+        for kind in Kind::iter() {
+            let dests = position.bitboard(turn.opposite(), kind);
+            for dest in dests {
+                for was_pawn_drop in [false, true] {
+                    if position.pawn_drop() {
+                        if kind != Kind::Pawn || !allow_drop_pawn {
+                            continue;
+                        }
+                        let mv = UndoMove::UnDrop(dest, was_pawn_drop);
+                        let d = position.undo_digest(&mv);
+                        f(mv, d);
+                        continue;
+                    }
+                    if kind.is_hand_piece() && kind != Kind::Pawn {
+                        let mv = UndoMove::UnDrop(dest, was_pawn_drop);
+                        let d = position.undo_digest(&mv);
+                        f(mv, d);
+                    }
+                    let prev_kinds = [(kind.unpromote(), true), (Some(kind), false)]
+                        .into_iter()
+                        .filter_map(|x| x.0.map(|k| (k, x.1)));
+                    for (prev_kind, promote) in prev_kinds {
+                        let sources = bitboard::reachable(position, turn, dest, prev_kind, false)
+                            .and_not(position.occupied_bb());
+                        for source in sources {
+                            let mut try_emit = |capture: Option<Kind>| {
+                                if let Some(cap) = capture {
+                                    if !rule::is_legal_drop(turn, dest, cap, pawn_mask) {
+                                        return;
+                                    }
+                                }
+                                let mut k = position.get(dest).unwrap().1;
+                                if promote {
+                                    k = k.unpromote().unwrap();
+                                    if k == Kind::Pawn
+                                        && position.col_has_pawn(turn.opposite(), dest.col())
+                                    {
+                                        return;
+                                    }
+                                }
+                                if !rule::is_legal_move(turn.opposite(), source, dest, k, promote) {
+                                    return;
+                                }
+                                let mv = UndoMove::UnMove {
+                                    source,
+                                    dest,
+                                    promote,
+                                    capture,
+                                    pawn_drop: was_pawn_drop,
+                                };
+                                let d = position.undo_digest(&mv);
+                                f(mv, d);
+                            };
+                            try_emit(None);
+                            for cap in position.hands().kinds(turn.opposite()) {
+                                try_emit(Some(cap));
+                                if let Some(prom) = cap.promote() {
+                                    try_emit(Some(prom));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_previous_matches_reference_exact_order_and_digest() {
+        let mut rng = StdRng::seed_from_u64(20261205);
+        for _ in 0..200 {
+            let mut core = Position::default();
+            let mut pieces = [18usize, 4, 4, 4, 4, 2, 2, 2];
+            let mut rem = rng.gen_range(5..=35);
+            let mut has_wk = false;
+            let mut has_bk = false;
+            while rem > 0 {
+                let i = rng.gen_range(0..8);
+                if pieces[i] == 0 {
+                    continue;
+                }
+                let c: Color = rng.gen();
+                let k = Kind::from_index(i);
+                if k == Kind::King {
+                    if (c.is_white() && has_wk) || (c.is_black() && has_bk) {
+                        continue;
+                    }
+                    let sq = Square::from_index(rng.gen_range(0..81));
+                    if core.get(sq).is_some() {
+                        continue;
+                    }
+                    core.set(sq, c, k);
+                    if c.is_white() {
+                        has_wk = true;
+                    } else {
+                        has_bk = true;
+                    }
+                    pieces[i] -= 1;
+                    rem -= 1;
+                    continue;
+                }
+                if rng.gen_bool(0.35) && k.is_hand_piece() {
+                    core.hands_mut().add(c, k);
+                    pieces[i] -= 1;
+                    rem -= 1;
+                    continue;
+                }
+                let sq = Square::from_index(rng.gen_range(0..81));
+                if core.get(sq).is_some() {
+                    continue;
+                }
+                let placed = if rng.gen_bool(0.3) && k.can_promote() {
+                    k.promote().unwrap()
+                } else {
+                    k
+                };
+                core.set(sq, c, placed);
+                pieces[i] -= 1;
+                rem -= 1;
+            }
+            core.set_turn(rng.gen());
+            let mut pos = PositionAux::new(core, None);
+            for pawn_drop in [false, true] {
+                pos.set_pawn_drop(pawn_drop);
+                for allow in [false, true] {
+                    let mut fast_out = Vec::new();
+                    let mut slow_out = Vec::new();
+                    previous_with_digest(&mut pos, allow, |m, d| fast_out.push((m, d)));
+                    previous_reference_slow(&mut pos, allow, |m, d| slow_out.push((m, d)));
+                    assert_eq!(fast_out, slow_out);
+                }
+            }
+        }
+    }
 
     #[test]
     fn test_previous_no_double_pawn() {
@@ -156,32 +407,21 @@ mod tests {
         assert_eq!(movements.len(), 2);
     }
 
-    /// `previous()` must be a pure function of `(position core, allow_drop_pawn)`:
-    /// repeated calls from the same core return the same `Vec<UndoMove>` in the
-    /// same order. The CandRef refactor (storing `(frontier_idx, undo1_idx,
-    /// undo2_idx)` instead of materialised `Position`) relies on this so a
-    /// candidate can be reconstructed in Phase 2 without ever materialising it
-    /// in Phase 1.
     #[test]
     fn previous_is_deterministic_2ply() {
         let sfens = [
-            // Backward-search seed used in backward_search_seed_max_step_5.
             "4k4/4+N4/9/9/9/4L4/9/9/9 w 2r2b4g4s3n3l18p 1",
-            // Hand-rich position to exercise the UnDrop / capture branches.
             "8p/8O/9/9/9/7O1/7O+p/7OO/9 b RBGS 1",
-            // Position with promoted captures available.
             "4k4/9/9/9/9/9/9/9/4K4 b 2r2b4g4s4n4l18p 1",
         ];
 
         for sfen in sfens {
             let p0 = PositionAux::from_sfen(sfen).unwrap();
 
-            // Round 1: enumerate undo1 from a fresh clone.
             let mut p0a = p0.clone();
             let mut undo1_a = vec![];
             previous(&mut p0a, true, &mut undo1_a);
 
-            // Round 2: same enumeration must yield identical results.
             let mut p0b = p0.clone();
             let mut undo1_b = vec![];
             previous(&mut p0b, true, &mut undo1_b);
@@ -191,9 +431,6 @@ mod tests {
                 sfen
             );
 
-            // For each undo1[i1], enumerating undo2 from the reconstructed q1
-            // twice must also be deterministic, and the q2 digest must depend
-            // only on (sfen, i1, i2).
             for (i1, m1) in undo1_a.iter().enumerate() {
                 let mut q1a = p0.clone();
                 q1a.undo_move(m1);

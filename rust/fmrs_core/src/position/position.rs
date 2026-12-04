@@ -26,12 +26,13 @@ impl fmt::Debug for Position {
 use super::advance::attack_prevent::attacker;
 use super::bitboard::kind_bitboard::{
     apply_movement_to_cache, build_kind_cache, capture_hint_code_from_cache, encode_kind,
-    kind_from_cache, must_kind_from_cache, write_kind_idx, KindCache, EMPTY_KIND_CACHE,
+    kind_from_cache, must_kind_from_cache, read_kind_raw, write_kind_idx, KindCache,
+    EMPTY_KIND_CACHE,
 };
 use super::bitboard::reachable_sub;
 use super::bitboard::BitBoard;
 use super::bitboard::KindBitBoard;
-use super::hands::Hands;
+use super::hands::{Hands, PAWN_DROP_FLAG, TURN_FLAG};
 use super::zobrist::zobrist;
 use super::Movement;
 use super::PositionExt as _;
@@ -138,7 +139,7 @@ impl Position {
         debug_assert_eq!(self.get(src), Some((c, k)));
         debug_assert_eq!(self.get(dst), None);
         if c.is_black() {
-            let mask = (1u128 << src.index()) | (1u128 << dst.index());
+            let mask = BitBoard::sq_bit(src).u128() | BitBoard::sq_bit(dst).u128();
             self.black_bb.toggle_mask(mask);
         }
         self.kind_bb.move_piece(src, dst, k);
@@ -248,10 +249,9 @@ impl Position {
         res
     }
 
+    #[inline(always)]
     fn col_has_pawn(&self, color: Color, col: usize) -> bool {
-        let pawn_bb = self.bitboard(color, Kind::Pawn).u128();
-        let mask = (1 << (col * 9 + 9)) - (1 << (col * 9));
-        pawn_bb & mask != 0
+        !(self.bitboard(color, Kind::Pawn) & BitBoard::col_bb(col)).is_empty()
     }
 }
 
@@ -449,6 +449,22 @@ impl PositionAux {
     }
 
     #[inline(always)]
+    pub(crate) fn black_non_propawn_goldish(&self) -> BitBoard {
+        self.core.kind_bb.non_propawn_goldish() & self.core.black()
+    }
+
+    #[inline(always)]
+    pub(crate) fn set_black_mask_to_propawn(&mut self, mask: BitBoard, board_diff: u64) {
+        self.core.kind_bb.set_mask_to_propawn(mask);
+        self.core.digest ^= board_diff;
+    }
+
+    #[inline(always)]
+    pub(crate) fn kind_at_mut(&mut self) -> &mut KindCache {
+        &mut self.kind_at
+    }
+
+    #[inline(always)]
     pub(crate) fn black_hand_kinds(&self) -> crate::piece::Kinds {
         self.hands().kinds(Color::BLACK)
     }
@@ -562,6 +578,150 @@ impl PositionAux {
         }
     }
 
+    #[inline]
+    pub(crate) fn do_move_fast(&mut self, movement: &Movement) -> FastUndo {
+        let prev_turn = self.turn();
+        let prev_hands = self.core.hands;
+        let prev_digest = self.core.digest;
+        let prev_white_king = self.white_king_pos;
+        let prev_black_king = self.black_king_pos;
+
+        if movement.is_move() {
+            let source = movement.source();
+            let dest = movement.dest();
+            let src_encoded = read_kind_raw(&self.kind_at, source.index());
+            let dst_encoded = read_kind_raw(&self.kind_at, dest.index());
+            debug_assert!((1..=14).contains(&src_encoded));
+            let source_kind = Kind::from_u8_unchecked(src_encoded - 1);
+            if dst_encoded != 0 {
+                let capture_kind = Kind::from_u8_unchecked(dst_encoded - 1);
+                self.unset(dest, prev_turn.opposite(), capture_kind);
+                self.hands_mut()
+                    .add(prev_turn, capture_kind.maybe_unpromote());
+            }
+            if movement.promote() {
+                let dest_kind = source_kind.promote().unwrap();
+                self.unset(source, prev_turn, source_kind);
+                self.set(dest, prev_turn, dest_kind);
+            } else {
+                self.move_piece(source, dest, prev_turn, source_kind);
+            }
+            self.core.set_pawn_drop(false);
+            self.core.toggle_turn();
+            FastUndo {
+                movement: *movement,
+                prev_turn,
+                src_encoded,
+                dst_encoded,
+                prev_white_king,
+                prev_black_king,
+                prev_hands,
+                prev_digest,
+            }
+        } else {
+            let pos = movement.drop_pos();
+            let kind = movement.drop_kind();
+            self.set(pos, prev_turn, kind);
+            self.hands_mut().remove(prev_turn, kind);
+            self.core.set_pawn_drop(kind == Kind::Pawn);
+            self.core.toggle_turn();
+            FastUndo {
+                movement: *movement,
+                prev_turn,
+                src_encoded: 0,
+                dst_encoded: 0,
+                prev_white_king,
+                prev_black_king,
+                prev_hands,
+                prev_digest,
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn undo_move_fast(&mut self, u: FastUndo) {
+        self.core.hands = u.prev_hands;
+        self.core.digest = u.prev_digest;
+        self.white_king_pos = u.prev_white_king;
+        self.black_king_pos = u.prev_black_king;
+
+        if u.src_encoded == 0 {
+            let pos = u.movement.drop_pos();
+            let kind = u.movement.drop_kind();
+            self.occupied.unset(pos);
+            if u.prev_turn.is_white() {
+                self.white_bb.unset(pos);
+            } else {
+                self.core.black_bb.unset(pos);
+            }
+            self.core.kind_bb.unset(pos, kind);
+            write_kind_idx(&mut self.kind_at, pos.index(), 0);
+        } else {
+            let src = u.movement.source();
+            let dst = u.movement.dest();
+            let src_kind = Kind::from_u8_unchecked(u.src_encoded - 1);
+            write_kind_idx(&mut self.kind_at, src.index(), u.src_encoded);
+            write_kind_idx(&mut self.kind_at, dst.index(), u.dst_encoded);
+
+            if !u.movement.promote() && u.dst_encoded == 0 {
+                let mask = BitBoard::sq_bit(src).u128() | BitBoard::sq_bit(dst).u128();
+                self.occupied.toggle_mask(mask);
+                if u.prev_turn.is_white() {
+                    self.white_bb.toggle_mask(mask);
+                } else {
+                    self.core.black_bb.toggle_mask(mask);
+                }
+                self.core.kind_bb.move_piece(dst, src, src_kind);
+            } else {
+                let dst_after_kind = if u.movement.promote() {
+                    src_kind.promote().unwrap()
+                } else {
+                    src_kind
+                };
+                if u.prev_turn.is_white() {
+                    self.white_bb.unset(dst);
+                } else {
+                    self.core.black_bb.unset(dst);
+                }
+                self.core.kind_bb.unset(dst, dst_after_kind);
+
+                self.occupied.set(src);
+                if u.prev_turn.is_white() {
+                    self.white_bb.set(src);
+                } else {
+                    self.core.black_bb.set(src);
+                }
+                self.core.kind_bb.set(src, src_kind);
+
+                if u.dst_encoded != 0 {
+                    let cap_kind = Kind::from_u8_unchecked(u.dst_encoded - 1);
+                    if u.prev_turn.is_white() {
+                        self.core.black_bb.set(dst);
+                    } else {
+                        self.white_bb.set(dst);
+                    }
+                    self.core.kind_bb.set(dst, cap_kind);
+                } else {
+                    self.occupied.unset(dst);
+                }
+            }
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn black_digest_ctx(&self) -> BlackDigestCtx {
+        debug_assert_eq!(self.turn(), Color::BLACK);
+        let h = self.hands();
+        let h0_move_base = (h.h[0] & !PAWN_DROP_FLAG) | TURN_FLAG;
+        let const_xor =
+            h.h[1].wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ self.core.digest ^ self.stone_digest;
+        BlackDigestCtx {
+            h0_move_base,
+            const_xor,
+            no_cap_base: h0_move_base ^ const_xor,
+        }
+    }
+
     pub fn digest(&self) -> u64 {
         self.core.digest() ^ self.stone_digest
     }
@@ -629,7 +789,7 @@ impl PositionAux {
     #[inline(always)]
     pub fn move_piece(&mut self, src: Square, dst: Square, color: Color, kind: Kind) {
         debug_assert!(!self.has_stone(dst));
-        let mask = (1u128 << src.index()) | (1u128 << dst.index());
+        let mask = BitBoard::sq_bit(src).u128() | BitBoard::sq_bit(dst).u128();
         self.occupied.toggle_mask(mask);
         if color.is_white() {
             self.white_bb.toggle_mask(mask);
@@ -752,10 +912,124 @@ impl PositionAux {
     }
 
     pub fn undo_move(&mut self, token: &super::UndoMove) -> Movement {
-        let mut core = self.core.clone();
-        let res = core.undo_move(token);
-        *self = Self::new(core, self.stone());
-        res
+        use super::UndoMove::*;
+        let prev_turn = self.turn().opposite();
+        match *token {
+            UnDrop(pos, pawn_drop) => {
+                let k = self.must_get_kind(pos);
+                self.unset(pos, prev_turn, k);
+                self.hands_mut().add(prev_turn, k.maybe_unpromote());
+                self.core.set_pawn_drop(pawn_drop);
+                self.core.set_turn(prev_turn);
+                Movement::drop(pos, k.maybe_unpromote())
+            }
+            UnMove {
+                source: from,
+                dest: to,
+                promote,
+                capture,
+                pawn_drop,
+            } => {
+                let k = self.must_get_kind(to);
+                let prev_k = if promote { k.unpromote().unwrap() } else { k };
+                if !promote && capture.is_none() {
+                    self.move_piece(to, from, prev_turn, k);
+                } else {
+                    self.unset(to, prev_turn, k);
+                    self.set(from, prev_turn, prev_k);
+                    if let Some(captured_k) = capture {
+                        self.set(to, prev_turn.opposite(), captured_k);
+                        self.hands_mut()
+                            .remove(prev_turn, captured_k.maybe_unpromote());
+                    }
+                }
+                self.core.set_pawn_drop(pawn_drop);
+                self.core.set_turn(prev_turn);
+                Movement::move_with_hint(from, prev_k, to, promote, capture)
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn undo_move_with_redo(&mut self, token: &super::UndoMove) -> FastRedo {
+        let prev_hands = self.core.hands;
+        let prev_digest = self.core.digest;
+        let prev_white_king = self.white_king_pos;
+        let prev_black_king = self.black_king_pos;
+        let fwd_move = self.undo_move(token);
+        FastRedo {
+            fwd_move,
+            prev_hands,
+            prev_digest,
+            prev_white_king,
+            prev_black_king,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn redo_move_fast(&mut self, r: FastRedo) {
+        let mover = self.turn();
+        if r.fwd_move.is_drop() {
+            let pos = r.fwd_move.drop_pos();
+            let k = r.fwd_move.drop_kind();
+            self.occupied.set(pos);
+            if mover.is_white() {
+                self.white_bb.set(pos);
+            } else {
+                self.core.black_bb.set(pos);
+            }
+            self.core.kind_bb.set(pos, k);
+            write_kind_idx(&mut self.kind_at, pos.index(), encode_kind(k));
+        } else {
+            let src = r.fwd_move.source();
+            let dst = r.fwd_move.dest();
+            let src_k = r.fwd_move.source_kind_hint().unwrap();
+            let cap_k = r.fwd_move.capture_kind_hint().unwrap();
+            if !r.fwd_move.promote() && cap_k.is_none() {
+                let mask = BitBoard::sq_bit(src).u128() | BitBoard::sq_bit(dst).u128();
+                self.occupied.toggle_mask(mask);
+                if mover.is_white() {
+                    self.white_bb.toggle_mask(mask);
+                } else {
+                    self.core.black_bb.toggle_mask(mask);
+                }
+                self.core.kind_bb.move_piece(src, dst, src_k);
+                write_kind_idx(&mut self.kind_at, src.index(), 0);
+                write_kind_idx(&mut self.kind_at, dst.index(), encode_kind(src_k));
+            } else {
+                if let Some(ck) = cap_k {
+                    if mover.is_white() {
+                        self.core.black_bb.unset(dst);
+                    } else {
+                        self.white_bb.unset(dst);
+                    }
+                    self.core.kind_bb.unset(dst, ck);
+                } else {
+                    self.occupied.set(dst);
+                }
+                self.occupied.unset(src);
+                if mover.is_white() {
+                    self.white_bb.unset(src);
+                    self.white_bb.set(dst);
+                } else {
+                    self.core.black_bb.unset(src);
+                    self.core.black_bb.set(dst);
+                }
+                let dst_k = if r.fwd_move.promote() {
+                    src_k.promote().unwrap()
+                } else {
+                    src_k
+                };
+                self.core.kind_bb.unset(src, src_k);
+                self.core.kind_bb.set(dst, dst_k);
+                write_kind_idx(&mut self.kind_at, src.index(), 0);
+                write_kind_idx(&mut self.kind_at, dst.index(), encode_kind(dst_k));
+            }
+        }
+        self.core.hands = r.prev_hands;
+        self.core.digest = r.prev_digest;
+        self.white_king_pos = r.prev_white_king;
+        self.black_king_pos = r.prev_black_king;
     }
 
     pub fn col_has_pawn(&self, color: Color, col: usize) -> bool {
@@ -850,73 +1124,178 @@ impl PositionAux {
     // TODO: remember attackers
 }
 
-/// Compact frontier-storage form of a position: `Position` plus the per-square
-/// `KindCache` that `PositionAux` would otherwise rebuild on every conversion.
-///
-/// Algorithms that store many positions in `Vec` use this instead of bare
-/// `Position` so loading back into `PositionAux` is O(1) (via `from_parts`)
-/// rather than O(occupied) (via `PositionAux::new`'s `build_kind_cache`).
-/// The cache is propagated to descendants incrementally via `apply_movement`,
-/// avoiding any full rebuild across the search tree.
-///
-/// Memory: `Position` (96 B) + `KindCache` (41 B, ~48 B aligned) ≈ 144 B/entry.
+#[derive(Clone, Copy)]
+pub(crate) struct FastUndo {
+    movement: Movement,
+    prev_turn: Color,
+    src_encoded: u8,
+    dst_encoded: u8,
+    prev_white_king: Option<Square>,
+    prev_black_king: Option<Option<Square>>,
+    prev_hands: Hands,
+    prev_digest: u64,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct FastRedo {
+    fwd_move: Movement,
+    prev_hands: Hands,
+    prev_digest: u64,
+    prev_white_king: Option<Square>,
+    prev_black_king: Option<Option<Square>>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct BlackDigestCtx {
+    h0_move_base: u64,
+    const_xor: u64,
+    no_cap_base: u64,
+}
+
+impl BlackDigestCtx {
+    #[inline(always)]
+    pub(crate) fn moved_digest(&self, pos: &PositionAux, m: &Movement) -> u64 {
+        let res = if m.is_drop() {
+            let sq = m.drop_pos();
+            let k = m.drop_kind();
+            let pawn_flag = if k == Kind::Pawn { PAWN_DROP_FLAG } else { 0 };
+            let h0 = (self.h0_move_base - Hands::bit_of(k)) | pawn_flag;
+            h0 ^ self.const_xor ^ zobrist(Color::BLACK, sq, k)
+        } else {
+            let src = m.source();
+            let dst = m.dest();
+            let kind = match m.source_kind_hint() {
+                Some(k) => k,
+                None => pos.must_get_kind(src),
+            };
+            let dst_kind = if m.promote() {
+                kind.promote().unwrap_or(kind)
+            } else {
+                kind
+            };
+            let z_move = zobrist(Color::BLACK, src, kind) ^ zobrist(Color::BLACK, dst, dst_kind);
+            let cap = match m.capture_kind_hint() {
+                Some(c) => c,
+                None => pos.get_kind(dst),
+            };
+            match cap {
+                None => self.no_cap_base ^ z_move,
+                Some(c) => {
+                    let h0 = self.h0_move_base + Hands::bit_of(c.maybe_unpromote());
+                    h0 ^ self.const_xor ^ z_move ^ zobrist(Color::WHITE, dst, c)
+                }
+            }
+        };
+        debug_assert_eq!(res, pos.moved_digest(m));
+        res
+    }
+}
+
+/// Frontier-storage form of a position carrying `Position`, `KindCache`, and cached
+/// king squares in the existing struct padding (`208 B` total, zero extra bytes over
+/// `(Position, KindCache)`). Loading back into `PositionAux` skips both
+/// `build_kind_cache` and `bitboard(Kind::King)` bit scans.
 #[derive(Clone)]
 pub struct CachedPosition {
     core: Position,
     kind_at: KindCache,
+    white_king_pos: Option<Square>,
+    black_king_pos: Option<Option<Square>>,
 }
 
 impl CachedPosition {
-    /// Snapshot the core+cache of `aux`. The cache is consumed by reference
-    /// (it's `[u8; 41]`, cheap to copy).
-    #[inline]
+    #[inline(always)]
     pub fn from_aux(aux: &PositionAux) -> Self {
         Self {
             core: aux.core.clone(),
             kind_at: aux.kind_at,
+            white_king_pos: aux.white_king_pos,
+            black_king_pos: aux.black_king_pos,
         }
     }
 
-    /// Build from a `Position` without an existing cache — rebuilds the cache
-    /// from bitboards (O(occupied)). Use only for entry points (initial seed
-    /// loading, checkpoint resume) where no cache is available.
     pub fn from_position(core: Position) -> Self {
         let kind_at = build_kind_cache(core.kind_bb());
-        Self { core, kind_at }
+        let occupied = core.kind_bb().occupied();
+        let white_bb = occupied.and_not(core.black());
+        let king_bb = core.kind_bb().bitboard(Kind::King);
+        Self {
+            white_king_pos: (king_bb & white_bb).next(),
+            black_king_pos: Some((king_bb & core.black()).next()),
+            core,
+            kind_at,
+        }
     }
 
-    /// Reconstruct a `PositionAux` without rescanning bitboards for the cache.
-    #[inline]
+    #[inline(always)]
     pub fn to_aux(&self, stone: Option<BitBoard>) -> PositionAux {
-        PositionAux::from_parts(self.core.clone(), self.kind_at, stone)
+        let occupied = self.core.kind_bb().occupied();
+        let white_bb = occupied.and_not(self.core.black());
+        let white_king_pos = self
+            .white_king_pos
+            .or_else(|| (self.core.kind_bb().bitboard(Kind::King) & white_bb).next());
+        let black_king_pos = self.black_king_pos.or_else(|| {
+            Some((self.core.kind_bb().bitboard(Kind::King) & self.core.black()).next())
+        });
+        let mut res = PositionAux {
+            core: self.core.clone(),
+            occupied,
+            white_bb,
+            stone: BitBoard::EMPTY,
+            stone_digest: 0,
+            white_king_pos,
+            black_king_pos,
+            has_stone_flag: false,
+            kind_at: self.kind_at,
+        };
+        if let Some(s) = stone {
+            res.set_stone(s);
+        }
+        res
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn core(&self) -> &Position {
         &self.core
     }
 
-    /// Apply `m` to both the core position and the kind cache. The cache
-    /// update is O(1) per movement (touches at most 2 squares), so this is
-    /// only marginally more expensive than `Position::do_move` alone.
     #[inline]
     pub fn apply_movement(&mut self, m: &Movement) {
+        let turn = self.core.turn();
+        if m.is_move() {
+            let src = m.source();
+            let dst = m.dest();
+            if read_kind_raw(&self.kind_at, src.index()) == encode_kind(Kind::King) {
+                if turn.is_black() {
+                    self.black_king_pos = Some(Some(dst));
+                } else {
+                    self.white_king_pos = Some(dst);
+                }
+            }
+            if read_kind_raw(&self.kind_at, dst.index()) == encode_kind(Kind::King) {
+                if turn.is_black() {
+                    self.white_king_pos = None;
+                } else {
+                    self.black_king_pos = Some(None);
+                }
+            }
+        }
         apply_movement_to_cache(&mut self.kind_at, m);
         self.core.do_move(m);
     }
 
-    /// Functional variant: clone, apply movement, return.
     #[inline]
     pub fn after_movement(&self, m: &Movement) -> Self {
-        // Avoid `self.clone()` (which would copy then we mutate) by building
-        // the descendant's fields directly. Saves one redundant memcpy on the
-        // hot push path (`CachedPosition::from_aux(&aux).after_movement(m)`
-        // becomes equivalent to building the descendant from `aux` in one shot).
-        let mut kind_at = self.kind_at;
-        apply_movement_to_cache(&mut kind_at, m);
-        let mut core = self.core.clone();
-        core.do_move(m);
-        Self { core, kind_at }
+        let mut next = self.clone();
+        next.apply_movement(m);
+        next
+    }
+
+    #[inline]
+    pub(crate) fn from_aux_after_move(aux: &PositionAux, m: &Movement) -> Self {
+        let mut next = Self::from_aux(aux);
+        next.apply_movement(m);
+        next
     }
 }
 

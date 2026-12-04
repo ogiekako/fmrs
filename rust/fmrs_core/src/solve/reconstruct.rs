@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use crate::memo::{MemoStub, MemoTrait};
+use crate::memo::{DashMemo, Memo, MemoTrait};
 use crate::nohash::{NoHashMap64, NoHashSet64};
 
 use crate::piece::Color;
@@ -10,10 +10,38 @@ use crate::position::{previous, previous_with_digest, Movement};
 
 use super::Solution;
 
+enum MemoStore {
+    Stub,
+    Seq(Memo),
+    Par(Box<DashMemo>),
+    Dyn(Box<dyn MemoTrait>),
+}
+
+impl MemoStore {
+    #[inline(always)]
+    fn get(&self, digest: &u64) -> Option<u16> {
+        match self {
+            Self::Stub => unimplemented!(),
+            Self::Seq(m) => m.get(digest),
+            Self::Par(m) => m.get(digest),
+            Self::Dyn(m) => m.get(digest),
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Stub => unimplemented!(),
+            Self::Seq(m) => m.len(),
+            Self::Par(m) => m.len(),
+            Self::Dyn(m) => m.len(),
+        }
+    }
+}
+
 pub struct Reconstructor {
     initial_position_digests: NoHashSet64,
     mates: Vec<PositionAux>,
-    memo_white_turn: Box<dyn MemoTrait>,
+    memo_white_turn: MemoStore,
     solutions_upto: usize,
 }
 
@@ -37,7 +65,7 @@ impl Reconstructor {
         Self {
             initial_position_digests: Default::default(),
             mates: vec![],
-            memo_white_turn: Box::new(MemoStub),
+            memo_white_turn: MemoStore::Stub,
             solutions_upto: 0,
         }
     }
@@ -51,7 +79,35 @@ impl Reconstructor {
         Self {
             initial_position_digests,
             mates,
-            memo_white_turn,
+            memo_white_turn: MemoStore::Dyn(memo_white_turn),
+            solutions_upto,
+        }
+    }
+
+    pub(crate) fn new_seq(
+        initial_position_digests: NoHashSet64,
+        mates: Vec<PositionAux>,
+        memo_white_turn: Memo,
+        solutions_upto: usize,
+    ) -> Self {
+        Self {
+            initial_position_digests,
+            mates,
+            memo_white_turn: MemoStore::Seq(memo_white_turn),
+            solutions_upto,
+        }
+    }
+
+    pub(crate) fn new_par(
+        initial_position_digests: NoHashSet64,
+        mates: Vec<PositionAux>,
+        memo_white_turn: DashMemo,
+        solutions_upto: usize,
+    ) -> Self {
+        Self {
+            initial_position_digests,
+            mates,
+            memo_white_turn: MemoStore::Par(Box::new(memo_white_turn)),
             solutions_upto,
         }
     }
@@ -83,7 +139,7 @@ impl Reconstructor {
             let mate_in = self.memo_white_turn.get(&mate.digest()).unwrap();
             let ctx = Context::new(
                 &self.initial_position_digests,
-                self.memo_white_turn.as_ref(),
+                &self.memo_white_turn,
                 mate_in,
                 self.solutions_upto - res.len(),
             );
@@ -149,8 +205,7 @@ impl Drop for MovementList {
 
 struct Context<'a> {
     initial_position_digests: &'a NoHashSet64,
-    // memo_black_turn: &'a M,
-    memo_white_turn: &'a dyn MemoTrait,
+    memo_white_turn: &'a MemoStore,
     mate_in: u16,
     solutions_upto: usize,
 }
@@ -158,14 +213,12 @@ struct Context<'a> {
 impl<'a> Context<'a> {
     fn new(
         initial_position_digests: &'a NoHashSet64,
-        // memo_black_turn: &'a M,
-        memo_white_turn: &'a dyn MemoTrait,
+        memo_white_turn: &'a MemoStore,
         mate_in: u16,
         solutions_upto: usize,
     ) -> Self {
         Self {
             initial_position_digests,
-            // memo_black_turn,
             memo_white_turn,
             mate_in,
             solutions_upto,
@@ -179,6 +232,7 @@ impl<'a> Context<'a> {
         let mut res = vec![];
 
         let mut black_unmoves = vec![];
+        let mut white_unmoves = vec![];
         while let Some((mut white_position, step, following_movements)) = queue.pop_front() {
             debug_assert_eq!(white_position.turn(), Color::WHITE);
 
@@ -217,34 +271,56 @@ impl<'a> Context<'a> {
                     continue;
                 }
 
-                let following_movements =
-                    MovementList::cons(black_move, following_movements.clone());
-
                 if step == 1 {
                     if self
                         .initial_position_digests
                         .contains(&black_position.digest())
                     {
+                        let following_movements =
+                            MovementList::cons(black_move, following_movements.clone());
                         res.push(following_movements.vec());
                     }
                     continue;
                 }
 
-                let mut white_unmoves = vec![];
-                previous_with_digest(&mut black_position, true, |white_unmove, digest| {
-                    if self.memo_white_turn.get(&digest) == Some(step - 2) {
-                        white_unmoves.push(white_unmove);
+                white_unmoves.clear();
+                let target_step = step - 2;
+                match self.memo_white_turn {
+                    MemoStore::Seq(memo) => {
+                        previous_with_digest(&mut black_position, true, |white_unmove, digest| {
+                            if memo.get(&digest) == Some(target_step) {
+                                white_unmoves.push(white_unmove);
+                            }
+                        });
                     }
-                });
+                    MemoStore::Par(memo) => {
+                        previous_with_digest(&mut black_position, true, |white_unmove, digest| {
+                            if memo.get(&digest) == Some(target_step) {
+                                white_unmoves.push(white_unmove);
+                            }
+                        });
+                    }
+                    memo => {
+                        previous_with_digest(&mut black_position, true, |white_unmove, digest| {
+                            if memo.get(&digest) == Some(target_step) {
+                                white_unmoves.push(white_unmove);
+                            }
+                        });
+                    }
+                }
 
-                for white_unmove in white_unmoves {
-                    let mut prev_white_position = black_position.clone();
-                    let white_move = prev_white_position.undo_move(&white_unmove);
-                    queue.push_back((
-                        prev_white_position,
-                        step - 2,
-                        MovementList::cons(white_move, following_movements.clone()),
-                    ));
+                if !white_unmoves.is_empty() {
+                    let following_after_black =
+                        MovementList::cons(black_move, following_movements.clone());
+                    for white_unmove in white_unmoves.iter() {
+                        let mut prev_white_position = black_position.clone();
+                        let white_move = prev_white_position.undo_move(white_unmove);
+                        queue.push_back((
+                            prev_white_position,
+                            target_step,
+                            MovementList::cons(white_move, following_after_black.clone()),
+                        ));
+                    }
                 }
             }
         }

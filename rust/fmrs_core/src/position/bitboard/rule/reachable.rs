@@ -2,7 +2,7 @@ use crate::{
     config::CONFIG,
     piece::{Color, Kind},
     position::{
-        bitboard::{generated_magics, BitBoard, Square},
+        bitboard::{BitBoard, Square},
         position::PositionAux,
     },
 };
@@ -52,7 +52,7 @@ pub fn reachable_sub(position: &PositionAux, color: Color, pos: Square, kind: Ki
 #[inline(always)]
 pub fn pro_bishop_reachable(occupied: BitBoard, pos: Square) -> BitBoard {
     if CONFIG.use_bishop_magic {
-        generated_magics::pro_bishop_reachable(occupied, pos)
+        super::fast_sliders::fast_pro_bishop_reachable(occupied, pos)
     } else {
         bishop_reachable(occupied, pos) | ColorKind::King.power(pos)
     }
@@ -61,7 +61,7 @@ pub fn pro_bishop_reachable(occupied: BitBoard, pos: Square) -> BitBoard {
 #[inline(always)]
 pub fn pro_rook_reachable(occupied: BitBoard, pos: Square) -> BitBoard {
     if CONFIG.use_rook_magic {
-        generated_magics::pro_rook_reachable(occupied, pos)
+        super::fast_sliders::fast_pro_rook_reachable(occupied, pos)
     } else {
         rook_reachable(occupied, pos) | ColorKind::King.power(pos)
     }
@@ -70,7 +70,7 @@ pub fn pro_rook_reachable(occupied: BitBoard, pos: Square) -> BitBoard {
 #[inline(always)]
 pub fn lance_reachable(occupied: BitBoard, color: Color, pos: Square) -> BitBoard {
     if CONFIG.use_lance_magic {
-        generated_magics::lance_reachable(occupied, color, pos)
+        super::fast_sliders::fast_lance_reachable(occupied, color, pos)
     } else {
         lance_reachable_no_magic(occupied, color, pos)
     }
@@ -79,7 +79,7 @@ pub fn lance_reachable(occupied: BitBoard, color: Color, pos: Square) -> BitBoar
 #[inline(always)]
 pub fn bishop_reachable(occupied: BitBoard, pos: Square) -> BitBoard {
     if CONFIG.use_bishop_magic {
-        generated_magics::bishop_reachable(occupied, pos)
+        super::fast_sliders::fast_bishop_reachable(occupied, pos)
     } else {
         bishop_reachable_no_magic(occupied, pos)
     }
@@ -96,7 +96,7 @@ pub fn bishop_reachable_no_magic(occupied: BitBoard, pos: Square) -> BitBoard {
 #[inline(always)]
 pub fn rook_reachable(occupied: BitBoard, pos: Square) -> BitBoard {
     if CONFIG.use_rook_magic {
-        generated_magics::rook_reachable(occupied, pos)
+        super::fast_sliders::fast_rook_reachable(occupied, pos)
     } else {
         rook_reachable_no_magic(occupied, pos)
     }

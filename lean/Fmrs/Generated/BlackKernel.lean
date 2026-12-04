@@ -9,11 +9,7 @@ namespace Fmrs.Generated
 def check_pin_between (acc : BitBoard) (blocker_bb : BitBoard) (occupied : BitBoard) (between : BitBoard) : BitBoard :=
   let blockers := (between &&& occupied)
   if (blockers).isSingleton then
-    let b := (blockers).singleton
-    if (blocker_bb).contains (b) then
-      (acc).withSq (b)
-    else
-      acc
+    (acc ||| ((blockers &&& blocker_bb)))
   else
     acc
 
@@ -33,28 +29,22 @@ def compute_pinned_bb (pos : PositionAux) (king_color : Color) (blocker_color : 
         if (((ortho_att ||| diag_att))).isEmpty then
           BitBoard.EMPTY
         else
-          let lance_attackers := if (!((ortho_att).isEmpty)) then
-            (((pos).kind_bb (Kind.lance) &&& ortho_att) &&& lance_power (king_color) (king_pos))
+          let ortho_attackers := if (!((ortho_att).isEmpty)) then
+            ((((pos).rookish ||| (((pos).kind_bb (Kind.lance) &&& lance_power (king_color) (king_pos))))) &&& ortho_att)
           else
             BitBoard.EMPTY
           let bishop_attackers := if (!((diag_att).isEmpty)) then
             ((pos).bishopish &&& diag_att)
           else
             BitBoard.EMPTY
-          let rook_attackers := if (!((ortho_att).isEmpty)) then
-            ((pos).rookish &&& ortho_att)
-          else
-            BitBoard.EMPTY
-          if ((((lance_attackers ||| bishop_attackers) ||| rook_attackers))).isEmpty then
+          if (((ortho_attackers ||| bishop_attackers))).isEmpty then
             BitBoard.EMPTY
           else
             let occupied := (pos).occupied_bb
-            let acc := (lance_attackers).foldSquares (BitBoard.EMPTY) (fun acc attacker_pos => 
+            let acc := (ortho_attackers).foldSquares (BitBoard.EMPTY) (fun acc attacker_pos => 
               check_pin_between (acc) (blocker_bb) (occupied) (rook_between (king_pos) (attacker_pos)))
-            let acc := (bishop_attackers).foldSquares (acc) (fun acc attacker_pos => 
+            (bishop_attackers).foldSquares (acc) (fun acc attacker_pos => 
               check_pin_between (acc) (blocker_bb) (occupied) (bishop_between (king_pos) (attacker_pos)))
-            (rook_attackers).foldSquares (acc) (fun acc attacker_pos => 
-              check_pin_between (acc) (blocker_bb) (occupied) (rook_between (king_pos) (attacker_pos)))
 
 def restrict_by_pin (black_king_pos : Option Square) (black_pinned_bb : BitBoard) (src : Square) (raw_cands : BitBoard) : BitBoard :=
   if (black_pinned_bb).contains (src) then
@@ -358,20 +348,17 @@ def compute_discovered_blockers_with_masks (pos : PositionAux) (white_king_pos :
     if (((ortho_att ||| diag_att))).isEmpty then
       BitBoard.EMPTY
     else
-      let lance_attackers := if (!((ortho_att).isEmpty)) then
-        (((pos).kind_bb (Kind.lance) &&& ortho_att) &&& lance_power (Color.white) (white_king_pos))
+      let ortho_attackers := if (!((ortho_att).isEmpty)) then
+        (((rookish_black ||| (((pos).kind_bb (Kind.lance) &&& lance_power (Color.white) (white_king_pos))))) &&& ortho_att)
       else
         BitBoard.EMPTY
-      let rook_attackers := (rookish_black &&& ortho_att)
-      if ((((lance_attackers ||| diag_att) ||| rook_attackers))).isEmpty then
+      if (((ortho_attackers ||| diag_att))).isEmpty then
         BitBoard.EMPTY
       else
-        let acc := (lance_attackers).foldSquares (BitBoard.EMPTY) (fun acc attacker_pos => 
+        let acc := (ortho_attackers).foldSquares (BitBoard.EMPTY) (fun acc attacker_pos => 
           check_pin_between (acc) (black_bb) (occ) (rook_between (white_king_pos) (attacker_pos)))
-        let acc := (diag_att).foldSquares (acc) (fun acc attacker_pos => 
+        (diag_att).foldSquares (acc) (fun acc attacker_pos => 
           check_pin_between (acc) (black_bb) (occ) (bishop_between (white_king_pos) (attacker_pos)))
-        (rook_attackers).foldSquares (acc) (fun acc attacker_pos => 
-          check_pin_between (acc) (black_bb) (occ) (rook_between (white_king_pos) (attacker_pos)))
 
 def gen_discovered_with_masks (pos : PositionAux) (white_king_pos : Square) (occ : BitBoard) (excl : BitBoard) (blockers_bb : BitBoard) (wk_pawn : BitBoard) (wk_knight : BitBoard) (wk_silver : BitBoard) (wk_gold : BitBoard) (wk_king : BitBoard) (wk_bishop : BitBoard) (wk_rook : BitBoard) (black_king_pos : Option Square) (black_pinned_bb : BitBoard) : List HintedMovement :=
   if (blockers_bb).isEmpty then

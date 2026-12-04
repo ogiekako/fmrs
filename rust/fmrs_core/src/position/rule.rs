@@ -96,6 +96,7 @@ pub fn promotable(pos: Square, c: Color) -> bool {
     }
 }
 
+#[allow(dead_code)]
 pub(super) fn is_legal_move(
     color: Color,
     source: Square,
@@ -155,6 +156,7 @@ const ILLEGAL_PAWN_MASKS: [BitBoard; 2] = [
     ),
 ];
 
+#[allow(dead_code)]
 pub fn is_legal_drop(color: Color, pos: Square, kind: Kind, pawn_mask: usize) -> bool {
     if kind == Kind::Pawn && (pawn_mask & 1 << pos.col()) != 0 {
         return false;

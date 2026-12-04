@@ -121,13 +121,118 @@ pub fn apply_movement_to_cache(cache: &mut KindCache, m: &crate::position::Movem
     }
 }
 
+const RAW_NIBBLE_TO_ENCODED: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 0, 9, 10, 11, 12, 8, 13, 14];
+
+#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+#[inline]
+fn build_kind_cache_avx2(kind_bb: &KindBitBoard) -> KindCache {
+    use core::arch::x86_64::*;
+    let p = kind_bb.promote.u128();
+    let k0 = kind_bb.kind0.u128();
+    let k1 = kind_bb.kind1.u128();
+    let k2 = kind_bb.kind2.u128();
+
+    unsafe {
+        let shuf32 = _mm256_setr_epi8(
+            0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, //
+            2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3,
+        );
+        let bit_mask32 = _mm256_set1_epi64x(0x8040_2010_0804_0201u64 as i64);
+        let lut256 = _mm256_setr_epi8(
+            0, 1, 2, 3, 4, 5, 6, 7, 0, 9, 10, 11, 12, 8, 13, 14, //
+            0, 1, 2, 3, 4, 5, 6, 7, 0, 9, 10, 11, 12, 8, 13, 14,
+        );
+        let b1 = _mm256_set1_epi8(1);
+        let b2 = _mm256_set1_epi8(2);
+        let b4 = _mm256_set1_epi8(4);
+        let b8 = _mm256_set1_epi8(8);
+
+        let expand32 = |bits: u32, plane_bit: __m256i| -> __m256i {
+            let v = _mm256_set1_epi32(bits as i32);
+            let s = _mm256_shuffle_epi8(v, shuf32);
+            let m = _mm256_and_si256(s, bit_mask32);
+            let eq = _mm256_cmpeq_epi8(m, bit_mask32);
+            _mm256_and_si256(eq, plane_bit)
+        };
+
+        let mut cache = EMPTY_KIND_CACHE;
+        let ptr = cache.as_mut_ptr();
+
+        // Squares 0..32
+        let nib0 = _mm256_or_si256(
+            _mm256_or_si256(expand32(k0 as u32, b1), expand32(k1 as u32, b2)),
+            _mm256_or_si256(expand32(k2 as u32, b4), expand32(p as u32, b8)),
+        );
+        let enc0 = _mm256_shuffle_epi8(lut256, nib0);
+        _mm256_storeu_si256(ptr as *mut __m256i, enc0);
+
+        // Squares 32..64
+        let nib1 = _mm256_or_si256(
+            _mm256_or_si256(
+                expand32((k0 >> 32) as u32, b1),
+                expand32((k1 >> 32) as u32, b2),
+            ),
+            _mm256_or_si256(
+                expand32((k2 >> 32) as u32, b4),
+                expand32((p >> 32) as u32, b8),
+            ),
+        );
+        let enc1 = _mm256_shuffle_epi8(lut256, nib1);
+        _mm256_storeu_si256(ptr.add(32) as *mut __m256i, enc1);
+
+        // Squares 64..80 (16 squares via __m128i)
+        let shuf16 = _mm_setr_epi8(0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1);
+        let bit_mask16 = _mm_set1_epi64x(0x8040_2010_0804_0201u64 as i64);
+        let lut128 = _mm_setr_epi8(0, 1, 2, 3, 4, 5, 6, 7, 0, 9, 10, 11, 12, 8, 13, 14);
+        let expand16 = |bits: u32, plane_val: i8| -> __m128i {
+            let v = _mm_cvtsi32_si128(bits as i32);
+            let s = _mm_shuffle_epi8(v, shuf16);
+            let m = _mm_and_si128(s, bit_mask16);
+            let eq = _mm_cmpeq_epi8(m, bit_mask16);
+            _mm_and_si128(eq, _mm_set1_epi8(plane_val))
+        };
+        let nib2 = _mm_or_si128(
+            _mm_or_si128(
+                expand16((k0 >> 64) as u32, 1),
+                expand16((k1 >> 64) as u32, 2),
+            ),
+            _mm_or_si128(
+                expand16((k2 >> 64) as u32, 4),
+                expand16((p >> 64) as u32, 8),
+            ),
+        );
+        let enc2 = _mm_shuffle_epi8(lut128, nib2);
+        _mm_storeu_si128(ptr.add(64) as *mut __m128i, enc2);
+
+        // Square 80
+        let nib80 = (((p >> 80) as usize & 1) << 3)
+            | (((k2 >> 80) as usize & 1) << 2)
+            | (((k1 >> 80) as usize & 1) << 1)
+            | ((k0 >> 80) as usize & 1);
+        *ptr.add(80) = *RAW_NIBBLE_TO_ENCODED.get_unchecked(nib80);
+
+        cache
+    }
+}
+
+#[inline]
 pub fn build_kind_cache(kind_bb: &KindBitBoard) -> KindCache {
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    {
+        build_kind_cache_avx2(kind_bb)
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+    {
+        build_kind_cache_scalar(kind_bb)
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn build_kind_cache_scalar(kind_bb: &KindBitBoard) -> KindCache {
     let mut cache = EMPTY_KIND_CACHE;
-    for kind in Kind::iter() {
-        let encoded = encode_kind(kind);
-        for pos in kind_bb.bitboard(kind) {
-            write_kind_idx(&mut cache, pos.index(), encoded);
-        }
+    for pos in kind_bb.occupied() {
+        let nib = kind_bb.read_kind_idx(pos.index());
+        write_kind_idx(&mut cache, pos.index(), RAW_NIBBLE_TO_ENCODED[nib]);
     }
     cache
 }
@@ -207,6 +312,21 @@ impl KindBitBoard {
     #[inline(always)]
     pub fn bishopish(&self) -> BitBoard {
         (self.kind1 & self.kind2).and_not(self.kind0)
+    }
+
+    /// Gold | ProLance | ProKnight | ProSilver (all goldish kinds except ProPawn).
+    #[inline(always)]
+    pub(crate) fn non_propawn_goldish(&self) -> BitBoard {
+        (self.promote & self.kind1).and_not(self.kind2)
+            | ((self.promote ^ self.kind0) & self.kind2).and_not(self.kind1)
+    }
+
+    #[inline(always)]
+    pub(crate) fn set_mask_to_propawn(&mut self, mask: BitBoard) {
+        self.promote |= mask;
+        self.kind0 |= mask;
+        self.kind1.and_not_assign(mask);
+        self.kind2.and_not_assign(mask);
     }
 
     #[inline(always)]
@@ -338,7 +458,7 @@ impl KindBitBoard {
     #[inline(always)]
     pub fn move_piece(&mut self, src: Square, dst: Square, kind: Kind) {
         let (promote, i) = Self::ids(kind);
-        let mask = (1u128 << src.index()) | (1u128 << dst.index());
+        let mask = BitBoard::sq_bit(src).u128() | BitBoard::sq_bit(dst).u128();
         if promote {
             self.promote.toggle_mask(mask);
         }
@@ -403,5 +523,37 @@ mod tests {
         assert_eq!(None, b.get(pos));
         b.set(pos, Kind::Knight);
         assert_eq!(Some(Kind::Knight), b.get(pos));
+    }
+
+    #[test]
+    fn test_build_kind_cache_matches_scalar() {
+        use rand::{rngs::StdRng, Rng, SeedableRng};
+        // Every single square x every single kind
+        for sq_idx in 0..81 {
+            let sq = Square::from_index(sq_idx);
+            for kind in Kind::iter() {
+                let mut b = KindBitBoard::default();
+                b.set(sq, kind);
+                assert_eq!(
+                    super::build_kind_cache(&b),
+                    super::build_kind_cache_scalar(&b)
+                );
+            }
+        }
+        // Random dense boards
+        let mut rng = StdRng::seed_from_u64(42);
+        for _ in 0..1000 {
+            let mut b = KindBitBoard::default();
+            for sq_idx in 0..81 {
+                if rng.gen_bool(0.5) {
+                    let k = Kind::from_index(rng.gen_range(0..14));
+                    b.set(Square::from_index(sq_idx), k);
+                }
+            }
+            assert_eq!(
+                super::build_kind_cache(&b),
+                super::build_kind_cache_scalar(&b)
+            );
+        }
     }
 }

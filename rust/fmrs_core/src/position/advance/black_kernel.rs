@@ -71,12 +71,7 @@ pub fn check_pin_between(
 ) -> BitBoard {
     let blockers = between & occupied;
     if blockers.is_singleton() {
-        let b = blockers.singleton();
-        if blocker_bb.contains(b) {
-            acc.with(b)
-        } else {
-            acc
-        }
+        acc | (blockers & blocker_bb)
     } else {
         acc
     }
@@ -98,8 +93,10 @@ pub fn compute_pinned_bb(pos: &PositionAux, king_color: Color, blocker_color: Co
                 if (ortho_att | diag_att).is_empty() {
                     BitBoard::EMPTY
                 } else {
-                    let lance_attackers = if !ortho_att.is_empty() {
-                        pos.kind_bb(Kind::Lance) & ortho_att & lance_power(king_color, king_pos)
+                    let ortho_attackers = if !ortho_att.is_empty() {
+                        (pos.rookish()
+                            | (pos.kind_bb(Kind::Lance) & lance_power(king_color, king_pos)))
+                            & ortho_att
                     } else {
                         BitBoard::EMPTY
                     };
@@ -108,17 +105,12 @@ pub fn compute_pinned_bb(pos: &PositionAux, king_color: Color, blocker_color: Co
                     } else {
                         BitBoard::EMPTY
                     };
-                    let rook_attackers = if !ortho_att.is_empty() {
-                        pos.rookish() & ortho_att
-                    } else {
-                        BitBoard::EMPTY
-                    };
-                    if (lance_attackers | bishop_attackers | rook_attackers).is_empty() {
+                    if (ortho_attackers | bishop_attackers).is_empty() {
                         BitBoard::EMPTY
                     } else {
                         let occupied = pos.occupied_bb();
                         let acc =
-                            lance_attackers.fold_squares(BitBoard::EMPTY, |acc, attacker_pos| {
+                            ortho_attackers.fold_squares(BitBoard::EMPTY, |acc, attacker_pos| {
                                 check_pin_between(
                                     acc,
                                     blocker_bb,
@@ -126,20 +118,12 @@ pub fn compute_pinned_bb(pos: &PositionAux, king_color: Color, blocker_color: Co
                                     rook_between(king_pos, attacker_pos),
                                 )
                             });
-                        let acc = bishop_attackers.fold_squares(acc, |acc, attacker_pos| {
+                        bishop_attackers.fold_squares(acc, |acc, attacker_pos| {
                             check_pin_between(
                                 acc,
                                 blocker_bb,
                                 occupied,
                                 bishop_between(king_pos, attacker_pos),
-                            )
-                        });
-                        rook_attackers.fold_squares(acc, |acc, attacker_pos| {
-                            check_pin_between(
-                                acc,
-                                blocker_bb,
-                                occupied,
-                                rook_between(king_pos, attacker_pos),
                             )
                         })
                     }
@@ -657,16 +641,17 @@ pub fn compute_discovered_blockers_with_masks(
         if (ortho_att | diag_att).is_empty() {
             BitBoard::EMPTY
         } else {
-            let lance_attackers = if !ortho_att.is_empty() {
-                pos.kind_bb(Kind::Lance) & ortho_att & lance_power(Color::WHITE, white_king_pos)
+            let ortho_attackers = if !ortho_att.is_empty() {
+                (rookish_black
+                    | (pos.kind_bb(Kind::Lance) & lance_power(Color::WHITE, white_king_pos)))
+                    & ortho_att
             } else {
                 BitBoard::EMPTY
             };
-            let rook_attackers = rookish_black & ortho_att;
-            if (lance_attackers | diag_att | rook_attackers).is_empty() {
+            if (ortho_attackers | diag_att).is_empty() {
                 BitBoard::EMPTY
             } else {
-                let acc = lance_attackers.fold_squares(BitBoard::EMPTY, |acc, attacker_pos| {
+                let acc = ortho_attackers.fold_squares(BitBoard::EMPTY, |acc, attacker_pos| {
                     check_pin_between(
                         acc,
                         black_bb,
@@ -674,20 +659,12 @@ pub fn compute_discovered_blockers_with_masks(
                         rook_between(white_king_pos, attacker_pos),
                     )
                 });
-                let acc = diag_att.fold_squares(acc, |acc, attacker_pos| {
+                diag_att.fold_squares(acc, |acc, attacker_pos| {
                     check_pin_between(
                         acc,
                         black_bb,
                         occ,
                         bishop_between(white_king_pos, attacker_pos),
-                    )
-                });
-                rook_attackers.fold_squares(acc, |acc, attacker_pos| {
-                    check_pin_between(
-                        acc,
-                        black_bb,
-                        occ,
-                        rook_between(white_king_pos, attacker_pos),
                     )
                 })
             }

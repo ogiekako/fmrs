@@ -1,32 +1,18 @@
 use crate::piece::{Color, Kind};
+use crate::position::bitboard::kind_bitboard::{encode_kind, read_kind_raw, write_kind_idx};
 use crate::position::position::PositionAux;
 use crate::position::zobrist::zobrist;
-use crate::position::Hands;
 
-/// Pre-sum a batch of white hand-count changes (+Gold, +Lance, +Knight, +Silver,
-/// −Pawn) into a single delta for the white count word. The same per-kind
-/// `bit_of` shifts that `add_n`/`remove_n` would apply are summed once and added
-/// to `h[1]` in one go.
-#[inline]
-fn white_word_delta(
-    n_gold: u64,
-    n_lance: u64,
-    n_knight: u64,
-    n_silver: u64,
-    n_pawn_sub: u64,
-) -> u64 {
-    let adds = [
-        (Kind::Gold, n_gold),
-        (Kind::Lance, n_lance),
-        (Kind::Knight, n_knight),
-        (Kind::Silver, n_silver),
-    ];
-    let mut word = 0u64;
-    for (kind, n) in adds {
-        word = word.wrapping_add(Hands::bit_of(kind).wrapping_mul(n));
-    }
-    word.wrapping_sub(Hands::bit_of(Kind::Pawn).wrapping_mul(n_pawn_sub))
-}
+/// Per-piece white-hand word delta `bit_of(unpromoted) - bit_of(Pawn)` indexed by `Kind::index()`.
+const WHITE_SWAP_PAWN_DELTA: [u64; 14] = {
+    let pawn_bit = 1u64 << 0; // SHIFTS[Kind::Pawn] == 0
+    let mut res = [0u64; 14];
+    res[Kind::Gold as usize] = (1u64 << 22).wrapping_sub(pawn_bit);
+    res[Kind::ProLance as usize] = (1u64 << 7).wrapping_sub(pawn_bit);
+    res[Kind::ProKnight as usize] = (1u64 << 12).wrapping_sub(pawn_bit);
+    res[Kind::ProSilver as usize] = (1u64 << 17).wrapping_sub(pawn_bit);
+    res
+};
 
 /// Smoke 用の正規化: 黒の goldish (Gold/ProPawn/ProLance/ProKnight/ProSilver) のうち
 /// ProPawn 以外を順に「白持駒に戻して、白持駒から優先順 [Pawn, Lance, Knight, Silver, Gold]
@@ -47,11 +33,7 @@ fn white_word_delta(
 /// - Slow path (Phase B; Pawn 在庫切れで fallback が必要な稀ケース) は square 順を
 ///   保つために combined bb を反復する従来パスにフォールバック。
 pub fn canonicalize_attacker_goldish(position: &mut PositionAux) {
-    let bb_gold = position.bitboard(Color::BLACK, Kind::Gold);
-    let bb_prolance = position.bitboard(Color::BLACK, Kind::ProLance);
-    let bb_proknight = position.bitboard(Color::BLACK, Kind::ProKnight);
-    let bb_prosilver = position.bitboard(Color::BLACK, Kind::ProSilver);
-    let combined = bb_gold | bb_prolance | bb_proknight | bb_prosilver;
+    let combined = position.black_non_propawn_goldish();
     if combined.is_empty() {
         return;
     }
@@ -60,41 +42,29 @@ pub fn canonicalize_attacker_goldish(position: &mut PositionAux) {
     let pawn_avail = position.hands().count(Color::WHITE, Kind::Pawn);
 
     if k <= pawn_avail {
-        // Fast path: 全 K 個が Phase A。kind 別に独立処理。
-        let n_gold = bb_gold.count_ones() as usize;
-        let n_prolance = bb_prolance.count_ones() as usize;
-        let n_proknight = bb_proknight.count_ones() as usize;
-        let n_prosilver = bb_prosilver.count_ones() as usize;
-
-        for sq in bb_gold {
-            position.change_kind(sq, Color::BLACK, Kind::Gold, Kind::ProPawn);
+        let mut board_diff = 0u64;
+        let mut word_delta = 0u64;
+        let propawn_enc = encode_kind(Kind::ProPawn);
+        let cache = position.kind_at_mut();
+        for sq in combined {
+            let idx = sq.index();
+            let raw = read_kind_raw(cache, idx);
+            let old_kind = Kind::from_u8_unchecked(raw - 1);
+            write_kind_idx(cache, idx, propawn_enc);
+            board_diff ^=
+                zobrist(Color::BLACK, sq, old_kind) ^ zobrist(Color::BLACK, sq, Kind::ProPawn);
+            word_delta = word_delta
+                .wrapping_add(unsafe { *WHITE_SWAP_PAWN_DELTA.get_unchecked(old_kind.index()) });
         }
-        for sq in bb_prolance {
-            position.change_kind(sq, Color::BLACK, Kind::ProLance, Kind::ProPawn);
-        }
-        for sq in bb_proknight {
-            position.change_kind(sq, Color::BLACK, Kind::ProKnight, Kind::ProPawn);
-        }
-        for sq in bb_prosilver {
-            position.change_kind(sq, Color::BLACK, Kind::ProSilver, Kind::ProPawn);
-        }
-
-        // 白手駒の駒種別カウント更新を白カウントワードへの加算 1 回にバッチ。
-        // 各駒種は色ワード内で固有の bit_of(kind) シフトを持ち、それを係数倍で
-        // 合算してから一括加算する (ここは全て白)。
-        let word_delta = white_word_delta(
-            n_gold as u64,
-            n_prolance as u64,
-            n_proknight as u64,
-            n_prosilver as u64,
-            k as u64,
-        );
+        position.set_black_mask_to_propawn(combined, board_diff);
         let w = position.hands_mut().white_word_mut();
         *w = w.wrapping_add(word_delta);
         return;
     }
 
-    // Slow path: Pawn 不足、square 順に Phase A → Phase B 切替。
+    let bb_gold = position.bitboard(Color::BLACK, Kind::Gold);
+    let bb_prolance = position.bitboard(Color::BLACK, Kind::ProLance);
+    let bb_proknight = position.bitboard(Color::BLACK, Kind::ProKnight);
     canonicalize_slow(
         position,
         combined,
@@ -118,8 +88,7 @@ fn canonicalize_slow(
 ) {
     let phase_a_count = pawn_avail; // == pawn_avail.min(k) で k > pawn_avail 前提
     debug_assert!(phase_a_count < k);
-    let mut processed = 0usize;
-    for sq in combined {
+    for (processed, sq) in combined.enumerate() {
         let (kind, base) = if bb_gold.contains(sq) {
             (Kind::Gold, Kind::Gold)
         } else if bb_prolance.contains(sq) {
@@ -150,7 +119,6 @@ fn canonicalize_slow(
                 position.change_kind(sq, Color::BLACK, kind, new_kind);
             }
         }
-        processed += 1;
     }
 
     if phase_a_count > 0 {
@@ -175,60 +143,32 @@ fn canonicalize_slow(
 /// fallback として実 mutation 版を呼び出す。
 #[inline]
 pub fn canonical_digest_for_smoke(position: &PositionAux) -> u64 {
-    let bb_gold = position.bitboard(Color::BLACK, Kind::Gold);
-    let bb_prolance = position.bitboard(Color::BLACK, Kind::ProLance);
-    let bb_proknight = position.bitboard(Color::BLACK, Kind::ProKnight);
-    let bb_prosilver = position.bitboard(Color::BLACK, Kind::ProSilver);
-
-    // 非 ProPawn goldish が一つもなければ canonical は orig 自身。
-    if (bb_gold | bb_prolance | bb_proknight | bb_prosilver).is_empty() {
+    let combined = position.black_non_propawn_goldish();
+    if combined.is_empty() {
         return position.digest();
     }
 
-    let n_gold = bb_gold.count_ones() as u64;
-    let n_prolance = bb_prolance.count_ones() as u64;
-    let n_proknight = bb_proknight.count_ones() as u64;
-    let n_prosilver = bb_prosilver.count_ones() as u64;
-    let k = n_gold + n_prolance + n_proknight + n_prosilver;
-    let pawn_avail = position.hands().count(Color::WHITE, Kind::Pawn) as u64;
+    let k = combined.count_ones() as usize;
+    let pawn_avail = position.hands().count(Color::WHITE, Kind::Pawn);
 
     if k > pawn_avail {
-        // Phase B (稀): 実装簡単化のため実 mutation で digest を取る。
         let mut clone = position.clone();
         canonicalize_attacker_goldish(&mut clone);
         return clone.digest();
     }
 
-    // 盤面 zobrist 差分: 各 黒 goldish (≠ ProPawn) sq について kind→ProPawn の XOR。
     let mut board_diff: u64 = 0;
-    for sq in bb_gold {
+    let mut word_delta: u64 = 0;
+    let cache = position.kind_at();
+    for sq in combined {
+        let raw = read_kind_raw(cache, sq.index());
+        let old_kind = Kind::from_u8_unchecked(raw - 1);
         board_diff ^=
-            zobrist(Color::BLACK, sq, Kind::Gold) ^ zobrist(Color::BLACK, sq, Kind::ProPawn);
-    }
-    for sq in bb_prolance {
-        board_diff ^=
-            zobrist(Color::BLACK, sq, Kind::ProLance) ^ zobrist(Color::BLACK, sq, Kind::ProPawn);
-    }
-    for sq in bb_proknight {
-        board_diff ^=
-            zobrist(Color::BLACK, sq, Kind::ProKnight) ^ zobrist(Color::BLACK, sq, Kind::ProPawn);
-    }
-    for sq in bb_prosilver {
-        board_diff ^=
-            zobrist(Color::BLACK, sq, Kind::ProSilver) ^ zobrist(Color::BLACK, sq, Kind::ProPawn);
+            zobrist(Color::BLACK, sq, old_kind) ^ zobrist(Color::BLACK, sq, Kind::ProPawn);
+        word_delta = word_delta
+            .wrapping_add(unsafe { *WHITE_SWAP_PAWN_DELTA.get_unchecked(old_kind.index()) });
     }
 
-    // 白手駒 delta: +n_gold Gold, +n_prolance Lance, +n_proknight Knight,
-    //               +n_prosilver Silver, -K Pawn (Phase A 全マス Pawn 取り)。
-    let word_delta = white_word_delta(
-        n_gold as u64,
-        n_prolance as u64,
-        n_proknight as u64,
-        n_prosilver as u64,
-        k as u64,
-    );
-
-    // canon == orig with the white count word advanced by the delta.
     let orig = position.hands();
     let mut canon = orig;
     let w = canon.white_word_mut();

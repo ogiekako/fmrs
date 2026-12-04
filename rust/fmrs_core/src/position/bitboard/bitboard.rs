@@ -208,6 +208,26 @@ impl BitBoard {
     pub const COL8: Self = Self::from_u128(0x1FF << (9 * 7));
     pub const COL9: Self = Self::from_u128(0x1FF << (9 * 8));
 
+    pub const COLS: [Self; 9] = [
+        Self::COL1,
+        Self::COL2,
+        Self::COL3,
+        Self::COL4,
+        Self::COL5,
+        Self::COL6,
+        Self::COL7,
+        Self::COL8,
+        Self::COL9,
+    ];
+
+    #[inline(always)]
+    pub const fn col_bb(col: usize) -> Self {
+        if col >= 9 {
+            unsafe { core::hint::unreachable_unchecked() }
+        }
+        Self::COLS[col]
+    }
+
     #[inline(always)]
     pub fn between(a: Square, b: Square) -> Self {
         unsafe {
@@ -231,7 +251,11 @@ impl BitBoard {
 
     #[inline(always)]
     pub const fn sq_bit(pos: Square) -> Self {
-        SQ_BIT_TABLE[pos.index()]
+        let idx = pos.index();
+        if idx >= 81 {
+            unsafe { core::hint::unreachable_unchecked() }
+        }
+        SQ_BIT_TABLE[idx]
     }
 
     #[inline(always)]
@@ -260,13 +284,11 @@ impl BitBoard {
 
     #[inline(always)]
     pub const fn set(&mut self, pos: Square) {
-        let i = pos.index();
-        self.0 |= 1 << i;
+        self.0 |= Self::sq_bit(pos).0;
     }
     #[inline(always)]
     pub const fn unset(&mut self, pos: Square) {
-        let i = pos.index();
-        self.0 &= !(1 << i);
+        self.0 &= !Self::sq_bit(pos).0;
     }
     /// XOR-toggle multiple bits at once. Caller is responsible for the mask
     /// representing valid moves (e.g. for piece moves, exactly one bit being
@@ -447,12 +469,14 @@ impl std::ops::BitXor for BitBoard {
 }
 
 impl std::ops::BitAndAssign for BitBoard {
+    #[inline(always)]
     fn bitand_assign(&mut self, rhs: Self) {
         self.0 &= rhs.0;
     }
 }
 
 impl std::ops::BitOrAssign for BitBoard {
+    #[inline(always)]
     fn bitor_assign(&mut self, rhs: Self) {
         self.0 |= rhs.0;
     }
@@ -511,6 +535,7 @@ impl BitBoard {
             BitBoard::from_u128(x)
         })
     }
+    #[inline(always)]
     pub const fn from_u128(x: u128) -> Self {
         debug_assert!(x < 1 << 81);
         Self(x)

@@ -1305,9 +1305,7 @@ impl PositionBackend for FmrsPos {
             ));
             if next_is_white {
                 let wo = sq_to_fmrs(white_ou as usize);
-                let src_aligned = source.col() == wo.col()
-                    || source.row() == wo.row()
-                    || source.col().abs_diff(wo.col()) == source.row().abs_diff(wo.row());
+                let src_aligned = !BitBoard::ray_from(wo, source).is_empty();
                 if !self.white_in_check
                     && !src_aligned
                     && power(Color::BLACK, dest, new_kind).contains(wo)
@@ -1326,9 +1324,7 @@ impl PositionBackend for FmrsPos {
                 None
             } else {
                 let bo = sq_to_fmrs(black_ou as usize);
-                let src_aligned = source.col() == bo.col()
-                    || source.row() == bo.row()
-                    || source.col().abs_diff(bo.col()) == source.row().abs_diff(bo.row());
+                let src_aligned = !BitBoard::ray_from(bo, source).is_empty();
                 if !src_aligned && !power(Color::WHITE, dest, new_kind).contains(bo) {
                     None
                 } else {
