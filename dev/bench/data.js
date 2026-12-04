@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796425715443,
+  "lastUpdate": 1796426929438,
   "repoUrl": "https://github.com/ogiekako/fmrs",
   "entries": {
     "Rust Benchmark": [
@@ -66754,6 +66754,60 @@ window.BENCHMARK_DATA = {
           "url": "https://github.com/ogiekako/fmrs/commit/d108477380a7a387e532bbd9a5e4f91834bdc865"
         },
         "date": 1796425706066,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "bench_black_advance",
+            "value": 2382,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_white_advance",
+            "value": 5604,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_reachable",
+            "value": 11468,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_attacker",
+            "value": 105982,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_canonicalize",
+            "value": 942,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_near_mate",
+            "value": 78898086,
+            "unit": "Instructions"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "committer": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "distinct": true,
+          "id": "e4f51a3e532600aafacbe48555fc00e66a6f1f37",
+          "message": "feat(bench): スパース描画・自動対数軸対応ダッシュボードを追加しCriterion不完全キャッシュを修復",
+          "timestamp": "2026-12-05T08:23:38+09:00",
+          "tree_id": "f961472c3d7473bc22b69b1a4103c3b3d1ae352f",
+          "url": "https://github.com/ogiekako/fmrs/commit/e4f51a3e532600aafacbe48555fc00e66a6f1f37"
+        },
+        "date": 1796426924384,
         "tool": "customSmallerIsBetter",
         "benches": [
           {
