@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796384233726,
+  "lastUpdate": 1796416339619,
   "repoUrl": "https://github.com/ogiekako/fmrs",
   "entries": {
     "Rust Benchmark": [
@@ -66436,6 +66436,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "bench_near_mate",
             "value": 97336500,
+            "unit": "Instructions"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "committer": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "distinct": true,
+          "id": "c806a128bbf1de899f389860f5d019ab729ae8c6",
+          "message": "perf(fmrs_core): Movementのu32パック化と一括マスクカーネル化により王手生成・王手逃れ生成をさらに高速化\n\n- Movementを8バイトenumから4バイトu32ビットパック構造体に変更し、下位16bitの正規キーによる単一比較およびKindCacheの1バイト直読み化を実装\n- Vec再確保チェックを排除した2レジスタ生ポインタバッチ出力シンク(emit_drops_at_raw等)を導入\n- 香・角のマジックビットボードシフト調整と1段参照化、およびx86_64 Linux向けx86-64-v3指定を追加\n- black_kernelの玉周辺逆利きマスク共有化、evasion_kernelのビットボード一括王手検出(step_attackers_on)・SWAR玉移動判定・target_mask一括盤上移動逃れ生成(gen_move_evasions_bulk)を実装\n- 全SWARシフト・filter_drop_kindsの網羅テスト追加と、Lean 4へのAST自動変換および健全性・完全性・重複なしの全証明(sorry・独自公理ゼロ)を更新",
+          "timestamp": "2026-12-05T05:25:19+09:00",
+          "tree_id": "44524d4cd9c3c47d762798716111cbf4178d92f4",
+          "url": "https://github.com/ogiekako/fmrs/commit/c806a128bbf1de899f389860f5d019ab729ae8c6"
+        },
+        "date": 1796416334713,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "bench_black_advance",
+            "value": 2470,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_white_advance",
+            "value": 5805,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_reachable",
+            "value": 11604,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_attacker",
+            "value": 106678,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_canonicalize",
+            "value": 1235,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_near_mate",
+            "value": 82702989,
             "unit": "Instructions"
           }
         ]
