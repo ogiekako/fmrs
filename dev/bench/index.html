@@ -1,402 +1,1219 @@
 <!DOCTYPE html>
-<html>
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, minimum-scale=1.0, initial-scale=1, user-scalable=yes" />
-    <style>
-      html {
-        font-family: BlinkMacSystemFont,-apple-system,"Segoe UI",Roboto,Oxygen,Ubuntu,Cantarell,"Fira Sans","Droid Sans","Helvetica Neue",Helvetica,Arial,sans-serif;
-        -webkit-font-smoothing: antialiased;
-        background-color: #f5f5f5;
-        font-size: 16px;
-      }
-      body {
-        color: #4a4a4a;
-        margin: 12px;
-        font-size: 1em;
-        font-weight: 400;
-      }
-      header {
-        margin-bottom: 12px;
-        display: flex;
-        flex-direction: column;
-      }
-      main {
-        width: 100%;
-      }
-      a {
-        color: #3273dc;
-        cursor: pointer;
-        text-decoration: none;
-      }
-      a:hover { color: #000; }
-      button {
-        color: #fff;
-        background-color: #3298dc;
-        border-color: transparent;
-        cursor: pointer;
-        text-align: center;
-        padding: 6px 12px;
-        border: none;
-        border-radius: 4px;
-      }
-      button:hover { background-color: #2793da; }
-      .spacer { flex: auto; }
-      .small { font-size: 0.75rem; }
-      footer {
-        margin-top: 16px;
-        display: flex;
-        align-items: center;
-      }
-      .header-label { margin-right: 4px; }
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, minimum-scale=1.0, initial-scale=1" />
+  <title>fmrs — Benchmarks</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --surface: #1e293b;
+      --surface-hover: #243247;
+      --border: #334155;
+      --border-active: #38bdf8;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --dim: #64748b;
+      --iai: #38bdf8;
+      --cargo: #fb923c;
+      --good: #4ade80;
+      --bad: #f87171;
+      --pill-bg: rgba(148, 163, 184, 0.12);
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Hiragino Sans", "Noto Sans JP", sans-serif;
+      font-size: 15px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: var(--iai); text-decoration: none; }
+    a:hover { text-decoration: underline; }
 
-      /* Grid overview */
-      .benchmark-set { margin: 8px 0; }
-      .benchmark-title {
-        font-size: 2rem;
-        font-weight: 600;
-        text-align: center;
-        margin-bottom: 12px;
-      }
-      .benchmark-graphs {
-        display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-        gap: 10px;
-        width: 100%;
-      }
-      .benchmark-graph-wrapper {
-        background: #fff;
-        border: 1px solid #ddd;
-        border-radius: 6px;
-        padding: 8px;
-        cursor: pointer;
-        transition: box-shadow 0.15s, border-color 0.15s;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-      }
-      .benchmark-graph-wrapper:hover {
-        box-shadow: 0 2px 10px rgba(0,0,0,0.12);
-        border-color: #3298dc;
-      }
-      .benchmark-graph-title {
-        font-size: 0.78rem;
-        font-weight: 600;
-        margin: 0 0 4px;
-        text-align: center;
-        word-break: break-all;
-        color: #333;
-      }
-      .benchmark-chart { width: 100%; }
+    .container {
+      max-width: 1480px;
+      margin: 0 auto;
+      padding: 20px 20px 48px;
+    }
 
-      /* Modal */
-      .modal-overlay {
-        display: none;
-        position: fixed;
-        inset: 0;
-        background: rgba(0,0,0,0.6);
-        z-index: 1000;
-        align-items: center;
-        justify-content: center;
-      }
-      .modal-overlay.active { display: flex; }
-      .modal-content {
-        background: #fff;
-        border-radius: 8px;
-        padding: 20px 24px 16px;
-        width: 92vw;
-        max-width: 1100px;
-        max-height: 92vh;
-        display: flex;
-        flex-direction: column;
-        position: relative;
-        box-shadow: 0 8px 32px rgba(0,0,0,0.25);
-      }
-      .modal-header {
-        display: flex;
-        align-items: center;
-        margin-bottom: 12px;
-      }
-      .modal-title {
-        font-size: 1.3rem;
-        font-weight: 600;
-        flex: 1;
-        word-break: break-all;
-      }
-      .modal-close {
-        background: none;
-        border: none;
-        color: #666;
-        font-size: 1.5rem;
-        cursor: pointer;
-        padding: 0 0 0 12px;
-        line-height: 1;
-      }
-      .modal-close:hover { color: #000; background: none; }
-      .modal-chart-wrapper {
-        flex: 1;
-        min-height: 0;
-        position: relative;
-      }
-      #modal-canvas {
-        width: 100% !important;
-        max-height: 75vh;
-      }
-    </style>
-    <title>Benchmarks</title>
-  </head>
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .title-group h1 {
+      margin: 0;
+      font-size: 1.45rem;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    .subtitle {
+      color: var(--muted);
+      font-size: 0.84rem;
+      margin-top: 4px;
+    }
 
-  <body>
-    <header id="header">
-      <div class="header-item">
-        <strong class="header-label">Last Update:</strong>
-        <span id="last-update"></span>
-      </div>
-      <div class="header-item">
-        <strong class="header-label">Repository:</strong>
-        <a id="repository-link" rel="noopener"></a>
+    /* Sticky toolbar */
+    .toolbar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(15, 23, 42, 0.92);
+      backdrop-filter: blur(8px);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 14px;
+      margin-bottom: 22px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 14px;
+    }
+    .ctrl-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .ctrl-label {
+      font-size: 0.78rem;
+      color: var(--muted);
+      font-weight: 600;
+      margin-right: 2px;
+      white-space: nowrap;
+    }
+    .seg {
+      display: inline-flex;
+      background: #0b1220;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 2px;
+      gap: 2px;
+    }
+    .seg button {
+      background: transparent;
+      color: var(--muted);
+      border: none;
+      border-radius: 5px;
+      padding: 4px 10px;
+      font-size: 0.8rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.12s, color 0.12s;
+      white-space: nowrap;
+    }
+    .seg button:hover {
+      color: var(--text);
+    }
+    .seg button.active {
+      background: var(--surface);
+      color: #fff;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+    }
+
+    .search-input {
+      background: #0b1220;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 5px 10px;
+      font-size: 0.82rem;
+      width: 180px;
+      outline: none;
+    }
+    .search-input:focus {
+      border-color: var(--border-active);
+    }
+    .chk-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 0.8rem;
+      color: var(--muted);
+      cursor: pointer;
+      user-select: none;
+      white-space: nowrap;
+    }
+    .spacer { flex: 1 1 auto; }
+    .btn-secondary {
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 5px 11px;
+      font-size: 0.8rem;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .btn-secondary:hover {
+      border-color: var(--muted);
+    }
+
+    /* Sections */
+    .benchmark-set {
+      margin-bottom: 32px;
+    }
+    .section-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      margin: 0 0 12px;
+    }
+    .benchmark-title {
+      font-size: 1.15rem;
+      font-weight: 700;
+      margin: 0;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .suite-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      display: inline-block;
+    }
+    .section-note {
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+
+    .benchmark-graphs {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+      gap: 12px;
+      width: 100%;
+    }
+    .benchmark-graph-wrapper {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px 10px;
+      cursor: pointer;
+      transition: border-color 0.14s, transform 0.14s, background 0.14s;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .benchmark-graph-wrapper:hover {
+      border-color: var(--border-active);
+      background: var(--surface-hover);
+    }
+    .benchmark-graph-wrapper.archived {
+      opacity: 0.62;
+    }
+
+    .card-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 8px;
+    }
+    .benchmark-graph-title {
+      font-size: 0.88rem;
+      font-weight: 600;
+      margin: 0;
+      color: #f8fafc;
+      word-break: break-all;
+    }
+    .card-latest {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.95rem;
+      font-weight: 700;
+      color: #f8fafc;
+      white-space: nowrap;
+    }
+
+    .card-meta {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.75rem;
+      color: var(--muted);
+      flex-wrap: wrap;
+    }
+    .badges {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .pill {
+      display: inline-block;
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-size: 0.69rem;
+      font-weight: 600;
+      background: var(--pill-bg);
+      color: var(--muted);
+      letter-spacing: 0.02em;
+    }
+    .pill.log {
+      color: #c084fc;
+      background: rgba(192, 132, 252, 0.14);
+    }
+    .pill.archived {
+      color: #fbbf24;
+      background: rgba(251, 191, 36, 0.14);
+    }
+    .delta-good { color: var(--good); font-weight: 600; }
+    .delta-bad { color: var(--bad); font-weight: 600; }
+    .delta-neutral { color: var(--muted); }
+
+    .chart-box {
+      position: relative;
+      height: 138px;
+      width: 100%;
+    }
+
+    footer {
+      margin-top: 28px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+
+    /* Modal */
+    .modal-overlay {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(2, 6, 23, 0.78);
+      z-index: 1000;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .modal-overlay.active { display: flex; }
+    .modal-content {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px 22px 16px;
+      width: 95vw;
+      max-width: 1180px;
+      max-height: 92vh;
+      display: flex;
+      flex-direction: column;
+      box-shadow: 0 16px 48px rgba(0, 0, 0, 0.5);
+    }
+    .modal-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+    .modal-title {
+      font-size: 1.2rem;
+      font-weight: 700;
+      color: #fff;
+      word-break: break-all;
+    }
+    .modal-sub {
+      font-size: 0.82rem;
+      color: var(--muted);
+      margin-top: 3px;
+    }
+    .modal-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .modal-nav {
+      background: #0b1220;
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 6px;
+      padding: 4px 10px;
+      font-size: 0.82rem;
+      cursor: pointer;
+    }
+    .modal-nav:hover { border-color: var(--border-active); }
+    .modal-close {
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      font-size: 1.4rem;
+      cursor: pointer;
+      padding: 2px 6px;
+      line-height: 1;
+    }
+    .modal-close:hover { color: #fff; }
+    .modal-chart-wrapper {
+      position: relative;
+      height: min(66vh, 540px);
+      width: 100%;
+    }
+    .modal-hint {
+      margin-top: 10px;
+      font-size: 0.76rem;
+      color: var(--dim);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="title-group">
+        <h1>fmrs Benchmarks</h1>
+        <div class="subtitle">
+          Last Update: <span id="last-update">-</span> ·
+          Repository: <a id="repository-link" rel="noopener" target="_blank"></a>
+        </div>
       </div>
     </header>
-    <main id="main"></main>
-    <footer>
-      <button id="dl-button">Download data as JSON</button>
-      <div class="spacer"></div>
-      <div class="small">Powered by <a rel="noopener" href="https://github.com/marketplace/actions/continuous-benchmark">github-action-benchmark</a></div>
-    </footer>
 
-    <!-- Modal -->
-    <div class="modal-overlay" id="modal-overlay">
-      <div class="modal-content">
-        <div class="modal-header">
-          <span class="modal-title" id="modal-title"></span>
-          <button class="modal-close" id="modal-close">&#x2715;</button>
-        </div>
-        <div class="modal-chart-wrapper">
-          <canvas id="modal-canvas"></canvas>
+    <div class="toolbar">
+      <div class="ctrl-group">
+        <span class="ctrl-label">期間</span>
+        <div class="seg" id="range-seg">
+          <button data-range="50">直近 50</button>
+          <button data-range="120" class="active">直近 120</button>
+          <button data-range="all">全期間</button>
         </div>
       </div>
+
+      <div class="ctrl-group">
+        <span class="ctrl-label">描画密度</span>
+        <div class="seg" id="density-seg">
+          <button data-density="sparse" class="active" title="同一日の微小変動・ランナー揺らぎを間引き、有意な変化点と最新値を強調します">スパース</button>
+          <button data-density="raw" title="重複コミット統合後の全データ点をそのまま描画します">全データ点</button>
+        </div>
+      </div>
+
+      <div class="ctrl-group">
+        <span class="ctrl-label">縦軸</span>
+        <div class="seg" id="scale-seg">
+          <button data-scale="auto" class="active" title="最大/最小比が8倍以上のグラフのみ自動で対数軸にします">自動</button>
+          <button data-scale="linear">線形</button>
+          <button data-scale="log">対数 (Log)</button>
+        </div>
+      </div>
+
+      <div class="ctrl-group">
+        <input type="search" id="search-input" class="search-input" placeholder="ベンチマーク名で絞り込み..." />
+      </div>
+
+      <label class="chk-label" id="archived-wrap" style="display:none;">
+        <input type="checkbox" id="show-archived" />
+        過去のみ計測 (<span id="archived-count">0</span>) を表示
+      </label>
+
+      <div class="spacer"></div>
+      <button class="btn-secondary" id="dl-button">JSON ダウンロード</button>
     </div>
 
-    <script src="https://cdn.jsdelivr.net/npm/chart.js@2.9.2/dist/Chart.min.js"></script>
-    <script src="data.js"></script>
-    <script id="main-script">
-      'use strict';
-      (function() {
-        const toolColors = {
-          cargo: '#dea584',
-          go: '#00add8',
-          benchmarkjs: '#f1e05a',
-          benchmarkluau: '#000080',
-          pytest: '#3572a5',
-          googlecpp: '#f34b7d',
-          catch2: '#f34b7d',
-          julia: '#a270ba',
-          jmh: '#b07219',
-          benchmarkdotnet: '#178600',
-          customBiggerIsBetter: '#38ff38',
-          customSmallerIsBetter: '#ff3838',
-          _: '#333333'
-        };
+    <main id="main"></main>
 
-        // Stored datasets keyed by bench name for modal reuse
-        const datasetByName = new Map();
-        let modalChart = null;
+    <footer>
+      <div>カードをクリックで拡大（拡大時はスパース線＋全生データ点を重ねて表示 / 点クリックで該当コミットを開く）</div>
+      <div>Powered by <a rel="noopener" target="_blank" href="https://github.com/marketplace/actions/continuous-benchmark">github-action-benchmark</a></div>
+    </footer>
+  </div>
 
-        function collectBenchesPerTestCase(entries) {
-          const map = new Map();
-          for (const entry of entries) {
-            const {commit, date, tool, benches} = entry;
-            for (const bench of benches) {
-              const result = { commit, date, tool, bench };
-              const arr = map.get(bench.name);
-              if (arr === undefined) {
-                map.set(bench.name, [result]);
-              } else {
-                arr.push(result);
-              }
+  <!-- Modal -->
+  <div class="modal-overlay" id="modal-overlay">
+    <div class="modal-content">
+      <div class="modal-header">
+        <div>
+          <div class="modal-title" id="modal-title"></div>
+          <div class="modal-sub" id="modal-sub"></div>
+        </div>
+        <div class="modal-actions">
+          <button class="modal-nav" id="modal-prev" title="前のグラフ (←)">← 前</button>
+          <button class="modal-nav" id="modal-next" title="次のグラフ (→)">次 →</button>
+          <button class="modal-close" id="modal-close" title="閉じる (Esc)">&#x2715;</button>
+        </div>
+      </div>
+      <div class="modal-chart-wrapper">
+        <canvas id="modal-canvas"></canvas>
+      </div>
+      <div class="modal-hint">
+        <span>ヒント: データ点をクリックすると GitHub のコミットページが新しいタブで開きます（← / → キーで前後のベンチへ移動）</span>
+        <span id="modal-scale-note"></span>
+      </div>
+    </div>
+  </div>
+
+  <script src="data.js"></script>
+  <script>
+    'use strict';
+    (function () {
+      // Benchmarks in bench.rs that encode real elapsed time divided by a factor
+      // so Criterion's bencher formatter emits integer "ns/iter":
+      // - bench_solve97: elapsed / 1_000 -> 1 reported "ns/iter" = 1 us real time
+      // - heavy/extra benches: elapsed / 1_000_000 -> 1 reported "ns/iter" = 1 ms real time
+      const REAL_TIME_MULTIPLIER_NS = {
+        bench_solve97: 1e3,
+        bench_jugemu: 1e6,
+        bench_1461: 1e6,
+        bench_1965: 1e6,
+        bench_bataco: 1e6,
+        bench_backward_search: 1e6,
+        bench_backward_search_seed_sfen: 1e6,
+        bench_backward_search_seed_sfen_allowed_kinds: 1e6,
+        bench_backward_search_seed_sfen_canonicalize: 1e6,
+      };
+
+      const state = {
+        range: '120',       // '50' | '120' | 'all'
+        density: 'sparse',  // 'sparse' | 'raw'
+        scale: 'auto',      // 'auto' | 'linear' | 'log'
+        query: '',
+        showArchived: false,
+      };
+
+      let cardCharts = [];
+      let visibleOrder = []; // list of card keys for modal <- / -> navigation
+      const seriesRegistry = new Map(); // key -> { suiteName, benchName, rawSeries, isIai, isArchived }
+      let modalChart = null;
+      let currentModalKey = null;
+
+      function formatShortDate(isoOrMs) {
+        const d = new Date(isoOrMs);
+        if (Number.isNaN(d.getTime())) return String(isoOrMs).slice(0, 10);
+        const y = d.getFullYear();
+        const m = String(d.getMonth() + 1).padStart(2, '0');
+        const day = String(d.getDate()).padStart(2, '0');
+        return `${y}-${m}-${day}`;
+      }
+
+      function formatAxisDate(isoOrMs, includeYear) {
+        const d = new Date(isoOrMs);
+        if (Number.isNaN(d.getTime())) return '';
+        const m = String(d.getMonth() + 1).padStart(2, '0');
+        const day = String(d.getDate()).padStart(2, '0');
+        if (includeYear) {
+          return `${String(d.getFullYear()).slice(2)}/${m}/${day}`;
+        }
+        return `${m}/${day}`;
+      }
+
+      function formatValue(benchName, rawVal, unit, compact) {
+        if (rawVal === null || rawVal === undefined || !Number.isFinite(rawVal)) return '-';
+        if (unit === 'Instructions') {
+          const abs = Math.abs(rawVal);
+          if (abs >= 1e9) return (rawVal / 1e9).toFixed(2) + (compact ? 'G' : ' G inst');
+          if (abs >= 1e6) return (rawVal / 1e6).toFixed(abs >= 1e8 ? 1 : 2) + (compact ? 'M' : ' M inst');
+          if (abs >= 1e3) return (rawVal / 1e3).toFixed(abs >= 1e5 ? 1 : 2) + (compact ? 'K' : ' K inst');
+          return Math.round(rawVal).toLocaleString() + (compact ? '' : ' inst');
+        }
+        if (unit === 'ns/iter') {
+          const mult = REAL_TIME_MULTIPLIER_NS[benchName] || 1;
+          const ns = rawVal * mult;
+          if (ns >= 1e9) return (ns / 1e9).toFixed(ns >= 1e10 ? 2 : 2) + ' s';
+          if (ns >= 1e6) return (ns / 1e6).toFixed(ns >= 1e8 ? 1 : 2) + ' ms';
+          if (ns >= 1e3) return (ns / 1e3).toFixed(ns >= 1e5 ? 1 : 2) + ' µs';
+          return (ns >= 100 ? Math.round(ns) : Number(ns.toFixed(1))) + ' ns';
+        }
+        return rawVal.toLocaleString() + (unit ? ' ' + unit : '');
+      }
+
+      // Deduplicate rerun entries sharing the same commit SHA (keep minimum value).
+      function extractBenchSeries(entries) {
+        const latestCommitId = entries.length > 0 ? entries[entries.length - 1].commit.id : null;
+        const latestNames = new Set();
+        if (latestCommitId) {
+          for (let i = entries.length - 1; i >= 0; i--) {
+            if (entries[i].commit.id !== latestCommitId) break;
+            for (const b of entries[i].benches) latestNames.add(b.name);
+          }
+        }
+
+        const byBench = new Map();
+        for (const entry of entries) {
+          const cid = entry.commit.id;
+          const ts = Date.parse(entry.commit.timestamp) || entry.date;
+          for (const bench of entry.benches) {
+            let map = byBench.get(bench.name);
+            if (!map) {
+              map = new Map();
+              byBench.set(bench.name, map);
+            }
+            const prev = map.get(cid);
+            if (!prev || bench.value < prev.value) {
+              map.set(cid, {
+                commit: entry.commit,
+                date: ts,
+                tool: entry.tool,
+                bench,
+                value: bench.value,
+              });
             }
           }
-          return map;
         }
 
-        function makeChartData(name, dataset) {
-          const color = toolColors[dataset.length > 0 ? dataset[0].tool : '_'];
-          return {
-            data: {
-              labels: dataset.map(d => d.commit.id.slice(0, 7)),
-              datasets: [{
-                label: name,
-                data: dataset.map(d => d.bench.value),
-                borderColor: color,
-                backgroundColor: color + '30',
-                pointRadius: dataset.length > 80 ? 0 : 2,
-                borderWidth: 1.5,
-              }],
-            },
-            color,
-          };
+        const result = [];
+        for (const [benchName, cidMap] of byBench.entries()) {
+          const points = Array.from(cidMap.values());
+          const isArchived = latestNames.size > 0 && !latestNames.has(benchName);
+          result.push({ benchName, points, isArchived });
         }
 
-        function renderThumbnail(parent, name, dataset) {
-          datasetByName.set(name, dataset);
+        // Sort: active first, then alphabetical
+        result.sort((a, b) => {
+          if (a.isArchived !== b.isArchived) return a.isArchived ? 1 : -1;
+          return a.benchName.localeCompare(b.benchName);
+        });
+        return result;
+      }
 
-          const wrapper = document.createElement('div');
-          wrapper.className = 'benchmark-graph-wrapper';
-          wrapper.title = 'クリックで拡大';
-          wrapper.onclick = () => openModal(name);
-          parent.appendChild(wrapper);
+      function sliceByRange(points) {
+        if (state.range === 'all') return points;
+        const n = parseInt(state.range, 10);
+        if (!Number.isFinite(n) || points.length <= n) return points;
+        return points.slice(points.length - n);
+      }
 
-          const title = document.createElement('p');
-          title.className = 'benchmark-graph-title';
-          title.textContent = name;
-          wrapper.appendChild(title);
+      // Sparse downsampling:
+      // - For deterministic iai-callgrind: collapses flat plateaus (<0.5% delta)
+      //   to plateau endpoints while keeping every real instruction-count step.
+      // - For noisy shared-runner Cargo wall-clock:
+      //   * Older history (>7 days before latest point): groups into small
+      //     tumbling windows (up to 4 commits or same calendar day) and picks the
+      //     minimum (suppressing shared-runner slow-VM lottery spikes), then
+      //     thins consecutive flat windows within +-16%.
+      //   * Recent 7 days: preserves every commit that shifts >=10% and always
+      //     the exact latest commit.
+      function sparseDownsample(points, isIai) {
+        if (points.length <= 4) return points;
 
-          const canvas = document.createElement('canvas');
-          canvas.className = 'benchmark-chart';
-          canvas.height = 100;
-          wrapper.appendChild(canvas);
+        if (isIai) {
+          const out = [points[0]];
+          for (let i = 1; i < points.length - 1; i++) {
+            const prevV = out[out.length - 1].value;
+            const curV = points[i].value;
+            const nextV = points[i + 1].value;
+            const relPrev = Math.abs(curV - prevV) / Math.max(Math.abs(prevV), 1e-9);
+            const relNext = Math.abs(nextV - curV) / Math.max(Math.abs(curV), 1e-9);
+            if (relPrev >= 0.005 || relNext >= 0.005) {
+              out.push(points[i]);
+            }
+          }
+          out.push(points[points.length - 1]);
+          return out;
+        }
 
-          const { data } = makeChartData(name, dataset);
-          new Chart(canvas, {
-            type: 'line',
-            data,
-            options: {
-              animation: { duration: 0 },
+        // Cargo wall-clock
+        const lastDate = points[points.length - 1].date;
+        const recentCutoff = lastDate - 7 * 86400 * 1000;
+        let splitIdx = points.findIndex(p => p.date >= recentCutoff);
+        if (splitIdx === -1) splitIdx = Math.max(0, points.length - 6);
+        // Ensure at least the last 5 commits are treated as recent candidates
+        splitIdx = Math.min(splitIdx, Math.max(0, points.length - 5));
+
+        const older = points.slice(0, splitIdx);
+        const recent = points.slice(splitIdx);
+
+        // Step 1: bucket older runs by (same day OR up to 4 consecutive runs unless >35% step)
+        const buckets = [];
+        for (const p of older) {
+          const day = formatShortDate(p.commit.timestamp || p.date);
+          const lastB = buckets[buckets.length - 1];
+          if (lastB && (lastB.day === day || (lastB.items.length < 4 && Math.abs(p.value - lastB.min.value) / Math.max(lastB.min.value, 1e-9) < 0.35))) {
+            lastB.items.push(p);
+            if (p.value < lastB.min.value) lastB.min = p;
+          } else {
+            buckets.push({ day, items: [p], min: p });
+          }
+        }
+        const reps = buckets.map(b => b.min);
+
+        // Step 2: thin flat consecutive bucket minimums within +-16%
+        const out = [];
+        if (reps.length > 0) {
+          out.push(reps[0]);
+          for (let i = 1; i < reps.length - 1; i++) {
+            const pv = out[out.length - 1].value;
+            const cv = reps[i].value;
+            const nv = reps[i + 1].value;
+            if (Math.abs(cv - pv) / Math.max(pv, 1e-9) >= 0.16 || Math.abs(nv - cv) / Math.max(cv, 1e-9) >= 0.18) {
+              out.push(reps[i]);
+            }
+          }
+          if (reps.length > 1) out.push(reps[reps.length - 1]);
+        }
+
+        // Step 3: append recent commits keeping >=10% steps + very latest commit
+        for (let i = 0; i < recent.length; i++) {
+          const p = recent[i];
+          const isLast = i === recent.length - 1;
+          if (out.length === 0 || isLast) {
+            if (out.length === 0 || out[out.length - 1].commit.id !== p.commit.id) {
+              out.push(p);
+            }
+          } else {
+            const pv = out[out.length - 1].value;
+            const nv = recent[i + 1].value;
+            if (Math.abs(p.value - pv) / Math.max(pv, 1e-9) >= 0.10 || Math.abs(nv - p.value) / Math.max(p.value, 1e-9) >= 0.12) {
+              out.push(p);
+            }
+          }
+        }
+        return out;
+      }
+
+      function resolveScaleType(points) {
+        if (state.scale === 'linear') return 'linear';
+        let minPos = Infinity;
+        let maxVal = -Infinity;
+        for (const p of points) {
+          if (p.value > 0 && p.value < minPos) minPos = p.value;
+          if (p.value > maxVal) maxVal = p.value;
+        }
+        const canLog = Number.isFinite(minPos) && minPos > 0 && maxVal > minPos;
+        if (state.scale === 'log') return canLog ? 'logarithmic' : 'linear';
+        // auto: use logarithmic when dynamic range >= 8x
+        if (canLog && maxVal / minPos >= 8.0) return 'logarithmic';
+        return 'linear';
+      }
+
+      function computeStats(windowPts) {
+        if (windowPts.length === 0) return null;
+        const first = windowPts[0];
+        const latest = windowPts[windowPts.length - 1];
+        const prev = windowPts.length >= 2 ? windowPts[windowPts.length - 2] : null;
+        let maxV = -Infinity;
+        let minV = Infinity;
+        for (const p of windowPts) {
+          if (p.value > maxV) maxV = p.value;
+          if (p.value < minV) minV = p.value;
+        }
+        const vsPrevPct = prev && prev.value > 0 ? ((latest.value - prev.value) / prev.value) * 100 : null;
+        const vsFirstPct = first && first.value > 0 ? ((latest.value - first.value) / first.value) * 100 : null;
+        const speedupVsFirst = first && latest.value > 0 ? first.value / latest.value : null;
+        return { first, latest, prev, maxV, minV, vsPrevPct, vsFirstPct, speedupVsFirst };
+      }
+
+      function formatPctBadge(pct) {
+        if (pct === null || !Number.isFinite(pct)) return '<span class="delta-neutral">-</span>';
+        if (Math.abs(pct) < 0.15) return '<span class="delta-neutral">±0.0%</span>';
+        const sign = pct > 0 ? '+' : '';
+        const cls = pct < -1.0 ? 'delta-good' : (pct > 2.0 ? 'delta-bad' : 'delta-neutral');
+        return `<span class="${cls}">${sign}${pct.toFixed(1)}%</span>`;
+      }
+
+      function buildTooltipCallbacks(benchName, seriesRef) {
+        return {
+          title: items => {
+            if (!items.length) return '';
+            const pt = seriesRef(items[0]);
+            if (!pt) return '';
+            return `${pt.commit.id.slice(0, 7)}  (${formatShortDate(pt.commit.timestamp || pt.date)})`;
+          },
+          label: item => {
+            const pt = seriesRef(item);
+            if (!pt) return '';
+            const pretty = formatValue(benchName, pt.value, pt.bench.unit, false);
+            const rawStr = `${pt.value.toLocaleString()} ${pt.bench.unit}`;
+            return pretty !== rawStr && REAL_TIME_MULTIPLIER_NS[benchName]
+              ? ` ${pretty}  [raw: ${rawStr}]`
+              : ` ${pretty}`;
+          },
+          afterBody: items => {
+            if (!items.length) return '';
+            const pt = seriesRef(items[0]);
+            if (!pt) return '';
+            const msg = (pt.commit.message || '').split('\n')[0];
+            return msg.length > 68 ? msg.slice(0, 68) + '…' : msg;
+          },
+        };
+      }
+
+      function renderCard(parent, key) {
+        const meta = seriesRegistry.get(key);
+        const { benchName, rawSeries, isIai, isArchived } = meta;
+        const windowPts = sliceByRange(rawSeries);
+        if (windowPts.length === 0) return;
+
+        const displayPts = state.density === 'sparse'
+          ? sparseDownsample(windowPts, isIai)
+          : windowPts;
+
+        const scaleType = resolveScaleType(displayPts);
+        const stats = computeStats(windowPts);
+        const unit = stats.latest.bench.unit;
+        const stroke = isIai ? '#38bdf8' : '#fb923c';
+        const fill = isIai ? 'rgba(56, 189, 248, 0.13)' : 'rgba(251, 146, 60, 0.13)';
+
+        const spanYears = new Date(windowPts[0].date).getFullYear() !== new Date(windowPts[windowPts.length - 1].date).getFullYear();
+
+        const wrapper = document.createElement('div');
+        wrapper.className = 'benchmark-graph-wrapper' + (isArchived ? ' archived' : '');
+        wrapper.onclick = () => openModal(key);
+        parent.appendChild(wrapper);
+
+        const top = document.createElement('div');
+        top.className = 'card-top';
+        const titleEl = document.createElement('p');
+        titleEl.className = 'benchmark-graph-title';
+        titleEl.textContent = benchName;
+        const latestEl = document.createElement('span');
+        latestEl.className = 'card-latest';
+        latestEl.textContent = formatValue(benchName, stats.latest.value, unit, false);
+        top.appendChild(titleEl);
+        top.appendChild(latestEl);
+        wrapper.appendChild(top);
+
+        const metaRow = document.createElement('div');
+        metaRow.className = 'card-meta';
+        let trendHtml = `前回比 ${formatPctBadge(stats.vsPrevPct)}`;
+        if (stats.vsFirstPct !== null && windowPts.length >= 3) {
+          const ratioTxt = stats.speedupVsFirst >= 1.5 ? ` (${stats.speedupVsFirst.toFixed(1)}×)` : '';
+          trendHtml += ` · 期間比 ${formatPctBadge(stats.vsFirstPct)}${ratioTxt}`;
+        }
+        const leftSpan = document.createElement('span');
+        leftSpan.innerHTML = trendHtml;
+
+        const badges = document.createElement('span');
+        badges.className = 'badges';
+        if (scaleType === 'logarithmic') {
+          const b = document.createElement('span');
+          b.className = 'pill log';
+          b.textContent = 'LOG';
+          badges.appendChild(b);
+        }
+        if (isArchived) {
+          const b = document.createElement('span');
+          b.className = 'pill archived';
+          b.textContent = '過去のみ';
+          badges.appendChild(b);
+        }
+        const ptsBadge = document.createElement('span');
+        ptsBadge.className = 'pill';
+        ptsBadge.textContent = state.density === 'sparse' && displayPts.length < windowPts.length
+          ? `${displayPts.length}/${windowPts.length}点`
+          : `${windowPts.length}点`;
+        badges.appendChild(ptsBadge);
+
+        metaRow.appendChild(leftSpan);
+        metaRow.appendChild(badges);
+        wrapper.appendChild(metaRow);
+
+        const box = document.createElement('div');
+        box.className = 'chart-box';
+        const canvas = document.createElement('canvas');
+        box.appendChild(canvas);
+        wrapper.appendChild(box);
+
+        const labels = displayPts.map(p => formatAxisDate(p.commit.timestamp || p.date, spanYears));
+        const ptRadius = displayPts.length <= 28 ? 2.6 : (displayPts.length <= 65 ? 1.6 : 0);
+
+        const chart = new Chart(canvas, {
+          type: 'line',
+          data: {
+            labels,
+            datasets: [{
+              label: benchName,
+              data: displayPts.map(p => p.value),
+              borderColor: stroke,
+              backgroundColor: fill,
+              fill: true,
+              borderWidth: 1.8,
+              tension: 0.12,
+              pointRadius: displayPts.map((_, idx) => idx === displayPts.length - 1 ? 3.6 : ptRadius),
+              pointHoverRadius: 5,
+              pointBackgroundColor: stroke,
+            }],
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            animation: false,
+            interaction: { mode: 'index', intersect: false },
+            plugins: {
               legend: { display: false },
-              scales: {
-                xAxes: [{ display: false }],
-                yAxes: [{ display: false, ticks: { beginAtZero: true } }],
+              tooltip: {
+                backgroundColor: 'rgba(15, 23, 42, 0.95)',
+                borderColor: '#475569',
+                borderWidth: 1,
+                titleFont: { size: 11, weight: '600' },
+                bodyFont: { size: 11 },
+                footerFont: { size: 10, weight: '400' },
+                callbacks: buildTooltipCallbacks(benchName, item => displayPts[item.dataIndex]),
               },
-              tooltips: { enabled: false },
-              elements: { line: { fill: true } },
             },
+            scales: {
+              x: {
+                grid: { display: false },
+                ticks: {
+                  color: '#64748b',
+                  font: { size: 10 },
+                  maxRotation: 0,
+                  autoSkip: true,
+                  maxTicksLimit: 4,
+                },
+                border: { color: '#334155' },
+              },
+              y: {
+                type: scaleType,
+                beginAtZero: scaleType === 'linear' && stats.minV / Math.max(stats.maxV, 1e-9) < 0.55,
+                grid: { color: 'rgba(148, 163, 184, 0.08)' },
+                border: { display: false },
+                ticks: {
+                  color: '#64748b',
+                  font: { size: 10 },
+                  maxTicksLimit: 4,
+                  callback: val => formatValue(benchName, Number(val), unit, true),
+                },
+              },
+            },
+          },
+        });
+        cardCharts.push(chart);
+      }
+
+      function renderAll() {
+        for (const c of cardCharts) c.destroy();
+        cardCharts = [];
+        visibleOrder = [];
+
+        const main = document.getElementById('main');
+        main.innerHTML = '';
+
+        const q = state.query.trim().toLowerCase();
+
+        // Suite display order: deterministic iai-callgrind first, then Cargo wall-clock
+        const suites = Array.from(new Set(Array.from(seriesRegistry.values()).map(v => v.suiteName)));
+        suites.sort((a, b) => {
+          const aIai = a.toLowerCase().includes('iai') || a.toLowerCase().includes('instruction');
+          const bIai = b.toLowerCase().includes('iai') || b.toLowerCase().includes('instruction');
+          if (aIai !== bIai) return aIai ? -1 : 1;
+          return a.localeCompare(b);
+        });
+
+        for (const suiteName of suites) {
+          const isIai = suiteName.toLowerCase().includes('iai') || suiteName.toLowerCase().includes('instruction');
+          const keys = [];
+          for (const [k, meta] of seriesRegistry.entries()) {
+            if (meta.suiteName !== suiteName) continue;
+            if (meta.isArchived && !state.showArchived) continue;
+            if (q && !meta.benchName.toLowerCase().includes(q)) continue;
+            keys.push(k);
+          }
+          if (keys.length === 0) continue;
+
+          const setElem = document.createElement('section');
+          setElem.className = 'benchmark-set';
+
+          const header = document.createElement('div');
+          header.className = 'section-header';
+          const title = document.createElement('h2');
+          title.className = 'benchmark-title';
+          const dot = document.createElement('span');
+          dot.className = 'suite-dot';
+          dot.style.background = isIai ? 'var(--iai)' : 'var(--cargo)';
+          title.appendChild(dot);
+          title.appendChild(document.createTextNode(suiteName));
+
+          const note = document.createElement('span');
+          note.className = 'section-note';
+          note.textContent = isIai
+            ? 'Valgrind / Callgrind による決定論的な命令数計測（ランナー環境ノイズ 0%）'
+            : 'GitHub Actions 共有ランナー上の実時間計測（スパース表示ではランナー個体差による上振れ揺らぎを抑制）';
+
+          header.appendChild(title);
+          header.appendChild(note);
+          setElem.appendChild(header);
+
+          const grid = document.createElement('div');
+          grid.className = 'benchmark-graphs';
+          setElem.appendChild(grid);
+          main.appendChild(setElem);
+
+          for (const k of keys) {
+            visibleOrder.push(k);
+            renderCard(grid, k);
+          }
+        }
+
+        if (currentModalKey && seriesRegistry.has(currentModalKey)) {
+          openModal(currentModalKey);
+        }
+      }
+
+      function openModal(key) {
+        const meta = seriesRegistry.get(key);
+        if (!meta) return;
+        currentModalKey = key;
+
+        const { benchName, suiteName, rawSeries, isIai } = meta;
+        const windowPts = sliceByRange(rawSeries);
+        if (windowPts.length === 0) return;
+
+        const sparsePts = sparseDownsample(windowPts, isIai);
+        const showOverlay = state.density === 'sparse' && sparsePts.length < windowPts.length;
+        const primaryPts = state.density === 'sparse' ? sparsePts : windowPts;
+
+        const scaleType = resolveScaleType(windowPts);
+        const stats = computeStats(windowPts);
+        const unit = stats.latest.bench.unit;
+        const stroke = isIai ? '#38bdf8' : '#fb923c';
+
+        document.getElementById('modal-title').textContent = benchName;
+        const ratioPart = stats.speedupVsFirst && stats.speedupVsFirst >= 1.2
+          ? ` (${stats.speedupVsFirst.toFixed(2)}× 高速化)`
+          : '';
+        document.getElementById('modal-sub').innerHTML =
+          `${suiteName} · 最新: <strong>${formatValue(benchName, stats.latest.value, unit, false)}</strong> ` +
+          `(${stats.latest.commit.id.slice(0, 7)}) · ` +
+          `期間初頭: ${formatValue(benchName, stats.first.value, unit, false)} → 最新 ${formatPctBadge(stats.vsFirstPct)}${ratioPart}`;
+
+        document.getElementById('modal-scale-note').textContent =
+          `縦軸: ${scaleType === 'logarithmic' ? '対数 (Log)' : '線形 (Linear)'} · ` +
+          (showOverlay ? `スパース代表点 ${sparsePts.length}件 + 全コミット生データ ${windowPts.length}件` : `表示点数 ${primaryPts.length}件`);
+
+        document.getElementById('modal-overlay').classList.add('active');
+
+        if (modalChart) {
+          modalChart.destroy();
+          modalChart = null;
+        }
+
+        const spanYears = new Date(windowPts[0].date).getFullYear() !== new Date(windowPts[windowPts.length - 1].date).getFullYear();
+        const labels = windowPts.map(p => `${formatAxisDate(p.commit.timestamp || p.date, spanYears)} (${p.commit.id.slice(0, 7)})`);
+
+        const sparseIdSet = new Map();
+        for (const sp of sparsePts) sparseIdSet.set(sp.commit.id, sp.value);
+
+        const datasets = [];
+        if (showOverlay) {
+          datasets.push({
+            label: 'スパース推移 (代表点)',
+            data: windowPts.map(p => sparseIdSet.has(p.commit.id) ? sparseIdSet.get(p.commit.id) : null),
+            spanGaps: true,
+            borderColor: stroke,
+            backgroundColor: isIai ? 'rgba(56, 189, 248, 0.12)' : 'rgba(251, 146, 60, 0.12)',
+            fill: true,
+            borderWidth: 2.4,
+            tension: 0.1,
+            pointRadius: 4,
+            pointHoverRadius: 6,
+            pointBackgroundColor: stroke,
+            order: 1,
+          });
+          datasets.push({
+            label: '全コミット計測値 (Raw)',
+            data: windowPts.map(p => p.value),
+            showLine: false,
+            borderColor: 'rgba(148, 163, 184, 0.45)',
+            backgroundColor: 'rgba(148, 163, 184, 0.35)',
+            pointRadius: windowPts.length > 200 ? 1.8 : 2.6,
+            pointHoverRadius: 5,
+            order: 2,
+          });
+        } else {
+          datasets.push({
+            label: benchName,
+            data: windowPts.map(p => p.value),
+            borderColor: stroke,
+            backgroundColor: isIai ? 'rgba(56, 189, 248, 0.12)' : 'rgba(251, 146, 60, 0.12)',
+            fill: true,
+            borderWidth: 2.2,
+            tension: 0.08,
+            pointRadius: windowPts.length > 150 ? 2 : 3.5,
+            pointHoverRadius: 6,
+            pointBackgroundColor: stroke,
           });
         }
 
-        function openModal(name) {
-          const dataset = datasetByName.get(name);
-          if (!dataset) return;
-
-          document.getElementById('modal-title').textContent = name;
-          document.getElementById('modal-overlay').classList.add('active');
-
-          if (modalChart) {
-            modalChart.destroy();
-            modalChart = null;
-          }
-
-          const canvas = document.getElementById('modal-canvas');
-          const { data } = makeChartData(name, dataset);
-
-          // Show all points up to a limit, then thin for readability
-          data.datasets[0].pointRadius = dataset.length > 80 ? 1 : 3;
-          data.datasets[0].borderWidth = 2;
-          data.datasets[0].backgroundColor = data.datasets[0].borderColor + '20';
-
-          modalChart = new Chart(canvas, {
-            type: 'line',
-            data,
-            options: {
-              responsive: true,
-              maintainAspectRatio: true,
-              scales: {
-                xAxes: [{
-                  scaleLabel: { display: true, labelString: 'commit' },
-                  ticks: { maxTicksLimit: 20, maxRotation: 45 },
-                }],
-                yAxes: [{
-                  scaleLabel: {
-                    display: true,
-                    labelString: dataset.length > 0 ? dataset[0].bench.unit : '',
-                  },
-                  ticks: { beginAtZero: true },
-                }],
+        const canvas = document.getElementById('modal-canvas');
+        modalChart = new Chart(canvas, {
+          type: 'line',
+          data: { labels, datasets },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            animation: false,
+            interaction: { mode: 'nearest', axis: 'x', intersect: false },
+            onClick: (_evt, elements) => {
+              if (!elements.length) return;
+              const idx = elements[0].index;
+              const pt = windowPts[idx];
+              if (pt && pt.commit && pt.commit.url) {
+                window.open(pt.commit.url, '_blank', 'noopener');
+              }
+            },
+            plugins: {
+              legend: {
+                display: showOverlay,
+                labels: { color: '#cbd5e1', boxWidth: 14, font: { size: 12 } },
               },
-              tooltips: {
+              tooltip: {
+                backgroundColor: 'rgba(15, 23, 42, 0.96)',
+                borderColor: '#475569',
+                borderWidth: 1,
+                padding: 10,
                 callbacks: {
-                  afterTitle: items => {
-                    const d = dataset[items[0].index];
-                    return '\n' + d.commit.message + '\n\n' + d.commit.timestamp + ' committed by @' + d.commit.committer.username + '\n';
+                  title: items => {
+                    if (!items.length) return '';
+                    const pt = windowPts[items[0].dataIndex];
+                    return `${pt.commit.id.slice(0, 7)} — ${pt.commit.timestamp || formatShortDate(pt.date)}`;
                   },
                   label: item => {
-                    let label = item.value;
-                    const { range, unit } = dataset[item.index].bench;
-                    label += ' ' + unit;
-                    if (range) label += ' (' + range + ')';
-                    return label;
+                    const pt = windowPts[item.dataIndex];
+                    const pretty = formatValue(benchName, pt.value, unit, false);
+                    const rawStr = `${pt.value.toLocaleString()} ${unit}`;
+                    const prefix = showOverlay ? `${item.dataset.label}: ` : '';
+                    return pretty !== rawStr && REAL_TIME_MULTIPLIER_NS[benchName]
+                      ? ` ${prefix}${pretty}  [raw: ${rawStr}]`
+                      : ` ${prefix}${pretty}`;
                   },
-                  afterLabel: item => {
-                    const { extra } = dataset[item.index].bench;
-                    return extra ? '\n' + extra : '';
+                  afterBody: items => {
+                    if (!items.length) return '';
+                    const pt = windowPts[items[0].dataIndex];
+                    const lines = (pt.commit.message || '').split('\n').slice(0, 3);
+                    if (pt.bench.range) lines.push(`range: ${pt.bench.range}`);
+                    return lines;
                   },
                 },
               },
-              onClick: (_e, activeElems) => {
-                if (activeElems.length === 0) return;
-                const url = dataset[activeElems[0]._index].commit.url;
-                window.open(url, '_blank');
+            },
+            scales: {
+              x: {
+                grid: { color: 'rgba(148, 163, 184, 0.06)' },
+                ticks: {
+                  color: '#94a3b8',
+                  maxRotation: 35,
+                  autoSkip: true,
+                  maxTicksLimit: 14,
+                },
+              },
+              y: {
+                type: scaleType,
+                beginAtZero: scaleType === 'linear' && stats.minV / Math.max(stats.maxV, 1e-9) < 0.55,
+                grid: { color: 'rgba(148, 163, 184, 0.10)' },
+                ticks: {
+                  color: '#94a3b8',
+                  callback: val => formatValue(benchName, Number(val), unit, false),
+                },
               },
             },
-          });
-        }
+          },
+        });
+      }
 
-        function closeModal() {
-          document.getElementById('modal-overlay').classList.remove('active');
-          if (modalChart) {
-            modalChart.destroy();
-            modalChart = null;
+      function closeModal() {
+        currentModalKey = null;
+        document.getElementById('modal-overlay').classList.remove('active');
+        if (modalChart) {
+          modalChart.destroy();
+          modalChart = null;
+        }
+      }
+
+      function stepModal(delta) {
+        if (!currentModalKey || visibleOrder.length === 0) return;
+        const idx = visibleOrder.indexOf(currentModalKey);
+        if (idx === -1) return;
+        const nextIdx = (idx + delta + visibleOrder.length) % visibleOrder.length;
+        openModal(visibleOrder[nextIdx]);
+      }
+
+      function bindSeg(id, key) {
+        const container = document.getElementById(id);
+        container.querySelectorAll('button').forEach(btn => {
+          btn.onclick = () => {
+            container.querySelectorAll('button').forEach(b => b.classList.remove('active'));
+            btn.classList.add('active');
+            state[key] = btn.dataset[key];
+            renderAll();
+          };
+        });
+      }
+
+      function init() {
+        const data = window.BENCHMARK_DATA;
+        if (!data || !data.entries) return;
+
+        document.getElementById('last-update').textContent = new Date(data.lastUpdate).toLocaleString('ja-JP');
+        const repoLink = document.getElementById('repository-link');
+        repoLink.href = data.repoUrl;
+        repoLink.textContent = data.repoUrl.replace(/^https?:\/\//, '');
+
+        document.getElementById('dl-button').onclick = () => {
+          const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = 'benchmark_data.json';
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        };
+
+        let archivedTotal = 0;
+        for (const [suiteName, entries] of Object.entries(data.entries)) {
+          const isIai = suiteName.toLowerCase().includes('iai') || suiteName.toLowerCase().includes('instruction');
+          const extracted = extractBenchSeries(entries);
+          for (const item of extracted) {
+            if (item.isArchived) archivedTotal++;
+            const key = `${suiteName}::${item.benchName}`;
+            seriesRegistry.set(key, {
+              suiteName,
+              benchName: item.benchName,
+              rawSeries: item.points,
+              isIai,
+              isArchived: item.isArchived,
+            });
           }
         }
 
+        if (archivedTotal > 0) {
+          document.getElementById('archived-wrap').style.display = 'inline-flex';
+          document.getElementById('archived-count').textContent = String(archivedTotal);
+        }
+
+        bindSeg('range-seg', 'range');
+        bindSeg('density-seg', 'density');
+        bindSeg('scale-seg', 'scale');
+
+        document.getElementById('search-input').addEventListener('input', e => {
+          state.query = e.target.value || '';
+          renderAll();
+        });
+        document.getElementById('show-archived').addEventListener('change', e => {
+          state.showArchived = e.target.checked;
+          renderAll();
+        });
+
         document.getElementById('modal-close').onclick = closeModal;
+        document.getElementById('modal-prev').onclick = () => stepModal(-1);
+        document.getElementById('modal-next').onclick = () => stepModal(1);
         document.getElementById('modal-overlay').onclick = e => {
           if (e.target === document.getElementById('modal-overlay')) closeModal();
         };
         document.addEventListener('keydown', e => {
+          if (!currentModalKey) return;
           if (e.key === 'Escape') closeModal();
+          else if (e.key === 'ArrowLeft') stepModal(-1);
+          else if (e.key === 'ArrowRight') stepModal(1);
         });
 
-        function init() {
-          const data = window.BENCHMARK_DATA;
+        renderAll();
+      }
 
-          document.getElementById('last-update').textContent = new Date(data.lastUpdate).toString();
-          const repoLink = document.getElementById('repository-link');
-          repoLink.href = data.repoUrl;
-          repoLink.textContent = data.repoUrl;
-
-          document.getElementById('dl-button').onclick = () => {
-            const dataUrl = 'data:,' + JSON.stringify(data, null, 2);
-            const a = document.createElement('a');
-            a.href = dataUrl;
-            a.download = 'benchmark_data.json';
-            a.click();
-          };
-
-          const main = document.getElementById('main');
-          for (const name of Object.keys(data.entries)) {
-            const benchSet = collectBenchesPerTestCase(data.entries[name]);
-
-            const setElem = document.createElement('div');
-            setElem.className = 'benchmark-set';
-            main.appendChild(setElem);
-
-            const nameElem = document.createElement('h1');
-            nameElem.className = 'benchmark-title';
-            nameElem.textContent = name;
-            setElem.appendChild(nameElem);
-
-            const graphsElem = document.createElement('div');
-            graphsElem.className = 'benchmark-graphs';
-            setElem.appendChild(graphsElem);
-
-            for (const [benchName, benches] of benchSet.entries()) {
-              renderThumbnail(graphsElem, benchName, benches);
-            }
-          }
-        }
-
-        init();
-      })();
-    </script>
-  </body>
+      init();
+    })();
+  </script>
+</body>
 </html>
