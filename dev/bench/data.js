@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796426929438,
+  "lastUpdate": 1796426932230,
   "repoUrl": "https://github.com/ogiekako/fmrs",
   "entries": {
     "Rust Benchmark": [
@@ -58267,6 +58267,150 @@ window.BENCHMARK_DATA = {
             "name": "near_mate",
             "value": 6200824,
             "range": "± 108645",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "committer": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "distinct": true,
+          "id": "e4f51a3e532600aafacbe48555fc00e66a6f1f37",
+          "message": "feat(bench): スパース描画・自動対数軸対応ダッシュボードを追加しCriterion不完全キャッシュを修復",
+          "timestamp": "2026-12-05T08:23:38+09:00",
+          "tree_id": "f961472c3d7473bc22b69b1a4103c3b3d1ae352f",
+          "url": "https://github.com/ogiekako/fmrs/commit/e4f51a3e532600aafacbe48555fc00e66a6f1f37"
+        },
+        "date": 1796426931402,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "black_advance",
+            "value": 91,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "white_advance",
+            "value": 240,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "black_pinned",
+            "value": 61,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "solve3",
+            "value": 159,
+            "range": "± 6",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "oneway",
+            "value": 4941,
+            "range": "± 26",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "reachable",
+            "value": 819,
+            "range": "± 6",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "pinned300",
+            "value": 3255,
+            "range": "± 42",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_solve97",
+            "value": 407389,
+            "range": "± 285",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attacker",
+            "value": 46,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "canonicalize_attacker_goldish",
+            "value": 77,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "canonicalize_attacker_goldish_heavy",
+            "value": 48,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "canonicalize_attacker_goldish_empty",
+            "value": 33,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "canonical_digest_for_smoke",
+            "value": 34,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "canonical_digest_for_smoke_heavy",
+            "value": 12,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "canonical_digest_for_smoke_empty",
+            "value": 1,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "near_mate",
+            "value": 5718113,
+            "range": "± 45472",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_jugemu",
+            "value": 10489,
+            "range": "± 8",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_1965",
+            "value": 1116,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_1461",
+            "value": 6429,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_backward_search",
+            "value": 8218,
+            "range": "± 7",
             "unit": "ns/iter"
           }
         ]
