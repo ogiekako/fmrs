@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796416342515,
+  "lastUpdate": 1796425712141,
   "repoUrl": "https://github.com/ogiekako/fmrs",
   "entries": {
     "Rust Benchmark": [
@@ -66610,6 +66610,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "bench_near_mate",
             "value": 82702989,
+            "unit": "Instructions"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "committer": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "distinct": true,
+          "id": "d108477380a7a387e532bbd9a5e4f91834bdc865",
+          "message": "perf: PEXT1段利き・ロックフリー並列置換表・差分巻き戻し等でソルバ全体を高速化",
+          "timestamp": "2026-12-05T08:03:12+09:00",
+          "tree_id": "8ddbc8780868021a81a8d5af8b94bf4d86972845",
+          "url": "https://github.com/ogiekako/fmrs/commit/d108477380a7a387e532bbd9a5e4f91834bdc865"
+        },
+        "date": 1796425706066,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "bench_black_advance",
+            "value": 2382,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_white_advance",
+            "value": 5604,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_reachable",
+            "value": 11468,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_attacker",
+            "value": 105982,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_canonicalize",
+            "value": 942,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_near_mate",
+            "value": 78898086,
             "unit": "Instructions"
           }
         ]
