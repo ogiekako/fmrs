@@ -630,7 +630,21 @@ fn bench_backward_search_seed_sfen_canonicalize(c: &mut Criterion) {
     });
 }
 
+fn sanitize_criterion_cache() {
+    let dir = std::path::Path::new("target/criterion");
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let base = entry.path().join("base");
+        if base.is_dir() && !base.join("sample.json").is_file() {
+            let _ = std::fs::remove_dir_all(&base);
+        }
+    }
+}
+
 fn bench_regular() {
+    sanitize_criterion_cache();
     if std::env::var("FMRS_ONLY_EXTRA_BENCH").is_ok() {
         return;
     }
