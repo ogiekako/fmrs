@@ -4138,12 +4138,14 @@ impl Solver {
             }
         }
 
-        let rem_simp = pos.generate_evasion_simple(&mut self.tbase);
-        if !pv.is_empty()
-            && pv.len() % 2 == 1
-            && !rem_simp.is_empty()
-            && pos.generate_evasion(&mut self.tbase).0.is_empty()
-        {
+        // Only after an odd-length PV is the defender to move; generating evasions for an
+        // attacker-to-move position trips `debug_assert_eq!(turn, WHITE)` in `advance::white`.
+        let rem_simp = if !pv.is_empty() && pv.len() % 2 == 1 {
+            pos.generate_evasion_simple(&mut self.tbase)
+        } else {
+            Vec::new()
+        };
+        if !rem_simp.is_empty() && pos.generate_evasion(&mut self.tbase).0.is_empty() {
             let emv = rem_simp[0].head_move();
             let next_or = pos.move_forward(emv);
             let saved_nl = self.config.node_limit.take();
