@@ -55,14 +55,13 @@ impl Attacker {
     }
 }
 
-#[inline]
+#[inline(always)]
 pub fn attacker(position: &PositionAux, king_color: Color, early_return: bool) -> Option<Attacker> {
     find_attacker(position, king_color, early_return)
 }
 
-pub(super) fn attack_preventing_movements<'a>(
+pub(super) fn attack_preventing_movements<'a, const SHOULD_RETURN_CHECK: bool>(
     position: &'a PositionAux,
-    should_return_check: bool,
     options: &'a AdvanceOptions,
     attacker_hint: Option<Attacker>,
     result: &'a mut Vec<Movement>,
@@ -73,18 +72,77 @@ pub(super) fn attack_preventing_movements<'a>(
         None => find_attacker(position, turn, false).ok_or(AdvanceError::NoAttacker)?,
     };
 
-    let mut sink = EvasionMoveSink {
-        position,
-        options,
-        result,
-        is_mate: true,
-        num_branches_without_pawn_drop: 0,
-    };
-    gen_evasions(position, att, should_return_check, &mut sink)?;
-    Ok(sink.is_mate && !position.pawn_drop())
+    if options.max_allowed_branches.is_none() {
+        if result.capacity().saturating_sub(result.len()) < 64 {
+            result.reserve(64);
+        }
+        let start_len = result.len();
+        let mut sink = UnboundedEvasionMoveSink { position, result };
+        gen_evasions(position, att, SHOULD_RETURN_CHECK, &mut sink)?;
+        let is_mate = result.len() == start_len;
+        Ok(is_mate && !position.pawn_drop())
+    } else {
+        let mut sink = BoundedEvasionMoveSink {
+            position,
+            options,
+            result,
+            is_mate: true,
+            num_branches_without_pawn_drop: 0,
+        };
+        gen_evasions(position, att, SHOULD_RETURN_CHECK, &mut sink)?;
+        Ok(sink.is_mate && !position.pawn_drop())
+    }
 }
 
-struct EvasionMoveSink<'a> {
+struct UnboundedEvasionMoveSink<'a> {
+    position: &'a PositionAux,
+    result: &'a mut Vec<Movement>,
+}
+
+impl MoveSink for UnboundedEvasionMoveSink<'_> {
+    #[inline(always)]
+    fn emit_drop(&mut self, pos: Square, kind: Kind) -> AdvanceResult<()> {
+        let movement = Movement::Drop(pos, kind);
+        debug_assert!(
+            {
+                let mut np = self.position.clone();
+                np.do_move(&movement);
+                !common::checked(&np, self.position.turn())
+            },
+            "{:?} king checked after drop: {:?}",
+            self.position.turn(),
+            movement
+        );
+        self.result.push(movement);
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn emit_move(
+        &mut self,
+        source: Square,
+        source_kind: Kind,
+        dest: Square,
+        promote: bool,
+    ) -> AdvanceResult<()> {
+        let capture_kind = self.position.get_kind(dest);
+        let movement = Movement::move_with_hint(source, source_kind, dest, promote, capture_kind);
+        debug_assert!(
+            {
+                let mut np = self.position.clone();
+                np.do_move(&movement);
+                !common::checked(&np, self.position.turn())
+            },
+            "{:?} king checked after move: {:?}",
+            self.position.turn(),
+            movement
+        );
+        self.result.push(movement);
+        Ok(())
+    }
+}
+
+struct BoundedEvasionMoveSink<'a> {
     position: &'a PositionAux,
     options: &'a AdvanceOptions,
     result: &'a mut Vec<Movement>,
@@ -92,7 +150,7 @@ struct EvasionMoveSink<'a> {
     num_branches_without_pawn_drop: usize,
 }
 
-impl MoveSink for EvasionMoveSink<'_> {
+impl MoveSink for BoundedEvasionMoveSink<'_> {
     #[inline(always)]
     fn emit_drop(&mut self, pos: Square, kind: Kind) -> AdvanceResult<()> {
         let movement = Movement::Drop(pos, kind);

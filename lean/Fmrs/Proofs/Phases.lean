@@ -1026,145 +1026,136 @@ theorem nodup_gen_leap_direct_core (pos : PositionAux)
 -- 5. Phase 4: `gen_discovered`
 -- ============================================================================
 
-theorem mem_gen_discovered_iff {pos : PositionAux} (hValid : Spec.ValidBlackPos pos.spec)
+theorem mem_gen_discovered_iff {pos : PositionAux} (_hValid : Spec.ValidBlackPos pos.spec)
     (hm : HintedMovement) :
     let bk := pos.black_king_pos
     let pbb := Generated.compute_pinned_bb pos .black .black
     hm ∈ Generated.gen_discovered pos bk pbb ↔ IsPureDiscoveredEmit pos hm := by
   intro bk pbb
-  let wk := pos.white_king_pos
   unfold Generated.gen_discovered IsPureDiscoveredEmit emit_move
   dsimp only [toIterList_bitboard]
-  cases hLA : ((((pos.bishopish &&& bishop_power wk) |||
-                 (pos.rookish &&& rook_power wk)) |||
-                (pos.bitboard .black .lance &&& lance_power .white wk)) &&& pos.black_bb).isEmpty
-  · simp only [Bool.false_eq_true, ↓reduceIte]
-    cases hBlkEmp : (Generated.compute_pinned_bb pos .white .black).isEmpty
-    · simp only [Bool.false_eq_true, ↓reduceIte, List.mem_flatMap,
-        BitBoard.mem_toList, List.mem_append]
-      constructor
-      · rintro ⟨src, hSrcBlk, hInLoop⟩
-        have hSrcBlack : (pos.color_bb .black).contains src = true := by
-          rcases (contains_compute_pinned_bb_iff pos .white .black src).mp hSrcBlk with ⟨_, _, hb, _⟩
-          exact hb
-        cases hCellSrc : pos.spec.board src with
-        | empty => simp [Color.isBlack, hCellSrc, Cell.isBlack] at hSrcBlack
-        | stone => simp [Color.isBlack, hCellSrc, Cell.isBlack] at hSrcBlack
-        | piece cs k =>
-            rw [contains_color_bb, hCellSrc] at hSrcBlack
-            cases cs <;> simp [Color.isBlack, Cell.isBlack] at hSrcBlack
-            have hMust : pos.must_get_kind src = k := by simp [PositionAux.must_get_kind, hCellSrc, Cell.kind?]
-            rw [hMust] at hInLoop
-            rcases hInLoop with ⟨dst, hDstUnp, hIfKing⟩ | hPromArm
-            · rw [BitBoard.contains_and, BitBoard.contains_andNot, restrict_by_pin_contains,
-                  BitBoard.contains_andNot, contains_reachable_black_false, contains_reachable_sub,
-                  Bool.and_eq_true, Bool.and_eq_true, Bool.and_eq_true,
-                  Bool.and_eq_true, Bool.and_eq_true] at hDstUnp
-              rcases hDstUnp with ⟨⟨⟨⟨⟨hMoveB, hNotBS⟩, hNotRayB⟩, hPinOk⟩, hNotDirectB⟩, hMovRaw⟩
-              have hNotRay : (BitBoard.rayFrom pos.white_king_pos src).contains dst = false := by
-                rwa [Bool.not_eq_true'] at hNotRayB
-              have hNotDirect : Spec.attacks pos.spec.board .white k pos.white_king_pos dst = false := by
-                rwa [Bool.not_eq_true'] at hNotDirectB
-              have hMovable : Spec.isBlackMovableDest dst k = true := by
-                cases k <;> simp only [BitBoard.contains_andNot, BitBoard.contains_full, Bool.true_and,
-                  BitBoard.contains_or, BitBoard.ROW1, BitBoard.ROW2, BitBoard.contains_buildFromPred,
-                  Spec.isBlackMovableDest] at hMovRaw ⊢
-                all_goals try exact hMovRaw
-                simp only [Bool.not_eq_true', Bool.or_eq_false_iff, beq_eq_false_iff_ne] at hMovRaw
-                simp only [ge_iff_le, decide_eq_true_eq]
-                omega
-              by_cases hKCheck : !((k == .king) && Generated.is_black_king_attacked_after_move pos src dst)
-              · simp only [hKCheck, ↓reduceIte, List.mem_singleton] at hIfKing
-                subst hIfKing
-                refine ⟨src, k, dst, false, k, rfl, ?_, hNotDirect, hSrcBlk, hNotRay⟩
-                refine ⟨hCellSrc, hNotBS, hMoveB, Or.inl ⟨rfl, rfl, hMovable⟩, hPinOk, ?_⟩
-                intro hkKing; subst hkKing
-                cases hAttK : Generated.is_black_king_attacked_after_move pos src dst
-                · rfl
-                · simp [hAttK] at hKCheck
-              · simp [hKCheck] at hIfKing
-            · cases hpr : k.promote with
-              | none => simp [hpr] at hPromArm
-              | some pk =>
-                  simp only [hpr, List.mem_flatMap, BitBoard.mem_toList, List.mem_singleton] at hPromArm
-                  rcases hPromArm with ⟨dst, hDstProm, rfl⟩
-                  rw [BitBoard.contains_and, BitBoard.contains_andNot, restrict_by_pin_contains,
-                      BitBoard.contains_andNot, contains_reachable_black_false, contains_reachable_sub,
-                      Bool.and_eq_true, Bool.and_eq_true, Bool.and_eq_true,
-                      Bool.and_eq_true, Bool.and_eq_true] at hDstProm
-                  rcases hDstProm with ⟨⟨⟨⟨⟨hMoveB, hNotBS⟩, hNotRayB⟩, hPinOk⟩, hNotDirectB⟩, hPromLegal⟩
-                  have hNotRay : (BitBoard.rayFrom pos.white_king_pos src).contains dst = false := by
-                    rwa [Bool.not_eq_true'] at hNotRayB
-                  have hNotDirect : Spec.attacks pos.spec.board .white pk pos.white_king_pos dst = false := by
-                    rwa [Bool.not_eq_true'] at hNotDirectB
-                  have hZone : Spec.isBlackPromotableSq src = true ∨ Spec.isBlackPromotableSq dst = true := by
-                    cases hsp : BitBoard.BLACK_PROMOTABLE.contains src
-                    · rw [hsp] at hPromLegal
-                      simp only [Bool.false_eq_true, ↓reduceIte, BitBoard.BLACK_PROMOTABLE,
-                        BitBoard.contains_buildFromPred, decide_eq_true_eq] at hPromLegal
-                      exact Or.inr (by simp [Spec.isBlackPromotableSq, hPromLegal])
-                    · simp only [BitBoard.BLACK_PROMOTABLE, BitBoard.contains_buildFromPred, decide_eq_true_eq] at hsp
-                      exact Or.inl (by simp [Spec.isBlackPromotableSq, hsp])
-                  have hkNeKing : k ≠ .king := by intro heq; subst heq; simp [Kind.promote] at hpr
-                  refine ⟨src, k, dst, true, pk, rfl, ?_, hNotDirect, hSrcBlk, hNotRay⟩
-                  exact ⟨hCellSrc, hNotBS, hMoveB, Or.inr ⟨rfl, hpr, hZone⟩, hPinOk, fun hK => absurd hK hkNeKing⟩
-      · rintro ⟨src, k, dst, promote, fk, rfl, hBase, hNotDirect, hSrcBlk, hNotRay⟩
-        rcases hBase with ⟨hSrc, hNotBS, hMoveB, hPromOrUnp, hPinOk, hKingSafe⟩
-        refine ⟨src, hSrcBlk, ?_⟩
-        have hMust : pos.must_get_kind src = k := by simp [PositionAux.must_get_kind, hSrc, Cell.kind?]
-        rw [hMust]
-        rcases hPromOrUnp with ⟨rfl, hfkEq, hMovable⟩ | ⟨rfl, hpr, hZone⟩
-        · subst fk
-          left
-          refine ⟨dst, ?_, ?_⟩
+  cases hBlkEmp : (Generated.compute_pinned_bb pos .white .black).isEmpty
+  · simp only [Bool.false_eq_true, ↓reduceIte, List.mem_flatMap,
+      BitBoard.mem_toList, List.mem_append]
+    constructor
+    · rintro ⟨src, hSrcBlk, hInLoop⟩
+      have hSrcBlack : (pos.color_bb .black).contains src = true := by
+        rcases (contains_compute_pinned_bb_iff pos .white .black src).mp hSrcBlk with ⟨_, _, hb, _⟩
+        exact hb
+      cases hCellSrc : pos.spec.board src with
+      | empty => simp [Color.isBlack, hCellSrc, Cell.isBlack] at hSrcBlack
+      | stone => simp [Color.isBlack, hCellSrc, Cell.isBlack] at hSrcBlack
+      | piece cs k =>
+          rw [contains_color_bb, hCellSrc] at hSrcBlack
+          cases cs <;> simp [Color.isBlack, Cell.isBlack] at hSrcBlack
+          have hMust : pos.must_get_kind src = k := by simp [PositionAux.must_get_kind, hCellSrc, Cell.kind?]
+          rw [hMust] at hInLoop
+          rcases hInLoop with ⟨dst, hDstUnp, hIfKing⟩ | hPromArm
           · rw [BitBoard.contains_and, BitBoard.contains_andNot, restrict_by_pin_contains,
                 BitBoard.contains_andNot, contains_reachable_black_false, contains_reachable_sub,
                 Bool.and_eq_true, Bool.and_eq_true, Bool.and_eq_true,
-                Bool.and_eq_true, Bool.and_eq_true]
-            have hMovRaw : (match k with
-                | .pawn => BitBoard.FULL.andNot BitBoard.ROW1
-                | .lance => BitBoard.FULL.andNot BitBoard.ROW1
-                | .knight => BitBoard.FULL.andNot (BitBoard.ROW1 ||| BitBoard.ROW2)
-                | _ => BitBoard.FULL).contains dst = true := by
+                Bool.and_eq_true, Bool.and_eq_true] at hDstUnp
+            rcases hDstUnp with ⟨⟨⟨⟨⟨hMoveB, hNotBS⟩, hNotRayB⟩, hPinOk⟩, hNotDirectB⟩, hMovRaw⟩
+            have hNotRay : (BitBoard.rayFrom pos.white_king_pos src).contains dst = false := by
+              rwa [Bool.not_eq_true'] at hNotRayB
+            have hNotDirect : Spec.attacks pos.spec.board .white k pos.white_king_pos dst = false := by
+              rwa [Bool.not_eq_true'] at hNotDirectB
+            have hMovable : Spec.isBlackMovableDest dst k = true := by
               cases k <;> simp only [BitBoard.contains_andNot, BitBoard.contains_full, Bool.true_and,
                 BitBoard.contains_or, BitBoard.ROW1, BitBoard.ROW2, BitBoard.contains_buildFromPred,
-                Spec.isBlackMovableDest] at hMovable ⊢
-              all_goals try exact hMovable
-              simp only [ge_iff_le, decide_eq_true_eq] at hMovable
-              simp only [Bool.not_eq_true', Bool.or_eq_false_iff, beq_eq_false_iff_ne]
+                Spec.isBlackMovableDest] at hMovRaw ⊢
+              all_goals try exact hMovRaw
+              simp only [Bool.not_eq_true', Bool.or_eq_false_iff, beq_eq_false_iff_ne] at hMovRaw
+              simp only [ge_iff_le, decide_eq_true_eq]
               omega
-            exact ⟨⟨⟨⟨⟨hMoveB, hNotBS⟩, by rw [Bool.not_eq_true']; exact hNotRay⟩, hPinOk⟩,
-                    by rw [Bool.not_eq_true']; exact hNotDirect⟩, hMovRaw⟩
-          · have hKOk : (!((k == .king) && Generated.is_black_king_attacked_after_move pos src dst)) = true := by
-              by_cases hk : k = .king
-              · subst hk; simp [hKingSafe rfl]
-              · simp [beq_false_of_ne hk]
-            simp [hKOk]
-        · right
-          rw [hpr]
-          simp only [List.mem_flatMap, BitBoard.mem_toList, List.mem_singleton]
-          refine ⟨dst, ?_, rfl⟩
-          rw [BitBoard.contains_and, BitBoard.contains_andNot, restrict_by_pin_contains,
+            by_cases hKCheck : !((k == .king) && Generated.is_black_king_attacked_after_move pos src dst)
+            · simp only [hKCheck, ↓reduceIte, List.mem_singleton] at hIfKing
+              subst hIfKing
+              refine ⟨src, k, dst, false, k, rfl, ?_, hNotDirect, hSrcBlk, hNotRay⟩
+              refine ⟨hCellSrc, hNotBS, hMoveB, Or.inl ⟨rfl, rfl, hMovable⟩, hPinOk, ?_⟩
+              intro hkKing; subst hkKing
+              cases hAttK : Generated.is_black_king_attacked_after_move pos src dst
+              · rfl
+              · simp [hAttK] at hKCheck
+            · simp [hKCheck] at hIfKing
+          · cases hpr : k.promote with
+            | none => simp [hpr] at hPromArm
+            | some pk =>
+                simp only [hpr, List.mem_flatMap, BitBoard.mem_toList, List.mem_singleton] at hPromArm
+                rcases hPromArm with ⟨dst, hDstProm, rfl⟩
+                rw [BitBoard.contains_and, BitBoard.contains_andNot, restrict_by_pin_contains,
+                    BitBoard.contains_andNot, contains_reachable_black_false, contains_reachable_sub,
+                    Bool.and_eq_true, Bool.and_eq_true, Bool.and_eq_true,
+                    Bool.and_eq_true, Bool.and_eq_true] at hDstProm
+                rcases hDstProm with ⟨⟨⟨⟨⟨hMoveB, hNotBS⟩, hNotRayB⟩, hPinOk⟩, hNotDirectB⟩, hPromLegal⟩
+                have hNotRay : (BitBoard.rayFrom pos.white_king_pos src).contains dst = false := by
+                  rwa [Bool.not_eq_true'] at hNotRayB
+                have hNotDirect : Spec.attacks pos.spec.board .white pk pos.white_king_pos dst = false := by
+                  rwa [Bool.not_eq_true'] at hNotDirectB
+                have hZone : Spec.isBlackPromotableSq src = true ∨ Spec.isBlackPromotableSq dst = true := by
+                  cases hsp : BitBoard.BLACK_PROMOTABLE.contains src
+                  · rw [hsp] at hPromLegal
+                    simp only [Bool.false_eq_true, ↓reduceIte, BitBoard.BLACK_PROMOTABLE,
+                      BitBoard.contains_buildFromPred, decide_eq_true_eq] at hPromLegal
+                    exact Or.inr (by simp [Spec.isBlackPromotableSq, hPromLegal])
+                  · simp only [BitBoard.BLACK_PROMOTABLE, BitBoard.contains_buildFromPred, decide_eq_true_eq] at hsp
+                    exact Or.inl (by simp [Spec.isBlackPromotableSq, hsp])
+                have hkNeKing : k ≠ .king := by intro heq; subst heq; simp [Kind.promote] at hpr
+                refine ⟨src, k, dst, true, pk, rfl, ?_, hNotDirect, hSrcBlk, hNotRay⟩
+                exact ⟨hCellSrc, hNotBS, hMoveB, Or.inr ⟨rfl, hpr, hZone⟩, hPinOk, fun hK => absurd hK hkNeKing⟩
+    · rintro ⟨src, k, dst, promote, fk, rfl, hBase, hNotDirect, hSrcBlk, hNotRay⟩
+      rcases hBase with ⟨hSrc, hNotBS, hMoveB, hPromOrUnp, hPinOk, hKingSafe⟩
+      refine ⟨src, hSrcBlk, ?_⟩
+      have hMust : pos.must_get_kind src = k := by simp [PositionAux.must_get_kind, hSrc, Cell.kind?]
+      rw [hMust]
+      rcases hPromOrUnp with ⟨rfl, hfkEq, hMovable⟩ | ⟨rfl, hpr, hZone⟩
+      · subst fk
+        left
+        refine ⟨dst, ?_, ?_⟩
+        · rw [BitBoard.contains_and, BitBoard.contains_andNot, restrict_by_pin_contains,
               BitBoard.contains_andNot, contains_reachable_black_false, contains_reachable_sub,
               Bool.and_eq_true, Bool.and_eq_true, Bool.and_eq_true,
               Bool.and_eq_true, Bool.and_eq_true]
-          refine ⟨⟨⟨⟨⟨hMoveB, hNotBS⟩, by rw [Bool.not_eq_true']; exact hNotRay⟩, hPinOk⟩,
-                  by rw [Bool.not_eq_true']; exact hNotDirect⟩, ?_⟩
-          cases hsp : BitBoard.BLACK_PROMOTABLE.contains src
-          · simp only [Bool.false_eq_true, ↓reduceIte, BitBoard.BLACK_PROMOTABLE,
-              BitBoard.contains_buildFromPred, decide_eq_true_eq]
-            rcases hZone with hzs | hzd
-            · exfalso; simp [BitBoard.BLACK_PROMOTABLE, Spec.isBlackPromotableSq] at hsp hzs; omega
-            · simpa [Spec.isBlackPromotableSq] using hzd
-          · simp
-    · simp only [↓reduceIte, List.not_mem_nil, false_iff]
-      rintro ⟨src, _, _, _, _, _, _, _, hBlk, _⟩
-      have hF := (BitBoard.isEmpty_eq_true_iff _).mp hBlkEmp src
-      rw [hBlk] at hF; contradiction
+          have hMovRaw : (match k with
+              | .pawn => BitBoard.FULL.andNot BitBoard.ROW1
+              | .lance => BitBoard.FULL.andNot BitBoard.ROW1
+              | .knight => BitBoard.FULL.andNot (BitBoard.ROW1 ||| BitBoard.ROW2)
+              | _ => BitBoard.FULL).contains dst = true := by
+            cases k <;> simp only [BitBoard.contains_andNot, BitBoard.contains_full, Bool.true_and,
+              BitBoard.contains_or, BitBoard.ROW1, BitBoard.ROW2, BitBoard.contains_buildFromPred,
+              Spec.isBlackMovableDest] at hMovable ⊢
+            all_goals try exact hMovable
+            simp only [ge_iff_le, decide_eq_true_eq] at hMovable
+            simp only [Bool.not_eq_true', Bool.or_eq_false_iff, beq_eq_false_iff_ne]
+            omega
+          exact ⟨⟨⟨⟨⟨hMoveB, hNotBS⟩, by rw [Bool.not_eq_true']; exact hNotRay⟩, hPinOk⟩,
+                  by rw [Bool.not_eq_true']; exact hNotDirect⟩, hMovRaw⟩
+        · have hKOk : (!((k == .king) && Generated.is_black_king_attacked_after_move pos src dst)) = true := by
+            by_cases hk : k = .king
+            · subst hk; simp [hKingSafe rfl]
+            · simp [beq_false_of_ne hk]
+          simp [hKOk]
+      · right
+        rw [hpr]
+        simp only [List.mem_flatMap, BitBoard.mem_toList, List.mem_singleton]
+        refine ⟨dst, ?_, rfl⟩
+        rw [BitBoard.contains_and, BitBoard.contains_andNot, restrict_by_pin_contains,
+            BitBoard.contains_andNot, contains_reachable_black_false, contains_reachable_sub,
+            Bool.and_eq_true, Bool.and_eq_true, Bool.and_eq_true,
+            Bool.and_eq_true, Bool.and_eq_true]
+        refine ⟨⟨⟨⟨⟨hMoveB, hNotBS⟩, by rw [Bool.not_eq_true']; exact hNotRay⟩, hPinOk⟩,
+                by rw [Bool.not_eq_true']; exact hNotDirect⟩, ?_⟩
+        cases hsp : BitBoard.BLACK_PROMOTABLE.contains src
+        · simp only [Bool.false_eq_true, ↓reduceIte, BitBoard.BLACK_PROMOTABLE,
+            BitBoard.contains_buildFromPred, decide_eq_true_eq]
+          rcases hZone with hzs | hzd
+          · exfalso; simp [BitBoard.BLACK_PROMOTABLE, Spec.isBlackPromotableSq] at hsp hzs; omega
+          · simpa [Spec.isBlackPromotableSq] using hzd
+        · simp
   · simp only [↓reduceIte, List.not_mem_nil, false_iff]
     rintro ⟨src, _, _, _, _, _, _, _, hBlk, _⟩
-    have hEmp := blockers_empty_of_line_attackers_empty pos hValid hLA src
-    rw [hBlk] at hEmp; contradiction
+    have hF := (BitBoard.isEmpty_eq_true_iff _).mp hBlkEmp src
+    rw [hBlk] at hF; contradiction
 
 theorem nodup_gen_discovered_core (pos : PositionAux)
     (bk : Option Square) (pbb : BitBoard) :
@@ -1173,57 +1164,55 @@ theorem nodup_gen_discovered_core (pos : PositionAux)
   dsimp only [toIterList_bitboard]
   split
   · simp
-  · split
-    · simp
-    · rw [List.map_flatMap]
-      apply nodup_flatMap_disjoint (BitBoard.nodup_toList _)
-      · intro src _
-        rw [List.map_append]
-        apply nodup_append_disjoint
+  · rw [List.map_flatMap]
+    apply nodup_flatMap_disjoint (BitBoard.nodup_toList _)
+    · intro src _
+      rw [List.map_append]
+      apply nodup_append_disjoint
+      · rw [List.map_flatMap]
+        apply nodup_flatMap_disjoint (BitBoard.nodup_toList _)
+        · intro d _
+          split <;> simp [HintedMovement.core]
+        · intro d1 _ d2 _ hne z hz1 hz2
+          split at hz1 <;> try (simp at hz1; done)
+          split at hz2 <;> try (simp at hz2; done)
+          simp [HintedMovement.core] at hz1 hz2; subst hz1; cases hz2; exact hne rfl
+      · split
         · rw [List.map_flatMap]
           apply nodup_flatMap_disjoint (BitBoard.nodup_toList _)
-          · intro d _
-            split <;> simp [HintedMovement.core]
+          · intro d _; simp [HintedMovement.core]
           · intro d1 _ d2 _ hne z hz1 hz2
-            split at hz1 <;> try (simp at hz1; done)
-            split at hz2 <;> try (simp at hz2; done)
             simp [HintedMovement.core] at hz1 hz2; subst hz1; cases hz2; exact hne rfl
-        · split
-          · rw [List.map_flatMap]
-            apply nodup_flatMap_disjoint (BitBoard.nodup_toList _)
-            · intro d _; simp [HintedMovement.core]
-            · intro d1 _ d2 _ hne z hz1 hz2
-              simp [HintedMovement.core] at hz1 hz2; subst hz1; cases hz2; exact hne rfl
-          · simp
-        · intro z hz1 hz2
-          simp only [List.mem_map, List.mem_flatMap] at hz1
-          rcases hz1 with ⟨hm1, ⟨d1, _, h1⟩, rfl⟩
-          split at h1 <;> try (simp at h1; done)
-          simp at h1; subst h1
-          split at hz2 <;> try (simp at hz2; done)
-          simp only [List.mem_map, List.mem_flatMap] at hz2
-          rcases hz2 with ⟨hm2, ⟨d2, _, h2⟩, heq⟩
-          simp at h2; subst h2
-          cases heq
-      · intro s1 _ s2 _ hsne z hz1 hz2
-        have h1 : ∃ d p, z = .move s1 d p := by
-          simp only [List.mem_map, List.mem_append, List.mem_flatMap] at hz1
-          rcases hz1 with ⟨hm, ⟨d, _, h⟩ | hprom, rfl⟩
-          · split at h <;> try (simp at h; done)
-            simp at h; subst h; exact ⟨d, false, rfl⟩
-          · split at hprom <;> try (simp at hprom; done)
-            rw [List.mem_flatMap] at hprom; rcases hprom with ⟨d, _, h⟩
-            simp at h; subst h; exact ⟨d, true, rfl⟩
-        have h2 : ∃ d p, z = .move s2 d p := by
-          simp only [List.mem_map, List.mem_append, List.mem_flatMap] at hz2
-          rcases hz2 with ⟨hm, ⟨d, _, h⟩ | hprom, rfl⟩
-          · split at h <;> try (simp at h; done)
-            simp at h; subst h; exact ⟨d, false, rfl⟩
-          · split at hprom <;> try (simp at hprom; done)
-            rw [List.mem_flatMap] at hprom; rcases hprom with ⟨d, _, h⟩
-            simp at h; subst h; exact ⟨d, true, rfl⟩
-        rcases h1 with ⟨d1, p1, rfl⟩
-        rcases h2 with ⟨d2, p2, heq⟩
-        cases heq; exact hsne rfl
+        · simp
+      · intro z hz1 hz2
+        simp only [List.mem_map, List.mem_flatMap] at hz1
+        rcases hz1 with ⟨hm1, ⟨d1, _, h1⟩, rfl⟩
+        split at h1 <;> try (simp at h1; done)
+        simp at h1; subst h1
+        split at hz2 <;> try (simp at hz2; done)
+        simp only [List.mem_map, List.mem_flatMap] at hz2
+        rcases hz2 with ⟨hm2, ⟨d2, _, h2⟩, heq⟩
+        simp at h2; subst h2
+        cases heq
+    · intro s1 _ s2 _ hsne z hz1 hz2
+      have h1 : ∃ d p, z = .move s1 d p := by
+        simp only [List.mem_map, List.mem_append, List.mem_flatMap] at hz1
+        rcases hz1 with ⟨hm, ⟨d, _, h⟩ | hprom, rfl⟩
+        · split at h <;> try (simp at h; done)
+          simp at h; subst h; exact ⟨d, false, rfl⟩
+        · split at hprom <;> try (simp at hprom; done)
+          rw [List.mem_flatMap] at hprom; rcases hprom with ⟨d, _, h⟩
+          simp at h; subst h; exact ⟨d, true, rfl⟩
+      have h2 : ∃ d p, z = .move s2 d p := by
+        simp only [List.mem_map, List.mem_append, List.mem_flatMap] at hz2
+        rcases hz2 with ⟨hm, ⟨d, _, h⟩ | hprom, rfl⟩
+        · split at h <;> try (simp at h; done)
+          simp at h; subst h; exact ⟨d, false, rfl⟩
+        · split at hprom <;> try (simp at hprom; done)
+          rw [List.mem_flatMap] at hprom; rcases hprom with ⟨d, _, h⟩
+          simp at h; subst h; exact ⟨d, true, rfl⟩
+      rcases h1 with ⟨d1, p1, rfl⟩
+      rcases h2 with ⟨d2, p2, heq⟩
+      cases heq; exact hsne rfl
 
 end Fmrs.Proofs

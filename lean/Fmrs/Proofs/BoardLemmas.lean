@@ -371,9 +371,66 @@ theorem contains_compute_pinned_bb_iff (pos : PositionAux)
       have hStep : ∀ betFn acc a sq, (stepPin betFn acc a).contains sq = (acc.contains sq || predPin betFn a sq) := by
         intro betFn acc a sq
         exact contains_check_pin_between_iff acc _ _ (betFn a) sq
-      rw [foldSquares_or_contains _ _ _ _ (hStep (rook_between kingSq)),
+      let lance_attackers := pos.bitboard kingColor.opposite .lance &&& lance_power kingColor kingSq
+      let bishop_attackers := (pos.bishopish &&& pos.color_bb kingColor.opposite) &&& bishop_power kingSq
+      let rook_attackers := (pos.rookish &&& pos.color_bb kingColor.opposite) &&& rook_power kingSq
+      have hCoreEq :
+          ((if (pos.color_bb blockerColor).isEmpty then BitBoard.EMPTY
+            else if ((lance_attackers ||| bishop_attackers) ||| rook_attackers).isEmpty then BitBoard.EMPTY
+            else
+              rook_attackers.foldSquares
+                (bishop_attackers.foldSquares
+                  (lance_attackers.foldSquares BitBoard.EMPTY (stepPin (rook_between kingSq)))
+                  (stepPin (bishop_between kingSq)))
+                (stepPin (rook_between kingSq))).contains b) =
+          ((rook_attackers.foldSquares
+              (bishop_attackers.foldSquares
+                (lance_attackers.foldSquares BitBoard.EMPTY (stepPin (rook_between kingSq)))
+                (stepPin (bishop_between kingSq)))
+              (stepPin (rook_between kingSq))).contains b) := by
+        by_cases hbe : (pos.color_bb blockerColor).isEmpty = true
+        · simp only [hbe, ↓reduceIte, BitBoard.contains_empty]
+          rw [foldSquares_or_contains _ _ _ _ (hStep (rook_between kingSq)),
+              foldSquares_or_contains _ _ _ _ (hStep (bishop_between kingSq)),
+              foldSquares_or_contains _ _ _ _ (hStep (rook_between kingSq))]
+          have hnb : (pos.color_bb blockerColor).contains b = false :=
+            (BitBoard.isEmpty_eq_true_iff _).mp hbe b
+          have hPredF : ∀ betFn a, predPin betFn a b = false := by
+            intro betFn a
+            simp only [predPin, hnb, Bool.false_eq_true, false_and, and_false, decide_false]
+          simp [hPredF]
+        · have hbeF : (pos.color_bb blockerColor).isEmpty = false := Bool.eq_false_iff.mpr hbe
+          simp only [hbeF, Bool.false_eq_true, ↓reduceIte]
+          by_cases hae : ((lance_attackers ||| bishop_attackers) ||| rook_attackers).isEmpty = true
+          · simp only [hae, ↓reduceIte, BitBoard.contains_empty]
+            rw [foldSquares_or_contains _ _ _ _ (hStep (rook_between kingSq)),
+                foldSquares_or_contains _ _ _ _ (hStep (bishop_between kingSq)),
+                foldSquares_or_contains _ _ _ _ (hStep (rook_between kingSq))]
+            symm
+            apply Bool.eq_false_iff.mpr
+            intro hOr
+            simp only [BitBoard.contains_empty, Bool.false_or, Bool.or_eq_true, List.any_eq_true,
+              BitBoard.mem_toList] at hOr
+            rcases hOr with (⟨a, ha, _⟩ | ⟨a, ha, _⟩) | ⟨a, ha, _⟩
+            · have hf := (BitBoard.isEmpty_eq_true_iff _).mp hae a; simp [ha] at hf
+            · have hf := (BitBoard.isEmpty_eq_true_iff _).mp hae a; simp [ha] at hf
+            · have hf := (BitBoard.isEmpty_eq_true_iff _).mp hae a; simp [ha] at hf
+          · have haeF : ((lance_attackers ||| bishop_attackers) ||| rook_attackers).isEmpty = false :=
+              Bool.eq_false_iff.mpr hae
+            simp [haeF]
+      change (if (pos.color_bb blockerColor).isEmpty then BitBoard.EMPTY
+            else if ((lance_attackers ||| bishop_attackers) ||| rook_attackers).isEmpty then BitBoard.EMPTY
+            else
+              rook_attackers.foldSquares
+                (bishop_attackers.foldSquares
+                  (lance_attackers.foldSquares BitBoard.EMPTY (stepPin (rook_between kingSq)))
+                  (stepPin (bishop_between kingSq)))
+                (stepPin (rook_between kingSq))).contains b = true ↔ _
+      rw [hCoreEq,
+          foldSquares_or_contains _ _ _ _ (hStep (rook_between kingSq)),
           foldSquares_or_contains _ _ _ _ (hStep (bishop_between kingSq)),
           foldSquares_or_contains _ _ _ _ (hStep (rook_between kingSq))]
+      dsimp only [lance_attackers, bishop_attackers, rook_attackers]
       simp only [BitBoard.contains_empty, Bool.false_or, Bool.or_eq_true, List.any_eq_true,
         BitBoard.mem_toList, predPin, decide_eq_true_eq, Option.some.injEq, exists_eq_left']
       constructor

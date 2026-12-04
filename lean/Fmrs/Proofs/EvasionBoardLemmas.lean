@@ -1160,15 +1160,15 @@ theorem find_attacker_valid (pos : PositionAux) (kingColor : Color) (kingSq : Sq
 
 theorem does_drop_check_opponent_eq {pos : PositionAux} (hValid : Spec.ValidEvasionPos pos.spec)
     (dst : Square) (kind : Kind) (hEmpty : pos.spec.board dst = .empty) :
-    Generated.does_drop_check_opponent pos pos.turn dst kind =
+    (Generated.drop_check_mask pos pos.turn kind).contains dst =
       Spec.isKingAttacked (fun sq => if sq == dst then .piece pos.turn kind else pos.spec.board sq)
         pos.turn.opposite := by
   let board' : Square → Cell := fun sq => if sq == dst then .piece pos.turn kind else pos.spec.board sq
-  unfold Generated.does_drop_check_opponent
+  unfold Generated.drop_check_mask
   dsimp only
   cases hKp : pos.king_pos pos.turn.opposite with
   | none =>
-      dsimp only
+      simp only [BitBoard.contains_empty]
       have hNoOk := (king_pos_none_iff_of_unique hValid.oppKingUnique).mp hKp
       symm
       apply Bool.eq_false_iff.mpr
@@ -1788,7 +1788,7 @@ theorem drop_isLegalEvasion_iff {pos : PositionAux}
        Spec.hasHand pos.spec pos.turn kind = true ∧
        ¬(kind = .pawn ∧ Spec.colHasPawn pos.spec.board pos.turn dst.col = true) ∧
        Spec.isMovableDest pos.turn dst kind = true ∧
-       ((!shouldReturnCheck) || Generated.does_drop_check_opponent pos pos.turn dst kind) = true) := by
+       ((!shouldReturnCheck) || (Generated.drop_check_mask pos pos.turn kind).contains dst) = true) := by
   have ⟨hTkAt, hTkUniq, _⟩ := must_turn_king_pos_spec hValid
   let boardDrop : Square → Cell := fun sq => if sq == dst then .piece pos.turn kind else pos.spec.board sq
   have hDropKingSafeIff : pos.spec.board dst = .empty → kind.isHandKind = true →

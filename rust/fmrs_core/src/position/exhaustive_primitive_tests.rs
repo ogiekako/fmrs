@@ -3,11 +3,12 @@ use crate::{
     position::{
         advance::pinned,
         bitboard::{
-            self, bishop_power, bishop_reachable_no_magic, generated_magics, gold_power,
-            king_power, king_then_king_or_night_power, knight_power, lance_power,
-            lance_reachable_no_magic, lion_king_power, ordered_between, pawn_power,
-            pro_bishop_power, pro_rook_power, reachable_core, rook_power, rook_reachable_no_magic,
-            silver_power, KindBitBoard,
+            self, bishop_power, bishop_reachable_no_magic, diag_step_power, generated_magics,
+            gold_power, king_power, king_then_king_or_night_power, king_zone_bishop_power,
+            king_zone_lance_power, king_zone_rook_power, knight_power, lance_power,
+            lance_reachable_no_magic, lion_king_power, ordered_between, ortho_step_power,
+            pawn_power, pro_bishop_power, pro_rook_power, reachable_core, rook_power,
+            rook_reachable_no_magic, silver_power, KindBitBoard,
         },
         rule, BitBoard, Hands, Square,
     },
@@ -421,7 +422,34 @@ fn test_rule_predicates_exhaustive() {
                         naive_is_legal_drop(color, pos, kind, pawn_mask)
                     );
                 }
+                assert_eq!(
+                    rule::movable_dest_mask(color, kind).contains(pos),
+                    naive_is_movable(color, pos, kind)
+                );
             }
+            assert_eq!(
+                rule::promotable_mask(color).contains(pos),
+                naive_promotable(pos, color)
+            );
+        }
+    }
+
+    // Exhaustive verification of SWAR `col_mask_bb` over all 2^9 = 512 column combinations
+    // across single-row, multi-row, and full-column populations
+    for col_bits in 0u16..512 {
+        for &col_pattern in &[0b000000001u128, 0b100000000, 0b101010101, 0b111111111] {
+            let mut input = 0u128;
+            let mut expected = 0u128;
+            for col in 0..9 {
+                if (col_bits >> col) & 1 != 0 {
+                    input |= col_pattern << (col * 9);
+                    expected |= 0x1FFu128 << (col * 9);
+                }
+            }
+            assert_eq!(
+                BitBoard::from_u128(input).col_mask_bb(),
+                BitBoard::from_u128(expected)
+            );
         }
     }
 }
@@ -711,14 +739,21 @@ fn test_power_functions_exhaustive() {
             );
 
             let mut expected_ktkn = BitBoard::EMPTY;
+            let mut expected_kzl = BitBoard::EMPTY;
             for step1 in naive_steps(sq, &KING_STEPS) {
                 expected_ktkn |= naive_steps(step1, &KING_STEPS);
                 expected_ktkn |= naive_power(color, step1, Kind::Knight);
+                expected_kzl |= naive_power(color, step1, Kind::Lance);
             }
             assert_eq!(
                 king_then_king_or_night_power(color, sq),
                 expected_ktkn,
                 "king_then_king_or_night_power({color:?}, {sq:?})"
+            );
+            assert_eq!(
+                king_zone_lance_power(color, sq),
+                expected_kzl,
+                "king_zone_lance_power({color:?}, {sq:?})"
             );
         }
     }
@@ -739,6 +774,23 @@ fn test_power_functions_exhaustive() {
             naive_power(Color::BLACK, sq, Kind::ProRook)
         );
         assert_eq!(lion_king_power(sq), naive_lion_king_power(sq));
+
+        let mut expected_kzb = BitBoard::EMPTY;
+        let mut expected_kzr = BitBoard::EMPTY;
+        for step1 in naive_steps(sq, &KING_STEPS) {
+            expected_kzb |= naive_power(Color::BLACK, step1, Kind::Bishop);
+            expected_kzr |= naive_power(Color::BLACK, step1, Kind::Rook);
+        }
+        assert_eq!(king_zone_bishop_power(sq), expected_kzb);
+        assert_eq!(king_zone_rook_power(sq), expected_kzr);
+        assert_eq!(
+            ortho_step_power(sq),
+            naive_steps(sq, &[(-1, 0), (0, -1), (0, 1), (1, 0)])
+        );
+        assert_eq!(
+            diag_step_power(sq),
+            naive_steps(sq, &[(-1, -1), (-1, 1), (1, -1), (1, 1)])
+        );
     }
 }
 

@@ -7,15 +7,17 @@ use crate::position::Movement;
 
 use super::AdvanceOptions;
 
+#[inline]
 pub(super) fn advance(
     position: &PositionAux,
     options: &AdvanceOptions,
     result: &mut Vec<Movement>,
 ) -> AdvanceResult</* legal mate */ bool> {
     debug_assert_eq!(position.turn(), Color::WHITE);
-    attack_preventing_movements(position, false, options, None, result)
+    attack_preventing_movements::<false>(position, options, None, result)
 }
 
+#[inline]
 pub(super) fn advance_with_hint(
     position: &PositionAux,
     options: &AdvanceOptions,
@@ -23,5 +25,5 @@ pub(super) fn advance_with_hint(
     result: &mut Vec<Movement>,
 ) -> AdvanceResult</* legal mate */ bool> {
     debug_assert_eq!(position.turn(), Color::WHITE);
-    attack_preventing_movements(position, false, options, attacker_hint, result)
+    attack_preventing_movements::<false>(position, options, attacker_hint, result)
 }

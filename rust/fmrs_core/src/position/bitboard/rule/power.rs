@@ -2,6 +2,7 @@ use crate::piece::{Color, Kind, NUM_KIND};
 
 use super::super::{BitBoard, Square};
 
+#[inline(always)]
 pub fn power(color: Color, pos: Square, kind: Kind) -> BitBoard {
     const CK: [u8; NUM_KIND * 2] = [
         ColorKind::BlackPawn.index() as u8,
@@ -37,11 +38,13 @@ pub fn power(color: Color, pos: Square, kind: Kind) -> BitBoard {
     POWERS[pos.index()][CK[kind.index() + color.index() * NUM_KIND] as usize]
 }
 
+#[inline(always)]
 pub fn pawn_power(color: Color, pos: Square) -> BitBoard {
     const CK: [usize; 2] = [ColorKind::BlackPawn.index(), ColorKind::WhitePawn.index()];
     POWERS[pos.index()][CK[color.index()]]
 }
 
+#[inline(always)]
 pub fn knight_power(color: Color, pos: Square) -> BitBoard {
     const CK: [usize; 2] = [
         ColorKind::BlackKnight.index(),
@@ -50,6 +53,7 @@ pub fn knight_power(color: Color, pos: Square) -> BitBoard {
     POWERS[pos.index()][CK[color.index()]]
 }
 
+#[inline(always)]
 pub fn silver_power(color: Color, pos: Square) -> BitBoard {
     const CK: [usize; 2] = [
         ColorKind::BlackSilver.index(),
@@ -58,143 +62,289 @@ pub fn silver_power(color: Color, pos: Square) -> BitBoard {
     POWERS[pos.index()][CK[color.index()]]
 }
 
+#[inline(always)]
 pub fn gold_power(color: Color, pos: Square) -> BitBoard {
     const CK: [usize; 2] = [ColorKind::BlackGold.index(), ColorKind::WhiteGold.index()];
     POWERS[pos.index()][CK[color.index()]]
 }
 
+#[inline(always)]
 pub fn king_power(pos: Square) -> BitBoard {
     POWERS[pos.index()][ColorKind::King.index()]
 }
 
+#[inline(always)]
 pub fn lion_king_power(pos: Square) -> BitBoard {
     LION_KING_POWER[pos.index()]
 }
 
+#[inline(always)]
 pub fn king_then_king_or_night_power(color: Color, pos: Square) -> BitBoard {
     KING_THEN_KING_OR_NIGHT_POWER[color.index()][pos.index()]
 }
 
+#[inline(always)]
+pub fn king_zone_lance_power(color: Color, pos: Square) -> BitBoard {
+    KING_ZONE_LANCE_POWER[color.index()][pos.index()]
+}
+
+#[inline(always)]
+pub fn king_zone_bishop_power(pos: Square) -> BitBoard {
+    KING_ZONE_BISHOP_POWER[pos.index()]
+}
+
+#[inline(always)]
+pub fn king_zone_rook_power(pos: Square) -> BitBoard {
+    KING_ZONE_ROOK_POWER[pos.index()]
+}
+
+#[inline(always)]
+pub fn ortho_step_power(pos: Square) -> BitBoard {
+    ORTHO_STEP_POWER[pos.index()]
+}
+
+#[inline(always)]
+pub fn diag_step_power(pos: Square) -> BitBoard {
+    DIAG_STEP_POWER[pos.index()]
+}
+
+#[inline(always)]
 pub fn lance_power(color: Color, pos: Square) -> BitBoard {
     const CK: [usize; 2] = [ColorKind::BlackLance.index(), ColorKind::WhiteLance.index()];
     POWERS[pos.index()][CK[color.index()]]
 }
 
+#[inline(always)]
 pub fn bishop_power(pos: Square) -> BitBoard {
     POWERS[pos.index()][ColorKind::Bishop.index()]
 }
 
+#[inline(always)]
 pub fn rook_power(pos: Square) -> BitBoard {
     POWERS[pos.index()][ColorKind::Rook.index()]
 }
 
+#[inline(always)]
 pub fn pro_bishop_power(pos: Square) -> BitBoard {
     POWERS[pos.index()][ColorKind::ProBishop.index()]
 }
 
+#[inline(always)]
 pub fn pro_rook_power(pos: Square) -> BitBoard {
     POWERS[pos.index()][ColorKind::ProRook.index()]
 }
 
+#[inline(always)]
 pub fn queen_power(pos: Square) -> BitBoard {
     QUEEN_POWER[pos.index()]
 }
 
+#[inline(always)]
 pub fn king_and_any_power(color: Color, pos: Square) -> BitBoard {
     KING_AND_ANY_POWER[color.index()][pos.index()]
 }
 
 type KindPower = [[BitBoard; 81]; 2];
 
-lazy_static! {
-    static ref LION_KING_POWER: [BitBoard; 81] = powers_sub(
-        [
-            (-2, -2),
-            (-2, -1),
-            (-2, 0),
-            (-2, 1),
-            (-2, 2),
-            (-1, -2),
-            (-1, -1),
-            (-1, 0),
-            (-1, 1),
-            (-1, 2),
-            (0, -2),
-            (0, -1),
-            (0, 1),
-            (0, 2),
-            (1, -2),
-            (1, -1),
-            (1, 0),
-            (1, 1),
-            (1, 2),
-            (2, -2),
-            (2, -1),
-            (2, 0),
-            (2, 1),
-            (2, 2)
-        ]
-        .into_iter()
-    );
-    static ref QUEEN_POWER: [BitBoard; 81] = {
-        let mut res = [BitBoard::default(); 81];
-        for pos in Square::iter() {
-            let mut p = BitBoard::default();
-            for k in [Kind::ProBishop, Kind::ProRook] {
-                p |= power(Color::BLACK, pos, k);
-            }
-            res[pos.index()] = p;
-        }
-        res
-    };
-    static ref KING_AND_ANY_POWER: KindPower = {
-        let mut res = [[BitBoard::default(); 81]; 2];
-        for color in Color::iter() {
-            for pos in Square::iter() {
-                let mut p = BitBoard::default();
-                for pos2 in power(color, pos, Kind::King) {
-                    for k in [Kind::Knight, Kind::ProBishop, Kind::ProRook] {
-                        p |= power(color, pos2, k);
+static LION_KING_POWER: [BitBoard; 81] = {
+    let mut res = [BitBoard::EMPTY; 81];
+    let mut i = 0;
+    while i < 81 {
+        let col = (i / 9) as i32;
+        let row = (i % 9) as i32;
+        let mut dc = -2;
+        while dc <= 2 {
+            let mut dr = -2;
+            while dr <= 2 {
+                if dc != 0 || dr != 0 {
+                    let c = col + dc;
+                    let r = row + dr;
+                    if c >= 0 && c < 9 && r >= 0 && r < 9 {
+                        res[i].set(Square::new(c as usize, r as usize));
                     }
                 }
-                res[color.index()][pos.index()] = p;
+                dr += 1;
             }
+            dc += 1;
         }
-        res
-    };
-    static ref KING_THEN_KING_OR_NIGHT_POWER: KindPower = {
-        let mut res = [[BitBoard::default(); 81]; 2];
-        for color in Color::iter() {
-            for pos in Square::iter() {
-                let mut p = BitBoard::default();
-                for pos2 in king_power(pos) {
-                    p |= king_power(pos2);
-                    p |= knight_power(color, pos2);
-                }
-                res[color.index()][pos.index()] = p;
-            }
-        }
-        res
-    };
-}
-
-fn powers_sub(shifts: impl Iterator<Item = (isize, isize)>) -> [BitBoard; 81] {
-    let shifts = shifts.collect::<Vec<_>>();
-    let mut res = [BitBoard::default(); 81];
-    for col in 0..9 {
-        for row in 0..9 {
-            let pos = Square::new(col, row);
-            for (dc, dr) in shifts.iter() {
-                let col = col as isize + dc;
-                let row = row as isize + dr;
-                if (0..9).contains(&col) && (0..9).contains(&row) {
-                    res[pos.index()].set(Square::new(col as usize, row as usize));
-                }
-            }
-        }
+        i += 1;
     }
     res
-}
+};
+
+static QUEEN_POWER: [BitBoard; 81] = {
+    let mut res = [BitBoard::EMPTY; 81];
+    let mut i = 0;
+    while i < 81 {
+        let pos = Square::from_index(i);
+        let p = ColorKind::ProBishop.power_naive(pos).u128()
+            | ColorKind::ProRook.power_naive(pos).u128();
+        res[i] = BitBoard::from_u128(p);
+        i += 1;
+    }
+    res
+};
+
+static KING_AND_ANY_POWER: KindPower = {
+    let mut res = [[BitBoard::EMPTY; 81]; 2];
+    let mut ci = 0;
+    while ci < 2 {
+        let knight_ck = if ci == 0 {
+            ColorKind::BlackKnight
+        } else {
+            ColorKind::WhiteKnight
+        };
+        let mut i = 0;
+        while i < 81 {
+            let pos = Square::from_index(i);
+            let kp = ColorKind::King.power_naive(pos).u128();
+            let mut p = 0u128;
+            let mut s = 0;
+            while s < 81 {
+                if (kp >> s) & 1 != 0 {
+                    let pos2 = Square::from_index(s);
+                    p |= knight_ck.power_naive(pos2).u128()
+                        | ColorKind::ProBishop.power_naive(pos2).u128()
+                        | ColorKind::ProRook.power_naive(pos2).u128();
+                }
+                s += 1;
+            }
+            res[ci][i] = BitBoard::from_u128(p);
+            i += 1;
+        }
+        ci += 1;
+    }
+    res
+};
+
+static KING_THEN_KING_OR_NIGHT_POWER: KindPower = {
+    let mut res = [[BitBoard::EMPTY; 81]; 2];
+    let mut ci = 0;
+    while ci < 2 {
+        let knight_ck = if ci == 0 {
+            ColorKind::BlackKnight
+        } else {
+            ColorKind::WhiteKnight
+        };
+        let mut i = 0;
+        while i < 81 {
+            let pos = Square::from_index(i);
+            let kp = ColorKind::King.power_naive(pos).u128();
+            let mut p = 0u128;
+            let mut s = 0;
+            while s < 81 {
+                if (kp >> s) & 1 != 0 {
+                    let pos2 = Square::from_index(s);
+                    p |= ColorKind::King.power_naive(pos2).u128()
+                        | knight_ck.power_naive(pos2).u128();
+                }
+                s += 1;
+            }
+            res[ci][i] = BitBoard::from_u128(p);
+            i += 1;
+        }
+        ci += 1;
+    }
+    res
+};
+
+static KING_ZONE_LANCE_POWER: KindPower = {
+    let mut res = [[BitBoard::EMPTY; 81]; 2];
+    let mut ci = 0;
+    while ci < 2 {
+        let lance_ck = if ci == 0 {
+            ColorKind::BlackLance
+        } else {
+            ColorKind::WhiteLance
+        };
+        let mut i = 0;
+        while i < 81 {
+            let pos = Square::from_index(i);
+            let kp = ColorKind::King.power_naive(pos).u128();
+            let mut p = 0u128;
+            let mut s = 0;
+            while s < 81 {
+                if (kp >> s) & 1 != 0 {
+                    let pos2 = Square::from_index(s);
+                    p |= lance_ck.power_naive(pos2).u128();
+                }
+                s += 1;
+            }
+            res[ci][i] = BitBoard::from_u128(p);
+            i += 1;
+        }
+        ci += 1;
+    }
+    res
+};
+
+static KING_ZONE_BISHOP_POWER: [BitBoard; 81] = {
+    let mut res = [BitBoard::EMPTY; 81];
+    let mut i = 0;
+    while i < 81 {
+        let pos = Square::from_index(i);
+        let kp = ColorKind::King.power_naive(pos).u128();
+        let mut p = 0u128;
+        let mut s = 0;
+        while s < 81 {
+            if (kp >> s) & 1 != 0 {
+                let pos2 = Square::from_index(s);
+                p |= ColorKind::Bishop.power_naive(pos2).u128();
+            }
+            s += 1;
+        }
+        res[i] = BitBoard::from_u128(p);
+        i += 1;
+    }
+    res
+};
+
+static KING_ZONE_ROOK_POWER: [BitBoard; 81] = {
+    let mut res = [BitBoard::EMPTY; 81];
+    let mut i = 0;
+    while i < 81 {
+        let pos = Square::from_index(i);
+        let kp = ColorKind::King.power_naive(pos).u128();
+        let mut p = 0u128;
+        let mut s = 0;
+        while s < 81 {
+            if (kp >> s) & 1 != 0 {
+                let pos2 = Square::from_index(s);
+                p |= ColorKind::Rook.power_naive(pos2).u128();
+            }
+            s += 1;
+        }
+        res[i] = BitBoard::from_u128(p);
+        i += 1;
+    }
+    res
+};
+
+static ORTHO_STEP_POWER: [BitBoard; 81] = {
+    let mut res = [BitBoard::EMPTY; 81];
+    let mut i = 0;
+    while i < 81 {
+        let pos = Square::from_index(i);
+        res[i] = ColorKind::King
+            .power_naive(pos)
+            .and_not(ColorKind::Bishop.power_naive(pos));
+        i += 1;
+    }
+    res
+};
+
+static DIAG_STEP_POWER: [BitBoard; 81] = {
+    let mut res = [BitBoard::EMPTY; 81];
+    let mut i = 0;
+    while i < 81 {
+        let pos = Square::from_index(i);
+        res[i] = ColorKind::King
+            .power_naive(pos)
+            .and_not(ColorKind::Rook.power_naive(pos));
+        i += 1;
+    }
+    res
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ColorKind {

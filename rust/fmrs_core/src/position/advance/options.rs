@@ -37,6 +37,7 @@ impl std::error::Error for AdvanceError {}
 pub type AdvanceResult<T> = std::result::Result<T, AdvanceError>;
 
 impl AdvanceOptions {
+    #[inline(always)]
     pub(crate) fn check_allowed_branches(
         &self,
         branches_without_pawn_drop: usize,

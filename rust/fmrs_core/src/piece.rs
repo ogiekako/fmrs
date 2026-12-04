@@ -231,8 +231,14 @@ impl Kinds {
             | 1 << ProSilver.index(),
     );
 
+    #[inline(always)]
     pub const fn new(mask: usize) -> Self {
         Self { mask }
+    }
+
+    #[inline(always)]
+    pub const fn is_empty(self) -> bool {
+        self.mask == 0
     }
 
     pub fn set(&mut self, kind: Kind) {
@@ -247,12 +253,13 @@ impl Kinds {
 impl Iterator for Kinds {
     type Item = Kind;
 
+    #[inline(always)]
     fn next(&mut self) -> Option<Self::Item> {
         if self.mask == 0 {
             return None;
         }
         let x = self.mask.trailing_zeros() as usize;
-        self.mask &= !(1 << x);
+        self.mask &= self.mask - 1;
         Some(Kind::from_index(x))
     }
 }

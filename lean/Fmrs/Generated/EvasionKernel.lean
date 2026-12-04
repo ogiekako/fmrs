@@ -84,24 +84,13 @@ def is_pin_compatible (king_pos : Square) (pinned_bb : BitBoard) (src : Square) 
   else
     true
 
-def is_around_dest_handled_by_leap (source : Square) (dest : Square) (source_kind : Kind) (turn : Color) : Bool :=
-  match source_kind with
-    | Kind.bishop | Kind.proBishop =>
-      (bishop_power (dest)).contains (source)
-    | Kind.rook | Kind.proRook =>
-      (rook_power (dest)).contains (source)
-    | Kind.lance =>
-      (lance_power ((turn).opposite) (dest)).contains (source)
-    | _ =>
-      false
-
-def does_drop_check_opponent (pos : PositionAux) (turn : Color) (dst : Square) (kind : Kind) : Bool :=
+def drop_check_mask (pos : PositionAux) (turn : Color) (kind : Kind) : BitBoard :=
   let opp := (turn).opposite
   match (pos).king_pos (opp) with
     | none =>
-      false
+      BitBoard.EMPTY
     | some opp_king =>
-      (reachable_sub (pos) (opp) (opp_king) (kind)).contains (dst)
+      reachable_sub (pos) (opp) (opp_king) (kind)
 
 def does_move_check_opponent (pos : PositionAux) (turn : Color) (src : Square) (final_kind : Kind) (dst : Square) : Bool :=
   let opp := (turn).opposite
@@ -116,6 +105,12 @@ def does_move_check_opponent (pos : PositionAux) (turn : Color) (src : Square) (
       else
         let turn_other := (((pos).color_bb (turn)).without (src)).without (dst)
         (((!(((((lance_reachable (occ_after) (opp) (opp_king) &&& (pos).kind_bb (Kind.lance)) &&& turn_other))).isEmpty)) || (!(((((bishop_reachable (occ_after) (opp_king) &&& (pos).bishopish) &&& turn_other))).isEmpty))) || (!(((((rook_reachable (occ_after) (opp_king) &&& (pos).rookish) &&& turn_other))).isEmpty)))
+
+def emit_unpromotable_move (pos : PositionAux) (turn : Color) (src : Square) (source_kind : Kind) (dst : Square) (should_return_check : Bool) : List HintedMovement :=
+  if ((!(should_return_check)) || does_move_check_opponent (pos) (turn) (src) (source_kind) (dst)) then
+    emit_move pos (src) (source_kind) (dst) (false)
+  else
+    []
 
 def emit_move_promotions (pos : PositionAux) (turn : Color) (src : Square) (source_kind : Kind) (dst : Square) (should_return_check : Bool) : List HintedMovement :=
   (
@@ -164,9 +159,9 @@ def gen_king_evasions (pos : PositionAux) (should_return_check : Bool) : List Hi
       []
     else
       let occ_no_king := ((pos).occupied_bb).without (king_pos)
-      let lances := (pos).bitboard (attacker_color) (Kind.lance)
-      let bishopish := ((pos).bishopish &&& attacker_color_bb)
-      let rookish := ((pos).rookish &&& attacker_color_bb)
+      let lances := ((pos).bitboard (attacker_color) (Kind.lance) &&& king_zone_lance_power (king_color) (king_pos))
+      let bishopish := (((pos).bishopish &&& attacker_color_bb) &&& king_zone_bishop_power (king_pos))
+      let rookish := (((pos).rookish &&& attacker_color_bb) &&& king_zone_rook_power (king_pos))
       let attacked_by_line := (lances).foldSquares (BitBoard.EMPTY) (fun acc lance_pos => 
         (acc ||| lance_reachable (occ_no_king) (attacker_color) (lance_pos)))
       let attacked_by_line := (bishopish).foldSquares (attacked_by_line) (fun acc bishop_pos => 
@@ -180,37 +175,82 @@ def gen_king_evasions (pos : PositionAux) (should_return_check : Bool) : List Hi
         else
           [])
 
-def gen_evasions_to (pos : PositionAux) (king_pos : Square) (pinned_bb : BitBoard) (lance_bb : BitBoard) (knight_bb : BitBoard) (bishopish_bb : BitBoard) (rookish_bb : BitBoard) (dest : Square) (include_drop : Bool) (should_return_check : Bool) : List HintedMovement :=
+def gen_interposition_drops (pos : PositionAux) (turn : Color) (king_pos : Square) (att_pos : Square) (should_return_check : Bool) : List HintedMovement :=
+  let hand := (pos).hand_kinds (turn)
+  if (!((hand).isEmpty)) then
+    let no_pawn_cols := (pos).no_pawn_cols_mask (turn)
+    (IntoList.toIterList (ordered_between (king_pos) (att_pos))).flatMap (fun dst =>
+      let allow_pawn := (no_pawn_cols).contains (dst)
+      (IntoList.toIterList (hand)).flatMap (fun kind =>
+        if (((((!(((kind == Kind.pawn)))) || allow_pawn)) && is_movable (turn) (dst) (kind)) && (((!(should_return_check)) || (drop_check_mask (pos) (turn) (kind)).contains (dst)))) then
+          emit_drop pos (dst) (kind)
+        else
+          []))
+  else
+    []
+
+def gen_move_evasions_to (pos : PositionAux) (king_pos : Square) (pinned_bb : BitBoard) (pawn_bb : BitBoard) (lance_bb : BitBoard) (knight_bb : BitBoard) (silver_bb : BitBoard) (goldish_bb : BitBoard) (bishop_bb : BitBoard) (pro_bishop_bb : BitBoard) (rook_bb : BitBoard) (pro_rook_bb : BitBoard) (dest : Square) (should_return_check : Bool) : List HintedMovement :=
   let turn := (pos).turn
   let opposite := (turn).opposite
   (
-  if include_drop then
-    (IntoList.toIterList ((pos).hand_kinds (turn))).flatMap (fun kind =>
-      if (!((((kind == Kind.pawn) && (pos).col_has_pawn_at (turn) (dest))))) then
-        if is_movable (turn) (dest) (kind) then
-          if ((!(should_return_check)) || does_drop_check_opponent (pos) (turn) (dest) (kind)) then
-            emit_drop pos (dest) (kind)
-          else
-            []
-        else
-          []
+  if (!((pawn_bb).isEmpty)) then
+    let sources := (pawn_power (opposite) (dest) &&& pawn_bb)
+    (IntoList.toIterList (sources)).flatMap (fun source_pos =>
+      if is_pin_compatible (king_pos) (pinned_bb) (source_pos) (dest) then
+        emit_move_promotions (pos) (turn) (source_pos) (Kind.pawn) (dest) (should_return_check)
       else
         [])
   else
     []
   ) ++
 (
-  let around_dest := (((king_power (dest) &&& (pos).color_bb (turn)))).without (king_pos)
   (
-  (IntoList.toIterList (around_dest)).flatMap (fun source_pos =>
-    let source_kind := (pos).must_get_kind (source_pos)
-    if (!(is_around_dest_handled_by_leap (source_pos) (dest) (source_kind) (turn))) then
-      if ((power (turn) (source_pos) (source_kind)).contains (dest) && is_pin_compatible (king_pos) (pinned_bb) (source_pos) (dest)) then
-        emit_move_promotions (pos) (turn) (source_pos) (source_kind) (dest) (should_return_check)
+  if (!((silver_bb).isEmpty)) then
+    let sources := (silver_power (opposite) (dest) &&& silver_bb)
+    (IntoList.toIterList (sources)).flatMap (fun source_pos =>
+      if is_pin_compatible (king_pos) (pinned_bb) (source_pos) (dest) then
+        emit_move_promotions (pos) (turn) (source_pos) (Kind.silver) (dest) (should_return_check)
       else
-        []
-    else
-      [])
+        [])
+  else
+    []
+  ) ++
+(
+  (
+  if (!((goldish_bb).isEmpty)) then
+    let sources := (gold_power (opposite) (dest) &&& goldish_bb)
+    (IntoList.toIterList (sources)).flatMap (fun source_pos =>
+      if is_pin_compatible (king_pos) (pinned_bb) (source_pos) (dest) then
+        let source_kind := (pos).must_get_kind (source_pos)
+        emit_unpromotable_move (pos) (turn) (source_pos) (source_kind) (dest) (should_return_check)
+      else
+        [])
+  else
+    []
+  ) ++
+(
+  (
+  if (!((pro_bishop_bb).isEmpty)) then
+    let sources := (ortho_step_power (dest) &&& pro_bishop_bb)
+    (IntoList.toIterList (sources)).flatMap (fun source_pos =>
+      if is_pin_compatible (king_pos) (pinned_bb) (source_pos) (dest) then
+        emit_unpromotable_move (pos) (turn) (source_pos) (Kind.proBishop) (dest) (should_return_check)
+      else
+        [])
+  else
+    []
+  ) ++
+(
+  (
+  if (!((pro_rook_bb).isEmpty)) then
+    let sources := (diag_step_power (dest) &&& pro_rook_bb)
+    (IntoList.toIterList (sources)).flatMap (fun source_pos =>
+      if is_pin_compatible (king_pos) (pinned_bb) (source_pos) (dest) then
+        emit_unpromotable_move (pos) (turn) (source_pos) (Kind.proRook) (dest) (should_return_check)
+      else
+        [])
+  else
+    []
   ) ++
 (
   let occ := (pos).occupied_bb
@@ -239,24 +279,46 @@ def gen_evasions_to (pos : PositionAux) (king_pos : Square) (pinned_bb : BitBoar
   ) ++
 (
   (
-  if (!((bishopish_bb).isEmpty)) then
-    let sources := (bishop_reachable (occ) (dest) &&& bishopish_bb)
+  if (!((bishop_bb).isEmpty)) then
+    let sources := (bishop_reachable (occ) (dest) &&& bishop_bb)
     (IntoList.toIterList (sources)).flatMap (fun source_pos =>
       if is_pin_compatible (king_pos) (pinned_bb) (source_pos) (dest) then
-        let source_kind := (pos).must_get_kind (source_pos)
-        emit_move_promotions (pos) (turn) (source_pos) (source_kind) (dest) (should_return_check)
+        emit_move_promotions (pos) (turn) (source_pos) (Kind.bishop) (dest) (should_return_check)
       else
         [])
   else
     []
   ) ++
 (
-  if (!((rookish_bb).isEmpty)) then
-    let sources := (rook_reachable (occ) (dest) &&& rookish_bb)
+  (
+  if (!((pro_bishop_bb).isEmpty)) then
+    let sources := (bishop_reachable (occ) (dest) &&& pro_bishop_bb)
     (IntoList.toIterList (sources)).flatMap (fun source_pos =>
       if is_pin_compatible (king_pos) (pinned_bb) (source_pos) (dest) then
-        let source_kind := (pos).must_get_kind (source_pos)
-        emit_move_promotions (pos) (turn) (source_pos) (source_kind) (dest) (should_return_check)
+        emit_unpromotable_move (pos) (turn) (source_pos) (Kind.proBishop) (dest) (should_return_check)
+      else
+        [])
+  else
+    []
+  ) ++
+(
+  (
+  if (!((rook_bb).isEmpty)) then
+    let sources := (rook_reachable (occ) (dest) &&& rook_bb)
+    (IntoList.toIterList (sources)).flatMap (fun source_pos =>
+      if is_pin_compatible (king_pos) (pinned_bb) (source_pos) (dest) then
+        emit_move_promotions (pos) (turn) (source_pos) (Kind.rook) (dest) (should_return_check)
+      else
+        [])
+  else
+    []
+  ) ++
+(
+  if (!((pro_rook_bb).isEmpty)) then
+    let sources := (rook_reachable (occ) (dest) &&& pro_rook_bb)
+    (IntoList.toIterList (sources)).flatMap (fun source_pos =>
+      if is_pin_compatible (king_pos) (pinned_bb) (source_pos) (dest) then
+        emit_unpromotable_move (pos) (turn) (source_pos) (Kind.proRook) (dest) (should_return_check)
       else
         [])
   else
@@ -266,6 +328,18 @@ def gen_evasions_to (pos : PositionAux) (king_pos : Square) (pinned_bb : BitBoar
   )
   )
   )
+  )
+  )
+  )
+  )
+  )
+
+def checker_between (king_pos : Square) (att_pos : Square) (att_kind : Kind) : BitBoard :=
+  match att_kind with
+    | Kind.bishop | Kind.proBishop =>
+      bishop_between (king_pos) (att_pos)
+    | _ =>
+      rook_between (king_pos) (att_pos)
 
 def gen_evasions (pos : PositionAux) (att : Attacker) (should_return_check : Bool) : List HintedMovement :=
   (
@@ -275,22 +349,56 @@ def gen_evasions (pos : PositionAux) (att : Attacker) (should_return_check : Boo
   if (!((att).has_double_check)) then
     let turn := (pos).turn
     let king_pos := (pos).must_turn_king_pos
-    let pinned_bb := compute_pinned_bb (pos) (turn) (turn)
     let turn_bb := (pos).color_bb (turn)
-    let lance_bb := ((pos).kind_bb (Kind.lance) &&& turn_bb)
-    let knight_bb := ((pos).kind_bb (Kind.knight) &&& turn_bb)
-    let bishopish_bb := ((pos).bishopish &&& turn_bb)
-    let rookish_bb := ((pos).rookish &&& turn_bb)
-    (
-    gen_evasions_to (pos) (king_pos) (pinned_bb) (lance_bb) (knight_bb) (bishopish_bb) (rookish_bb) ((att).first_pos) (false) (should_return_check)
-    ) ++
-(
+    let non_king_turn := (turn_bb).without (king_pos)
     if ((att).first_kind).isLinePiece then
-      (IntoList.toIterList (ordered_between (king_pos) ((att).first_pos))).flatMap (fun block_sq =>
-        gen_evasions_to (pos) (king_pos) (pinned_bb) (lance_bb) (knight_bb) (bishopish_bb) (rookish_bb) (block_sq) (true) (should_return_check))
+      (
+      gen_interposition_drops (pos) (turn) (king_pos) ((att).first_pos) (should_return_check)
+      ) ++
+(
+      if (!((non_king_turn).isEmpty)) then
+        let between_bb := checker_between (king_pos) ((att).first_pos) ((att).first_kind)
+        let pinned_bb := compute_pinned_bb (pos) (turn) (turn)
+        let promote_layer := (pos).kind_bb_promote_layer
+        let pawn_bb := ((pos).kind_bb (Kind.pawn) &&& turn_bb)
+        let lance_bb := ((pos).kind_bb (Kind.lance) &&& turn_bb)
+        let knight_bb := ((pos).kind_bb (Kind.knight) &&& turn_bb)
+        let silver_bb := ((pos).kind_bb (Kind.silver) &&& turn_bb)
+        let goldish_bb := ((pos).goldish &&& turn_bb)
+        let bishopish_turn := ((pos).bishopish &&& turn_bb)
+        let bishop_bb := (bishopish_turn).andNot (promote_layer)
+        let pro_bishop_bb := (bishopish_turn &&& promote_layer)
+        let rookish_turn := ((pos).rookish &&& turn_bb)
+        let rook_bb := (rookish_turn).andNot (promote_layer)
+        let pro_rook_bb := (rookish_turn &&& promote_layer)
+        (
+        gen_move_evasions_to (pos) (king_pos) (pinned_bb) (pawn_bb) (lance_bb) (knight_bb) (silver_bb) (goldish_bb) (bishop_bb) (pro_bishop_bb) (rook_bb) (pro_rook_bb) ((att).first_pos) (should_return_check)
+        ) ++
+(
+        (IntoList.toIterList (between_bb)).flatMap (fun block_sq =>
+          gen_move_evasions_to (pos) (king_pos) (pinned_bb) (pawn_bb) (lance_bb) (knight_bb) (silver_bb) (goldish_bb) (bishop_bb) (pro_bishop_bb) (rook_bb) (pro_rook_bb) (block_sq) (should_return_check))
+        )
+      else
+        []
+      )
     else
-      []
-    )
+      if (!((non_king_turn).isEmpty)) then
+        let pinned_bb := compute_pinned_bb (pos) (turn) (turn)
+        let promote_layer := (pos).kind_bb_promote_layer
+        let pawn_bb := ((pos).kind_bb (Kind.pawn) &&& turn_bb)
+        let lance_bb := ((pos).kind_bb (Kind.lance) &&& turn_bb)
+        let knight_bb := ((pos).kind_bb (Kind.knight) &&& turn_bb)
+        let silver_bb := ((pos).kind_bb (Kind.silver) &&& turn_bb)
+        let goldish_bb := ((pos).goldish &&& turn_bb)
+        let bishopish_turn := ((pos).bishopish &&& turn_bb)
+        let bishop_bb := (bishopish_turn).andNot (promote_layer)
+        let pro_bishop_bb := (bishopish_turn &&& promote_layer)
+        let rookish_turn := ((pos).rookish &&& turn_bb)
+        let rook_bb := (rookish_turn).andNot (promote_layer)
+        let pro_rook_bb := (rookish_turn &&& promote_layer)
+        gen_move_evasions_to (pos) (king_pos) (pinned_bb) (pawn_bb) (lance_bb) (knight_bb) (silver_bb) (goldish_bb) (bishop_bb) (pro_bishop_bb) (rook_bb) (pro_rook_bb) ((att).first_pos) (should_return_check)
+      else
+        []
   else
     []
   )

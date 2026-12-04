@@ -22,19 +22,25 @@ def compute_pinned_bb (pos : PositionAux) (king_color : Color) (blocker_color : 
     | none =>
       BitBoard.EMPTY
     | some king_pos =>
-      let attacker_color := (king_color).opposite
-      let attacker_bb := (pos).color_bb (attacker_color)
-      let occupied := (pos).occupied_bb
       let blocker_bb := (pos).color_bb (blocker_color)
-      let lance_attackers := ((pos).bitboard (attacker_color) (Kind.lance) &&& lance_power (king_color) (king_pos))
-      let acc := (lance_attackers).foldSquares (BitBoard.EMPTY) (fun acc attacker_pos => 
-        check_pin_between (acc) (blocker_bb) (occupied) (rook_between (king_pos) (attacker_pos)))
-      let bishop_attackers := (((pos).bishopish &&& attacker_bb) &&& bishop_power (king_pos))
-      let acc := (bishop_attackers).foldSquares (acc) (fun acc attacker_pos => 
-        check_pin_between (acc) (blocker_bb) (occupied) (bishop_between (king_pos) (attacker_pos)))
-      let rook_attackers := (((pos).rookish &&& attacker_bb) &&& rook_power (king_pos))
-      (rook_attackers).foldSquares (acc) (fun acc attacker_pos => 
-        check_pin_between (acc) (blocker_bb) (occupied) (rook_between (king_pos) (attacker_pos)))
+      if (blocker_bb).isEmpty then
+        BitBoard.EMPTY
+      else
+        let attacker_color := (king_color).opposite
+        let attacker_bb := (pos).color_bb (attacker_color)
+        let lance_attackers := ((pos).bitboard (attacker_color) (Kind.lance) &&& lance_power (king_color) (king_pos))
+        let bishop_attackers := (((pos).bishopish &&& attacker_bb) &&& bishop_power (king_pos))
+        let rook_attackers := (((pos).rookish &&& attacker_bb) &&& rook_power (king_pos))
+        if ((((lance_attackers ||| bishop_attackers) ||| rook_attackers))).isEmpty then
+          BitBoard.EMPTY
+        else
+          let occupied := (pos).occupied_bb
+          let acc := (lance_attackers).foldSquares (BitBoard.EMPTY) (fun acc attacker_pos => 
+            check_pin_between (acc) (blocker_bb) (occupied) (rook_between (king_pos) (attacker_pos)))
+          let acc := (bishop_attackers).foldSquares (acc) (fun acc attacker_pos => 
+            check_pin_between (acc) (blocker_bb) (occupied) (bishop_between (king_pos) (attacker_pos)))
+          (rook_attackers).foldSquares (acc) (fun acc attacker_pos => 
+            check_pin_between (acc) (blocker_bb) (occupied) (rook_between (king_pos) (attacker_pos)))
 
 def restrict_by_pin (black_king_pos : Option Square) (black_pinned_bb : BitBoard) (src : Square) (raw_cands : BitBoard) : BitBoard :=
   if (black_pinned_bb).contains (src) then
@@ -233,50 +239,45 @@ def gen_leap_direct (pos : PositionAux) (black_king_pos : Option Square) (black_
   )
 
 def gen_discovered (pos : PositionAux) (black_king_pos : Option Square) (black_pinned_bb : BitBoard) : List HintedMovement :=
-  let white_king_pos := (pos).white_king_pos
-  let black_bb := (pos).black_bb
-  let line_attackers_on_lines := (((((((pos).bishopish &&& bishop_power (white_king_pos))) ||| (((pos).rookish &&& rook_power (white_king_pos)))) ||| (((pos).bitboard (Color.black) (Kind.lance) &&& lance_power (Color.white) (white_king_pos))))) &&& black_bb)
-  if (line_attackers_on_lines).isEmpty then
+  let blockers_bb := compute_pinned_bb (pos) (Color.white) (Color.black)
+  if (blockers_bb).isEmpty then
     []
   else
-    let blockers_bb := compute_pinned_bb (pos) (Color.white) (Color.black)
-    if (blockers_bb).isEmpty then
-      []
-    else
-      (IntoList.toIterList (blockers_bb)).flatMap (fun blocker_pos =>
-        let blocker_kind := (pos).must_get_kind (blocker_pos)
-        let raw_cands := (reachable (pos) (Color.black) (blocker_pos) (blocker_kind) (false)).andNot (BitBoard.rayFrom (white_king_pos) (blocker_pos))
-        let blocker_dest_cands := restrict_by_pin (black_king_pos) (black_pinned_bb) (blocker_pos) (raw_cands)
-        let direct_unpromoted := reachable_sub (pos) (Color.white) (white_king_pos) (blocker_kind)
-        let unpromoted_legal := match blocker_kind with
-          | Kind.pawn | Kind.lance =>
-            (BitBoard.FULL).andNot (BitBoard.ROW1)
-          | Kind.knight =>
-            (BitBoard.FULL).andNot ((BitBoard.ROW1 ||| BitBoard.ROW2))
-          | _ =>
-            BitBoard.FULL
-        let pure_unpromoted := ((blocker_dest_cands).andNot (direct_unpromoted) &&& unpromoted_legal)
-        (
-        (IntoList.toIterList (pure_unpromoted)).flatMap (fun blocker_dest =>
-          if (!((((blocker_kind == Kind.king) && is_black_king_attacked_after_move (pos) (blocker_pos) (blocker_dest))))) then
-            emit_move pos (blocker_pos) (blocker_kind) (blocker_dest) (false)
-          else
-            [])
-        ) ++
+    let white_king_pos := (pos).white_king_pos
+    (IntoList.toIterList (blockers_bb)).flatMap (fun blocker_pos =>
+      let blocker_kind := (pos).must_get_kind (blocker_pos)
+      let raw_cands := (reachable (pos) (Color.black) (blocker_pos) (blocker_kind) (false)).andNot (BitBoard.rayFrom (white_king_pos) (blocker_pos))
+      let blocker_dest_cands := restrict_by_pin (black_king_pos) (black_pinned_bb) (blocker_pos) (raw_cands)
+      let direct_unpromoted := reachable_sub (pos) (Color.white) (white_king_pos) (blocker_kind)
+      let unpromoted_legal := match blocker_kind with
+        | Kind.pawn | Kind.lance =>
+          (BitBoard.FULL).andNot (BitBoard.ROW1)
+        | Kind.knight =>
+          (BitBoard.FULL).andNot ((BitBoard.ROW1 ||| BitBoard.ROW2))
+        | _ =>
+          BitBoard.FULL
+      let pure_unpromoted := ((blocker_dest_cands).andNot (direct_unpromoted) &&& unpromoted_legal)
+      (
+      (IntoList.toIterList (pure_unpromoted)).flatMap (fun blocker_dest =>
+        if (!((((blocker_kind == Kind.king) && is_black_king_attacked_after_move (pos) (blocker_pos) (blocker_dest))))) then
+          emit_move pos (blocker_pos) (blocker_kind) (blocker_dest) (false)
+        else
+          [])
+      ) ++
 (
-        match (blocker_kind).promote with
-          | some promoted_kind =>
-            let direct_promoted := reachable_sub (pos) (Color.white) (white_king_pos) (promoted_kind)
-            let promoted_legal := if (BitBoard.BLACK_PROMOTABLE).contains (blocker_pos) then
-              BitBoard.FULL
-            else
-              BitBoard.BLACK_PROMOTABLE
-            let pure_promoted := ((blocker_dest_cands).andNot (direct_promoted) &&& promoted_legal)
-            (IntoList.toIterList (pure_promoted)).flatMap (fun blocker_dest =>
-              emit_move pos (blocker_pos) (blocker_kind) (blocker_dest) (true))
-          | none =>
-            []
-        ))
+      match (blocker_kind).promote with
+        | some promoted_kind =>
+          let direct_promoted := reachable_sub (pos) (Color.white) (white_king_pos) (promoted_kind)
+          let promoted_legal := if (BitBoard.BLACK_PROMOTABLE).contains (blocker_pos) then
+            BitBoard.FULL
+          else
+            BitBoard.BLACK_PROMOTABLE
+          let pure_promoted := ((blocker_dest_cands).andNot (direct_promoted) &&& promoted_legal)
+          (IntoList.toIterList (pure_promoted)).flatMap (fun blocker_dest =>
+            emit_move pos (blocker_pos) (blocker_kind) (blocker_dest) (true))
+        | none =>
+          []
+      ))
 
 def gen_black_checks (pos : PositionAux) : List HintedMovement :=
   (

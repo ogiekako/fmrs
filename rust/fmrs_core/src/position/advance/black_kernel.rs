@@ -46,46 +46,51 @@ pub fn check_pin_between(
     }
 }
 
-#[inline]
+#[inline(always)]
 pub fn compute_pinned_bb(pos: &PositionAux, king_color: Color, blocker_color: Color) -> BitBoard {
     match pos.king_pos(king_color) {
         None => BitBoard::EMPTY,
         Some(king_pos) => {
-            let attacker_color = king_color.opposite();
-            let attacker_bb = pos.color_bb(attacker_color);
-            let occupied = pos.occupied_bb();
             let blocker_bb = pos.color_bb(blocker_color);
-
-            let lance_attackers =
-                pos.bitboard(attacker_color, Kind::Lance) & lance_power(king_color, king_pos);
-            let acc = lance_attackers.fold_squares(BitBoard::EMPTY, |acc, attacker_pos| {
-                check_pin_between(
-                    acc,
-                    blocker_bb,
-                    occupied,
-                    rook_between(king_pos, attacker_pos),
-                )
-            });
-
-            let bishop_attackers = pos.bishopish() & attacker_bb & bishop_power(king_pos);
-            let acc = bishop_attackers.fold_squares(acc, |acc, attacker_pos| {
-                check_pin_between(
-                    acc,
-                    blocker_bb,
-                    occupied,
-                    bishop_between(king_pos, attacker_pos),
-                )
-            });
-
-            let rook_attackers = pos.rookish() & attacker_bb & rook_power(king_pos);
-            rook_attackers.fold_squares(acc, |acc, attacker_pos| {
-                check_pin_between(
-                    acc,
-                    blocker_bb,
-                    occupied,
-                    rook_between(king_pos, attacker_pos),
-                )
-            })
+            if blocker_bb.is_empty() {
+                BitBoard::EMPTY
+            } else {
+                let attacker_color = king_color.opposite();
+                let attacker_bb = pos.color_bb(attacker_color);
+                let lance_attackers =
+                    pos.bitboard(attacker_color, Kind::Lance) & lance_power(king_color, king_pos);
+                let bishop_attackers = pos.bishopish() & attacker_bb & bishop_power(king_pos);
+                let rook_attackers = pos.rookish() & attacker_bb & rook_power(king_pos);
+                if (lance_attackers | bishop_attackers | rook_attackers).is_empty() {
+                    BitBoard::EMPTY
+                } else {
+                    let occupied = pos.occupied_bb();
+                    let acc = lance_attackers.fold_squares(BitBoard::EMPTY, |acc, attacker_pos| {
+                        check_pin_between(
+                            acc,
+                            blocker_bb,
+                            occupied,
+                            rook_between(king_pos, attacker_pos),
+                        )
+                    });
+                    let acc = bishop_attackers.fold_squares(acc, |acc, attacker_pos| {
+                        check_pin_between(
+                            acc,
+                            blocker_bb,
+                            occupied,
+                            bishop_between(king_pos, attacker_pos),
+                        )
+                    });
+                    rook_attackers.fold_squares(acc, |acc, attacker_pos| {
+                        check_pin_between(
+                            acc,
+                            blocker_bb,
+                            occupied,
+                            rook_between(king_pos, attacker_pos),
+                        )
+                    })
+                }
+            }
         }
     }
 }
@@ -137,7 +142,7 @@ pub fn is_black_king_attacked_after_move(
         || !(rook_reachable(occ_after, king_dst) & pos.rookish() & white_after).is_empty()
 }
 
-#[inline(never)]
+#[inline(always)]
 pub fn gen_drops<S: MoveSink>(pos: &PositionAux, sink: &mut S) -> AdvanceResult<()> {
     let white_king_pos = pos.white_king_pos();
     for kind in pos.black_hand_kinds() {
@@ -152,7 +157,7 @@ pub fn gen_drops<S: MoveSink>(pos: &PositionAux, sink: &mut S) -> AdvanceResult<
     Ok(())
 }
 
-#[inline(never)]
+#[inline(always)]
 pub fn gen_non_leap_direct<S: MoveSink>(
     pos: &PositionAux,
     black_king_pos: Option<Square>,
@@ -236,7 +241,7 @@ pub fn gen_lance_or_knight_direct<S: MoveSink>(
     Ok(())
 }
 
-#[inline(never)]
+#[inline(always)]
 pub fn gen_leap_direct<S: MoveSink>(
     pos: &PositionAux,
     black_king_pos: Option<Square>,
@@ -361,27 +366,18 @@ pub fn gen_leap_direct<S: MoveSink>(
     Ok(())
 }
 
-#[inline(never)]
+#[inline(always)]
 pub fn gen_discovered<S: MoveSink>(
     pos: &PositionAux,
     black_king_pos: Option<Square>,
     black_pinned_bb: BitBoard,
     sink: &mut S,
 ) -> AdvanceResult<()> {
-    let white_king_pos = pos.white_king_pos();
-    let black_bb = pos.black_bb();
-    let line_attackers_on_lines = ((pos.bishopish() & bishop_power(white_king_pos))
-        | (pos.rookish() & rook_power(white_king_pos))
-        | (pos.bitboard(Color::BLACK, Kind::Lance) & lance_power(Color::WHITE, white_king_pos)))
-        & black_bb;
-    if line_attackers_on_lines.is_empty() {
-        return Ok(());
-    }
-
     let blockers_bb = compute_pinned_bb(pos, Color::WHITE, Color::BLACK);
     if blockers_bb.is_empty() {
         return Ok(());
     }
+    let white_king_pos = pos.white_king_pos();
 
     for blocker_pos in blockers_bb {
         let blocker_kind = pos.must_get_kind(blocker_pos);
@@ -426,7 +422,7 @@ pub fn gen_discovered<S: MoveSink>(
     Ok(())
 }
 
-#[inline]
+#[inline(always)]
 pub fn gen_black_checks<S: MoveSink>(pos: &PositionAux, sink: &mut S) -> AdvanceResult<()> {
     gen_drops(pos, sink)?;
     let black_king_pos = pos.black_king_pos();

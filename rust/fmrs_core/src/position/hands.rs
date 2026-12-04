@@ -1,6 +1,6 @@
 use std::fmt::Debug;
 
-use crate::piece::{Color, Kind, Kinds, KINDS, NUM_HAND_KIND};
+use crate::piece::{Color, Kind, Kinds};
 
 // Hands holds both sides' hands as two independent 64-bit words, `h[0]` for black
 // and `h[1]` for white, indexed by `Color::index()`. Keeping the colors in
@@ -61,12 +61,21 @@ const FIELDS_MASK: u64 = {
     }
     m
 };
+const EVEN_FIELDS: u64 = (MASKS[0] << SHIFTS[0])
+    | (MASKS[2] << SHIFTS[2])
+    | (MASKS[4] << SHIFTS[4])
+    | (MASKS[6] << SHIFTS[6]);
+const ODD_FIELDS: u64 = (MASKS[1] << SHIFTS[1]) | (MASKS[3] << SHIFTS[3]) | (MASKS[5] << SHIFTS[5]);
+const CARRY_0_2_4: u64 = (1 << 7) | (1 << 17) | (1 << 27);
+const CARRY_1_3: u64 = (1 << 12) | (1 << 22);
+const PACK_0_TO_4_MULT: u64 = (1 << 50) | (1 << 46) | (1 << 42) | (1 << 38) | (1 << 34);
 
 impl Hands {
     fn max_count(k: Kind) -> usize {
         debug_assert!(k.is_hand_piece(), "{k:?}");
         MASKS[k.index()] as usize
     }
+    #[inline(always)]
     pub fn count(&self, c: Color, k: Kind) -> usize {
         if !k.is_hand_piece() {
             return 0;
@@ -93,15 +102,18 @@ impl Hands {
         debug_assert!(self.count(c, k) >= n);
         self.h[c.index()] -= Hands::bit_of(k) * n as u64;
     }
+    #[inline(always)]
     pub fn kinds(self, c: Color) -> Kinds {
-        let mut mask = 0;
-        for i in 0..NUM_HAND_KIND {
-            if self.has(c, KINDS[i]) {
-                mask |= 1 << i;
-            }
-        }
-        Kinds::new(mask)
+        let w = self.h[c.index()];
+        let even_sum = (w & EVEN_FIELDS) + EVEN_FIELDS;
+        let odd_sum = (w & ODD_FIELDS) + ODD_FIELDS;
+        let c0_4 = (even_sum & CARRY_0_2_4) | (odd_sum & CARRY_1_3);
+        let low5 = ((c0_4.wrapping_mul(PACK_0_TO_4_MULT) >> 57) as usize) & 0b1_1111;
+        let bit5 = ((odd_sum >> (31 - 5)) as usize) & (1 << 5);
+        let bit6 = ((even_sum >> (35 - 6)) as usize) & (1 << 6);
+        Kinds::new(low5 | bit5 | bit6)
     }
+    #[inline(always)]
     pub fn has(&self, c: Color, k: Kind) -> bool {
         self.h[c.index()] & Self::area_of(k) != 0
     }
@@ -148,6 +160,7 @@ impl Hands {
     pub fn toggle_turn(&mut self) {
         self.h[0] ^= TURN_FLAG;
     }
+    #[inline(always)]
     pub fn turn(&self) -> Color {
         Color::from_is_white(self.h[0] & TURN_FLAG != 0)
     }
@@ -161,10 +174,12 @@ impl Hands {
         }
     }
 
+    #[inline(always)]
     pub fn pawn_drop(&self) -> bool {
         self.h[0] & PAWN_DROP_FLAG != 0
     }
 
+    #[inline(always)]
     pub fn is_empty(&self, c: Color) -> bool {
         self.h[c.index()] & FIELDS_MASK == 0
     }

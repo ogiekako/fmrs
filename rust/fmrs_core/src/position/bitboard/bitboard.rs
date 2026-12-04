@@ -98,9 +98,10 @@ static RAY_FROM_TABLE: [[BitBoard; 81]; 81] = {
 };
 
 /// Squares strictly between `a` and `b` on an orthogonal or diagonal line,
-/// ordered closest-to-`a` first. Layout per entry: `[len, sq_0, ..., sq_6]`.
-static ORDERED_BETWEEN_TABLE: [[[u8; 8]; 81]; 81] = {
-    let mut res = [[[0u8; 8]; 81]; 81];
+/// ordered closest-to-`a` first. Packed into a single `u64` where byte `k` holds
+/// `(sq_k + 1)` (`1..=81`) and `0` terminates the sequence (at most 7 squares).
+static ORDERED_BETWEEN_TABLE: [[u64; 81]; 81] = {
+    let mut res = [[0u64; 81]; 81];
     let mut a = 0;
     while a < 81 {
         let ac = (a / 9) as i32;
@@ -117,14 +118,16 @@ static ORDERED_BETWEEN_TABLE: [[[u8; 8]; 81]; 81] = {
                     let sr = dr.signum();
                     let mut c = ac + sc;
                     let mut r = ar + sr;
-                    let mut len = 0usize;
+                    let mut shift = 0u32;
+                    let mut packed = 0u64;
                     while c != bc || r != br {
-                        res[a][b][1 + len] = (c * 9 + r) as u8;
-                        len += 1;
+                        let sq_plus_1 = (c * 9 + r + 1) as u64;
+                        packed |= sq_plus_1 << shift;
+                        shift += 8;
                         c += sc;
                         r += sr;
                     }
-                    res[a][b][0] = len as u8;
+                    res[a][b] = packed;
                 }
             }
             b += 1;
@@ -135,35 +138,26 @@ static ORDERED_BETWEEN_TABLE: [[[u8; 8]; 81]; 81] = {
 };
 
 #[derive(Clone, Copy)]
-pub struct OrderedSquares {
-    entry: &'static [u8; 8],
-    idx: usize,
-    len: usize,
-}
+pub struct OrderedSquares(u64);
 
 impl Iterator for OrderedSquares {
     type Item = Square;
 
     #[inline(always)]
     fn next(&mut self) -> Option<Square> {
-        if self.idx < self.len {
-            let sq = Square::from_index(self.entry[1 + self.idx] as usize);
-            self.idx += 1;
-            Some(sq)
-        } else {
+        let b = (self.0 & 0xFF) as usize;
+        if b == 0 {
             None
+        } else {
+            self.0 >>= 8;
+            Some(Square::from_index(b - 1))
         }
     }
 }
 
 #[inline(always)]
 pub fn ordered_between(a: Square, b: Square) -> OrderedSquares {
-    let entry = &ORDERED_BETWEEN_TABLE[a.index()][b.index()];
-    OrderedSquares {
-        entry,
-        idx: 0,
-        len: entry[0] as usize,
-    }
+    OrderedSquares(ORDERED_BETWEEN_TABLE[a.index()][b.index()])
 }
 
 impl BitBoard {
@@ -213,7 +207,7 @@ impl BitBoard {
         RAY_FROM_TABLE[origin.index()][through.index()]
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn fold_squares<B, F: FnMut(B, Square) -> B>(self, mut init: B, mut f: F) -> B {
         for sq in self {
             init = f(init, sq);
@@ -221,13 +215,16 @@ impl BitBoard {
         init
     }
 
+    #[inline(always)]
     pub const fn is_empty(&self) -> bool {
         self.0 == 0
     }
+    #[inline(always)]
     pub const fn set(&mut self, pos: Square) {
         let i = pos.index();
         self.0 |= 1 << i;
     }
+    #[inline(always)]
     pub const fn unset(&mut self, pos: Square) {
         let i = pos.index();
         self.0 &= !(1 << i);
@@ -239,10 +236,12 @@ impl BitBoard {
     pub(crate) const fn toggle_mask(&mut self, mask: u128) {
         self.0 ^= mask;
     }
+    #[inline(always)]
     pub const fn contains(&self, pos: Square) -> bool {
         let i = pos.index();
         self.0 >> i & 1 != 0
     }
+    #[inline(always)]
     pub const fn and_not(&self, mask: BitBoard) -> BitBoard {
         BitBoard::from_u128(self.0 & !mask.0)
     }
@@ -293,17 +292,25 @@ impl BitBoard {
         (self.u128() >> (col * 9)) & 0b111111111 == 0
     }
 
+    #[inline(always)]
     pub fn count_ones(&self) -> u32 {
         self.0.count_ones()
     }
 
-    pub(crate) fn col_mask_bb(self) -> BitBoard {
-        let mut res = 0;
-        for pos in self {
-            let i = pos.col();
-            res |= 0x1FF << (i * 9);
-        }
-        BitBoard::from_u128(res)
+    #[inline(always)]
+    pub(crate) const fn col_mask_bb(self) -> BitBoard {
+        const EVEN_COLS: u128 = BitBoard::COL1.0
+            | BitBoard::COL3.0
+            | BitBoard::COL5.0
+            | BitBoard::COL7.0
+            | BitBoard::COL9.0;
+        const ODD_COLS: u128 =
+            BitBoard::COL2.0 | BitBoard::COL4.0 | BitBoard::COL6.0 | BitBoard::COL8.0;
+        let even_carries = ((self.0 & EVEN_COLS) + EVEN_COLS) & (EVEN_COLS << 9);
+        let odd_carries = ((self.0 & ODD_COLS) + ODD_COLS) & (ODD_COLS << 9);
+        let even_filled = even_carries - (even_carries >> 9);
+        let odd_filled = odd_carries - (odd_carries >> 9);
+        BitBoard::from_u128(even_filled | odd_filled)
     }
 
     pub fn and_not_assign(&mut self, other: BitBoard) {
@@ -335,12 +342,14 @@ impl BitBoard {
         high - (1 << lower.ilog2())
     }
 
+    #[inline(always)]
     pub fn with(&self, pos: Square) -> BitBoard {
         let mut res = *self;
         res.set(pos);
         res
     }
 
+    #[inline(always)]
     pub fn without(&self, pos: Square) -> BitBoard {
         let mut res = *self;
         res.unset(pos);
@@ -349,6 +358,7 @@ impl BitBoard {
 }
 
 impl From<u128> for BitBoard {
+    #[inline(always)]
     fn from(x: u128) -> Self {
         Self(x)
     }
@@ -357,6 +367,7 @@ impl From<u128> for BitBoard {
 impl Iterator for BitBoard {
     type Item = Square;
 
+    #[inline(always)]
     fn next(&mut self) -> Option<Self::Item> {
         if self.is_empty() {
             return None;
@@ -367,6 +378,7 @@ impl Iterator for BitBoard {
 
 impl std::ops::BitAnd for BitBoard {
     type Output = Self;
+    #[inline(always)]
     fn bitand(self, rhs: Self) -> Self {
         Self(self.0 & rhs.0)
     }
@@ -374,6 +386,7 @@ impl std::ops::BitAnd for BitBoard {
 
 impl std::ops::BitOr for BitBoard {
     type Output = Self;
+    #[inline(always)]
     fn bitor(self, rhs: Self) -> Self {
         Self(self.0 | rhs.0)
     }
@@ -381,6 +394,7 @@ impl std::ops::BitOr for BitBoard {
 
 impl std::ops::BitXor for BitBoard {
     type Output = Self;
+    #[inline(always)]
     fn bitxor(self, rhs: Self) -> Self {
         Self(self.0 ^ rhs.0)
     }
@@ -425,17 +439,21 @@ impl std::fmt::Debug for BitBoard {
 }
 
 impl BitBoard {
+    #[inline(always)]
     pub const fn u128(&self) -> u128 {
         self.0
     }
+    #[inline(always)]
     pub const fn high_low(&self) -> (u64, u64) {
         ((self.0 >> 64) as u64, self.0 as u64)
     }
+    #[inline(always)]
     pub fn singleton(&self) -> Square {
         debug_assert!(self.0.count_ones() == 1);
         Square::from_index(self.0.trailing_zeros() as usize)
     }
     // Assumes self is not empty.
+    #[inline(always)]
     fn pop(&mut self) -> Square {
         debug_assert!(!self.is_empty());
         let res = Square::from_index(self.0.trailing_zeros() as usize);

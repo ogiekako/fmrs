@@ -9,7 +9,7 @@ use crate::{
 
 use super::{power, ColorKind};
 
-#[inline]
+#[inline(always)]
 pub fn reachable(
     position: &PositionAux,
     color: Color,
@@ -25,7 +25,7 @@ pub fn reachable(
     reachable_sub(position, color, pos, kind).and_not(exclude)
 }
 
-#[inline]
+#[inline(always)]
 pub fn reachable_core(occupied: BitBoard, color: Color, pos: Square, kind: Kind) -> BitBoard {
     match kind {
         Kind::Lance => lance_reachable(occupied, color, pos),

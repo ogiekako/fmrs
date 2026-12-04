@@ -39,6 +39,7 @@ use super::Square;
 use super::UndoMove;
 
 impl Position {
+    #[inline(always)]
     pub fn turn(&self) -> Color {
         self.hands.turn()
     }
@@ -50,12 +51,14 @@ impl Position {
     pub fn toggle_turn(&mut self) {
         self.hands.toggle_turn();
     }
+    #[inline(always)]
     pub fn hands(&self) -> Hands {
         self.hands
     }
     pub fn hands_mut(&mut self) -> &mut Hands {
         &mut self.hands
     }
+    #[inline(always)]
     pub fn pawn_drop(&self) -> bool {
         self.hands.pawn_drop()
     }
@@ -63,6 +66,7 @@ impl Position {
         self.hands.set_pawn_drop(x)
     }
 
+    #[inline(always)]
     pub fn black(&self) -> BitBoard {
         self.black_bb
     }
@@ -76,6 +80,7 @@ impl Position {
             self.kind_bb.bitboard(kind).and_not(self.black_bb)
         }
     }
+    #[inline(always)]
     pub fn kind_bb(&self) -> &KindBitBoard {
         &self.kind_bb
     }
@@ -342,6 +347,7 @@ impl PositionAux {
         self.core.moved_digest(movement) ^ self.stone_digest
     }
 
+    #[inline(always)]
     pub fn kind_bb(&self, kind: Kind) -> BitBoard {
         self.core.kind_bb().bitboard(kind)
     }
@@ -351,10 +357,12 @@ impl PositionAux {
         self.kind_bb(kind) & self.color_bb(color)
     }
 
+    #[inline(always)]
     pub fn occupied_bb(&self) -> BitBoard {
         self.occupied
     }
 
+    #[inline(always)]
     pub(crate) fn capturable_by(&self, color: Color) -> BitBoard {
         if color.is_black() {
             self.white_bb()
@@ -377,14 +385,17 @@ impl PositionAux {
         self.occupied.and_not(other_color_bb)
     }
 
+    #[inline(always)]
     pub fn black_bb(&self) -> BitBoard {
         self.core.black()
     }
 
+    #[inline(always)]
     pub fn white_bb(&self) -> BitBoard {
         self.white_bb
     }
 
+    #[inline(always)]
     pub fn color_bb(&self, color: Color) -> BitBoard {
         if color.is_black() {
             self.core.black()
@@ -393,6 +404,7 @@ impl PositionAux {
         }
     }
 
+    #[inline(always)]
     pub fn hands(&self) -> Hands {
         self.core.hands()
     }
@@ -421,6 +433,7 @@ impl PositionAux {
         ))
     }
 
+    #[inline(always)]
     pub fn turn(&self) -> Color {
         self.core.turn()
     }
@@ -446,18 +459,21 @@ impl PositionAux {
     }
 
     #[inline(always)]
-    pub(crate) fn col_has_pawn_at(&self, c: Color, sq: Square) -> bool {
-        self.col_has_pawn(c, sq.col())
+    pub(crate) fn no_pawn_cols_mask(&self, c: Color) -> BitBoard {
+        BitBoard::FULL.and_not(self.bitboard(c, Kind::Pawn).col_mask_bb())
     }
 
+    #[inline(always)]
     pub(crate) fn pawn_silver_goldish(&self) -> BitBoard {
         self.core.kind_bb().pawn_silver_goldish()
     }
 
+    #[inline(always)]
     pub(crate) fn bishopish(&self) -> BitBoard {
         self.core.kind_bb.bishopish()
     }
 
+    #[inline(always)]
     pub(crate) fn rookish(&self) -> BitBoard {
         self.core.kind_bb.rookish()
     }
@@ -474,6 +490,7 @@ impl PositionAux {
         self.core.kind_bb.promote_layer()
     }
 
+    #[inline(always)]
     pub fn pawn_drop(&self) -> bool {
         self.core.pawn_drop()
     }

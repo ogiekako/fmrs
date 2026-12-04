@@ -62,6 +62,24 @@ def king_then_king_or_night_power (c : Color) (sq : Square) : BitBoard :=
   (king_power sq).foldSquares BitBoard.EMPTY (fun acc s1 =>
     (acc ||| king_power s1) ||| knight_power c s1)
 
+def king_zone_lance_power (c : Color) (sq : Square) : BitBoard :=
+  (king_power sq).foldSquares BitBoard.EMPTY (fun acc s1 =>
+    acc ||| lance_power c s1)
+
+def king_zone_bishop_power (sq : Square) : BitBoard :=
+  (king_power sq).foldSquares BitBoard.EMPTY (fun acc s1 =>
+    acc ||| bishop_power s1)
+
+def king_zone_rook_power (sq : Square) : BitBoard :=
+  (king_power sq).foldSquares BitBoard.EMPTY (fun acc s1 =>
+    acc ||| rook_power s1)
+
+def ortho_step_power (sq : Square) : BitBoard :=
+  (king_power sq).andNot (bishop_power sq)
+
+def diag_step_power (sq : Square) : BitBoard :=
+  (king_power sq).andNot (rook_power sq)
+
 def betweenPred (a b sq : Square) : Bool :=
   let dc := b.colInt - a.colInt
   let dr := b.rowInt - a.rowInt
@@ -236,6 +254,9 @@ def hand_kinds (pos : PositionAux) (c : Color) : List Kind :=
 def col_has_pawn_at (pos : PositionAux) (c : Color) (sq : Square) : Bool :=
   Spec.colHasPawn pos.spec.board c sq.col
 
+def no_pawn_cols_mask (pos : PositionAux) (c : Color) : BitBoard :=
+  BitBoard.buildFromPred (fun sq => !(Spec.colHasPawn pos.spec.board c sq.col))
+
 end PositionAux
 
 structure Attacker where
@@ -263,6 +284,9 @@ def promotable (sq : Square) (c : Color) : Bool :=
 
 def is_movable (c : Color) (dst : Square) (k : Kind) : Bool :=
   Spec.isMovableDest c dst k
+
+def movable_dest_mask (c : Color) (k : Kind) : BitBoard :=
+  BitBoard.buildFromPred (fun dst => Spec.isMovableDest c dst k)
 
 def reachable_core (occ : BitBoard) (c : Color) (sq : Square) (k : Kind) : BitBoard :=
   match k with
