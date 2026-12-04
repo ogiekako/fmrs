@@ -1,10 +1,10 @@
 # fmrs::futsuu — Benchmark History
 
-- **Latest Commit**: [`9b9b7d9`](https://github.com/ogiekako/fmrs/commit/9b9b7d9dffd20b93abb8a8d329b0886cff7b6e2b) (2026-11-29T01:41:00Z)
-- **Recorded Runs**: 7
+- **Latest Commit**: [`000389c`](https://github.com/ogiekako/fmrs/commit/000389c2bf347532ff0a41ff8fdce88dbb6d7f6c) (2026-12-04T04:02:40Z)
+- **Recorded Runs**: 8
 - **Struct Sizes**: `ShtsumePos` = 680 B, `FmrsPos` = 272 B
-- **1T Deterministic (`std`, 11 problems, hash=256MB)**: `FmrsPos` **6.391s** (8,720,331 nodes, 1364.6 kNPS) vs `ShtsumePos` 6.841s (9,210,231 nodes, 1346.3 kNPS) — `SH / FMRS` = **1.07x**
-- **Long-Mate Parallel (`long`, 4 problems, 4T, hash=1024MB)**: `FmrsPos` **10.303s** (29,546,440 nodes, 2867.8 kNPS)
+- **1T Deterministic (`std`, 11 problems, hash=256MB)**: `FmrsPos` **5.464s** (8,720,331 nodes, 1595.9 kNPS) vs `ShtsumePos` 5.793s (9,210,231 nodes, 1589.9 kNPS) — `SH / FMRS` = **1.06x**
+- **Long-Mate Parallel (`long`, 4 problems, 4T, hash=1024MB)**: `FmrsPos` **10.725s** (35,414,257 nodes, 3302.1 kNPS)
 
 ## Long-Mate Parallel Trends (Independent Y-Axis per Problem)
 
@@ -22,35 +22,36 @@
 
 ![1T Long Problems per Problem](./charts/std_1t_long_grid.svg)
 
-## Latest Long-Mate Parallel Suite (`9b9b7d9`, 4T, hash=1024MB)
+## Latest Long-Mate Parallel Suite (`000389c`, 4T, hash=1024MB)
 
 | Problem | Note | Result | Nodes | Time | kNPS | GC |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
-| `zuko_01_69` | 69手 (将棋図巧 第1番) | M71 | 5,095,440 (-3.8%) | 1.671s (-15.3%) | 3048.5 | 0 |
-| `zuko_99_kemuri_117` | 117手 (将棋図巧 第99番 煙詰) | M117 | 1,799,587 (+21.2%) | 0.649s (+11.2%) | 2773.2 | 0 |
-| `zuko_100_kotobuki_611` | 611手 (将棋図巧 第100番 寿) | M611 | 626,073 (+9.5%) | 0.210s (-4.0%) | 2977.1 | 0 |
-| `microcosmos_1525` | 1525手 (橋本孝治 ミクロコスモス) | M1549 | 22,025,340 (-22.4%) | 7.772s (-31.9%) | 2833.9 | 0 |
+| `zuko_01_69` | 69手 (将棋図巧 第1番) | M69 | 5,390,430 (+5.8%) | 1.599s (-4.4%) | 3372.1 | 0 |
+| `zuko_99_kemuri_117` | 117手 (将棋図巧 第99番 煙詰) | M117 | 2,172,323 (+20.7%) | 0.640s (-1.3%) | 3393.1 | 0 |
+| `zuko_100_kotobuki_611` | 611手 (将棋図巧 第100番 寿) | M611 | 572,687 (-8.5%) | 0.169s (-19.7%) | 3390.3 | 0 |
+| `microcosmos_1525` | 1525手 (橋本孝治 ミクロコスモス) | M1549 | 27,278,817 (+23.9%) | 8.317s (+7.0%) | 3279.9 | 0 |
 
-## Latest 1T Deterministic Suite (`9b9b7d9`, 1T, hash=256MB)
+## Latest 1T Deterministic Suite (`000389c`, 1T, hash=256MB)
 
 | Problem | Note | SH Res | SH Nodes | SH Time | SH kNPS | FMRS Res | FMRS Nodes | FMRS Time | FMRS kNPS | SH/FMRS |
 | --- | --- | --- | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: |
-| `sample_classic_3` | 3手 (shtsume sample) | M3 | 254 | 0.000s (+0.0%) | 1514.7 | M3 | 223 | 0.000s (+0.0%) | 814.7 | 0.67x |
-| `yane_2_5` | 5手 (YaneuraOu test) | M5 | 376 | 0.000s (-25.0%) | 1380.5 | M5 | 244 | 0.000s (+0.0%) | 826.5 | 1.00x |
-| `lances_11` | 11手 (shtsume wiki / YaneuraOu) | M11 | 1,079 | 0.001s (-14.3%) | 1755.6 | M11 | 1,447 | 0.001s (-18.2%) | 1611.6 | 0.67x |
-| `zuko_05_21` | 21手 (将棋図巧 第5番) | M21 | 3,996 | 0.003s (-28.9%) | 1491.3 | M21 | 3,634 | 0.002s (-11.1%) | 1519.3 | 1.13x |
-| `yane_5_fg` | 実戦詰 (YaneuraOu Floodgate #5) | M29(余) | 396,519 | 0.305s (-3.8%) | 1301.2 | M39(余) | 173,002 | 0.118s (-3.4%) | 1463.6 | 2.58x |
-| `yane_7_fg` | 実戦詰 (YaneuraOu Floodgate #7) | M27(余) | 625,505 | 0.511s (-2.0%) | 1224.8 | M33(余) | 447,576 | 0.354s (+3.5%) | 1263.3 | 1.44x |
-| `yane_10_fg_23` | 23手 (YaneuraOu Floodgate #10) | M25 | 810,600 | 0.627s (-1.5%) | 1293.1 | M25 | 1,162,769 | 0.845s (+3.8%) | 1376.5 | 0.74x |
-| `yane_13_fg` | 実戦詰 (YaneuraOu Floodgate #13) | M19 | 894,186 | 0.697s (-2.0%) | 1282.9 | M29(余) | 856,012 | 0.639s (+4.1%) | 1339.0 | 1.09x |
-| `zuko_01_69` | 69手 (将棋図巧 第1番) | M71 | 4,971,383 | 3.534s (-2.7%) | 1406.5 | M71 | 4,001,947 | 2.793s (+2.6%) | 1432.8 | 1.27x |
-| `zuko_99_kemuri_117` | 117手 (将棋図巧 第99番 煙詰) | M117 | 673,985 | 0.524s (-0.5%) | 1287.2 | M119 | 1,664,848 | 1.336s (+11.0%) | 1246.1 | 0.39x |
-| `zuko_100_kotobuki_611` | 611手 (将棋図巧 第100番 寿) | M611 | 832,348 | 0.640s (-1.4%) | 1300.3 | M611 | 408,629 | 0.301s (+6.6%) | 1357.4 | 2.13x |
+| `sample_classic_3` | 3手 (shtsume sample) | M3 | 254 | 0.000s (-50.0%) | 1720.8 | M3 | 223 | 0.000s (+33.3%) | 592.7 | 0.25x |
+| `yane_2_5` | 5手 (YaneuraOu test) | M5 | 376 | 0.000s (-33.3%) | 1799.1 | M5 | 244 | 0.000s (+33.3%) | 630.7 | 0.50x |
+| `lances_11` | 11手 (shtsume wiki / YaneuraOu) | M11 | 1,079 | 0.001s (+33.3%) | 1403.2 | M11 | 1,447 | 0.001s (+11.1%) | 1519.9 | 0.80x |
+| `zuko_05_21` | 21手 (将棋図巧 第5番) | M21 | 3,996 | 0.002s (-18.5%) | 1809.2 | M21 | 3,634 | 0.002s (-16.7%) | 1775.2 | 1.10x |
+| `yane_5_fg` | 実戦詰 (YaneuraOu Floodgate #5) | M29(余) | 396,519 | 0.264s (-13.3%) | 1501.2 | M39(余) | 173,002 | 0.104s (-11.6%) | 1655.2 | 2.53x |
+| `yane_7_fg` | 実戦詰 (YaneuraOu Floodgate #7) | M27(余) | 625,505 | 0.424s (-16.9%) | 1473.8 | M33(余) | 447,576 | 0.293s (-17.2%) | 1525.1 | 1.45x |
+| `yane_10_fg_23` | 23手 (YaneuraOu Floodgate #10) | M25 | 810,600 | 0.512s (-18.3%) | 1583.6 | M25 | 1,162,769 | 0.723s (-14.4%) | 1608.6 | 0.71x |
+| `yane_13_fg` | 実戦詰 (YaneuraOu Floodgate #13) | M19 | 894,186 | 0.601s (-13.8%) | 1488.2 | M29(余) | 856,012 | 0.549s (-14.1%) | 1558.0 | 1.09x |
+| `zuko_01_69` | 69手 (将棋図巧 第1番) | M71 | 4,971,383 | 3.027s (-14.4%) | 1642.4 | M71 | 4,001,947 | 2.434s (-12.8%) | 1644.0 | 1.24x |
+| `zuko_99_kemuri_117` | 117手 (将棋図巧 第99番 煙詰) | M117 | 673,985 | 0.429s (-18.1%) | 1572.5 | M119 | 1,664,848 | 1.106s (-17.2%) | 1505.0 | 0.39x |
+| `zuko_100_kotobuki_611` | 611手 (将棋図巧 第100番 寿) | M611 | 832,348 | 0.533s (-16.8%) | 1562.5 | M611 | 408,629 | 0.249s (-17.1%) | 1637.9 | 2.14x |
 
 ## Recorded Runs
 
 | Commit | Date (UTC) | 1T FMRS Nodes | 1T FMRS Time | 1T SH/FMRS | Long MT Time (T) | Microcosmos | Reasons / Note |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| [`000389c`](https://github.com/ogiekako/fmrs/commit/000389c2bf347532ff0a41ff8fdce88dbb6d7f6c) | 2026-12-04 04:02:40 | 8,720,331 | 5.464s | 1.06x | 10.72s (4T) | 8.32s | fix(futsuu): enforce sound disproof by default in ConventionalVerifier and avoid hiding shortcuts behind undecided checks (`1T SH time -15.32%, 1T FMRS time -14.50%, 1T SH kNPS +18.09%, 1T FMRS kNPS +16.95%, long:zuko_01_69 verdict changed, Long MT nodes +19.86%, Long MT kNPS +15.14%`) |
 | [`9b9b7d9`](https://github.com/ogiekako/fmrs/commit/9b9b7d9dffd20b93abb8a8d329b0886cff7b6e2b) | 2026-11-29 01:41:00 | 8,720,331 | 6.391s | 1.07x | 10.30s (4T) | 7.77s | fix(futsuu): re-solve short PV when futile interposition has non-futile sibling evasions (`1T FMRS time +4.68%, 1T FMRS kNPS -4.47%, long:zuko_01_69 verdict changed, long:microcosmos_1525 verdict changed, Long MT time -27.37%, Long MT nodes -17.30%, Long MT kNPS +13.86%`) |
 | [`2331b31`](https://github.com/ogiekako/fmrs/commit/2331b31bb7ce7a3552c820415dd5f67e43dc5a7f) | 2026-11-27 12:33:36 | 8,720,331 | 6.105s | 1.15x | 14.18s (4T) | 11.41s | fix(futsuu): harden tsume futile-interposition, PV stabilization, perfection verification, and test suite (`1T FMRS nodes -0.01%, 1T SH time -4.39%, 1T FMRS time -5.58%, 1T SH kNPS +4.59%, 1T FMRS kNPS +5.91%, long:microcosmos_1525 verdict changed, Long MT time +10.45%, Long MT nodes +10.40%`) |
 | [`db0e90a`](https://github.com/ogiekako/fmrs/commit/db0e90a6aef1ce633a1aeabcca849037e4345ee4) | 2026-11-27 08:50:49 | 8,721,230 | 6.466s | 1.13x | 12.84s (4T) | 9.84s | Cherry-pick validated futsuu soundness fixes and safety guards from tsumegen/fmrs (`std:zuko_01_69/shtsume verdict changed, std:zuko_99_kemuri_117/fmrs verdict changed, 1T SH nodes +0.70%, 1T FMRS nodes +5.39%, 1T FMRS time +4.41%, long:microcosmos_1525 verdict changed`) |
