@@ -120,6 +120,8 @@ def colHasBlackPawn (board : Square → Cell) (col : Fin 9) : Bool :=
 structure SpecPos where
   board : Square → Cell
   blackHand : Kind → Bool
+  turn : Color := .black
+  whiteHand : Kind → Bool := fun _ => false
 
 /-- Apply a Black move on `SpecPos`, returning `some newBoard` iff the move itself is
     pseudo-legal (piece ownership, empty/enemy destination, ray clearance, promotion/dead-square
@@ -239,6 +241,111 @@ theorem mem_allLegalChecks_iff (p : SpecPos) (m : Movement) :
     exact h
   · intro h
     exact ⟨mem_allCandidateMovements_of_isLegalCheck h, h⟩
+
+-- ============================================================================
+-- Color-Generic Turn Move & Check Evasion Specification
+-- ============================================================================
+
+def isPromotableSq (c : Color) (sq : Square) : Bool :=
+  if c.isBlack then sq.row.val < 3 else sq.row.val ≥ 6
+
+def isMovableDest (c : Color) (dst : Square) (k : Kind) : Bool :=
+  if c.isBlack then
+    isBlackMovableDest dst k
+  else
+    match k with
+    | .pawn | .lance => dst.row.val != 8
+    | .knight => dst.row.val ≤ 6
+    | _ => true
+
+def colHasPawn (board : Square → Cell) (c : Color) (col : Fin 9) : Bool :=
+  (List.range 9).any (fun r =>
+    if hr : r < 9 then
+      board (Square.mkColRow col ⟨r, hr⟩) == .piece c .pawn
+    else false)
+
+def hasHand (p : SpecPos) (c : Color) (k : Kind) : Bool :=
+  if c.isBlack then p.blackHand k else p.whiteHand k
+
+/-- Apply a move for `p.turn` on `SpecPos`, returning `some newBoard` iff pseudo-legal. -/
+def applyTurnMove (p : SpecPos) (m : Movement) : Option (Square → Cell) :=
+  let turn := p.turn
+  let opp := turn.opposite
+  match m with
+  | .drop dst k =>
+      if !k.isHandKind || !hasHand p turn k then none
+      else if p.board dst != .empty then none
+      else if !isMovableDest turn dst k then none
+      else if k == .pawn && colHasPawn p.board turn dst.col then none
+      else
+        some (fun sq => if sq == dst then .piece turn k else p.board sq)
+  | .move src dst promote =>
+      match p.board src with
+      | .piece c k =>
+          if c != turn then none
+          else
+            let dstOk := match p.board dst with
+              | .empty => true
+              | .piece cd _ => cd == opp
+              | .stone => false
+            if !dstOk then none
+            else if !attacks p.board turn k src dst then none
+            else if promote then
+              match k.promote with
+              | some pk =>
+                  if isPromotableSq turn src || isPromotableSq turn dst then
+                    some (fun sq =>
+                      if sq == dst then .piece turn pk
+                      else if sq == src then .empty
+                      else p.board sq)
+                  else none
+              | none => none
+            else
+              if !isMovableDest turn dst k then none
+              else
+                some (fun sq =>
+                  if sq == dst then .piece turn k
+                  else if sq == src then .empty
+                  else p.board sq)
+      | _ => none
+
+/-- Decidable ground-truth specification for check evasion (and counter-check evasion when
+    `shouldReturnCheck = true`). -/
+def isLegalEvasionB (p : SpecPos) (shouldReturnCheck : Bool) (m : Movement) : Bool :=
+  match applyTurnMove p m with
+  | none => false
+  | some board' =>
+      !isKingAttacked board' p.turn &&
+      (!shouldReturnCheck || isKingAttacked board' p.turn.opposite)
+
+def IsLegalEvasion (p : SpecPos) (shouldReturnCheck : Bool) (m : Movement) : Prop :=
+  isLegalEvasionB p shouldReturnCheck m = true
+
+/-- Ground-truth hint validity for `HintedMovement` on `p.turn`. -/
+def ValidTurnHints (p : SpecPos) : HintedMovement → Prop
+  | .drop _ _ => True
+  | .move src srcKind dst _ capKind =>
+      p.board src = .piece p.turn srcKind ∧
+      capKind = (p.board dst).kind?
+
+/-- Well-formedness preconditions on a position entering check evasion (`attack_prevent`):
+    1. Exactly one king of `p.turn` exists on the board.
+    2. At most one king of `p.turn.opposite` exists on the board.
+    3. Only hand-eligible kinds can be held in hand.
+    4. `p.turn`'s king IS currently in check (`isKingAttacked p.board p.turn = true`).
+    5. `p.turn.opposite`'s king is NOT currently in check (`isKingAttacked p.board p.turn.opposite = false`). -/
+structure ValidEvasionPos (p : SpecPos) : Prop where
+  turnKingExists : ∃ tk, p.board tk = .piece p.turn .king ∧
+    ∀ sq, p.board sq = .piece p.turn .king → sq = tk
+  oppKingUnique : ∀ sq1 sq2,
+    p.board sq1 = .piece p.turn.opposite .king →
+    p.board sq2 = .piece p.turn.opposite .king → sq1 = sq2
+  handValid : ∀ c k, hasHand p c k = true → k.isHandKind = true
+  turnInCheck : isKingAttacked p.board p.turn = true
+  oppNotInCheck : isKingAttacked p.board p.turn.opposite = false
+
+def allLegalEvasions (p : SpecPos) (shouldReturnCheck : Bool) : List Movement :=
+  allCandidateMovements.filter (isLegalEvasionB p shouldReturnCheck)
 
 end Spec
 end Fmrs

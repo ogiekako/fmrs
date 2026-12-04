@@ -58,6 +58,10 @@ def lion_king_power (sq : Square) : BitBoard :=
     let cheb := Nat.max dc dr
     1 ≤ cheb && cheb ≤ 2)
 
+def king_then_king_or_night_power (c : Color) (sq : Square) : BitBoard :=
+  (king_power sq).foldSquares BitBoard.EMPTY (fun acc s1 =>
+    (acc ||| king_power s1) ||| knight_power c s1)
+
 def betweenPred (a b sq : Square) : Bool :=
   let dc := b.colInt - a.colInt
   let dr := b.rowInt - a.rowInt
@@ -82,6 +86,21 @@ def bishop_between (a b : Square) : BitBoard :=
     let dc := (b.colInt - a.colInt).natAbs
     let dr := (b.rowInt - a.rowInt).natAbs
     (a != b) && (dc == dr) && betweenPred a b sq)
+
+def ordered_between (a b : Square) : List Square :=
+  let dc := b.colInt - a.colInt
+  let dr := b.rowInt - a.rowInt
+  if a == b then []
+  else if !(dc == 0 || dr == 0 || dc.natAbs == dr.natAbs) then []
+  else
+    let sc := if dc > 0 then (1 : Int) else if dc < 0 then -1 else 0
+    let sr := if dr > 0 then (1 : Int) else if dr < 0 then -1 else 0
+    let steps := Nat.max dc.natAbs dr.natAbs
+    (List.range 8).filterMap (fun m =>
+      let k := m + 1
+      if k < steps then
+        Spec.sqAtInt? (a.colInt + (k : Int) * sc) (a.rowInt + (k : Int) * sr)
+      else none)
 
 def lance_reachable (occ : BitBoard) (c : Color) (sq : Square) : BitBoard :=
   BitBoard.buildFromPred (fun dst => Spec.attacks (occBoard occ) c .lance sq dst)
@@ -199,7 +218,60 @@ def black_hand_kinds (pos : PositionAux) : List Kind :=
 def black_col_has_pawn (pos : PositionAux) (sq : Square) : Bool :=
   Spec.colHasBlackPawn pos.spec.board sq.col
 
+def turn (pos : PositionAux) : Color :=
+  pos.spec.turn
+
+def must_king_pos (pos : PositionAux) (c : Color) : Square :=
+  (pos.bitboard c .king).singleton
+
+def must_turn_king_pos (pos : PositionAux) : Square :=
+  pos.must_king_pos pos.turn
+
+def capturable_by (pos : PositionAux) (c : Color) : BitBoard :=
+  if c.isBlack then pos.white_bb else pos.black_bb
+
+def hand_kinds (pos : PositionAux) (c : Color) : List Kind :=
+  Kind.handKinds.filter (fun k => Spec.hasHand pos.spec c k)
+
+def col_has_pawn_at (pos : PositionAux) (c : Color) (sq : Square) : Bool :=
+  Spec.colHasPawn pos.spec.board c sq.col
+
 end PositionAux
+
+structure Attacker where
+  pos : Square
+  kind : Kind
+  double_check : Option (Square × Kind)
+  deriving DecidableEq, Repr, Inhabited
+
+namespace Attacker
+
+def single (pos : Square) (kind : Kind) : Attacker :=
+  { pos := pos, kind := kind, double_check := none }
+
+def with_second (self : Attacker) (pos2 : Square) (kind2 : Kind) : Attacker :=
+  { pos := self.pos, kind := self.kind, double_check := some (pos2, kind2) }
+
+def first_pos (self : Attacker) : Square := self.pos
+def first_kind (self : Attacker) : Kind := self.kind
+def has_double_check (self : Attacker) : Bool := self.double_check.isSome
+
+end Attacker
+
+def promotable (sq : Square) (c : Color) : Bool :=
+  Spec.isPromotableSq c sq
+
+def is_movable (c : Color) (dst : Square) (k : Kind) : Bool :=
+  Spec.isMovableDest c dst k
+
+def reachable_core (occ : BitBoard) (c : Color) (sq : Square) (k : Kind) : BitBoard :=
+  match k with
+  | .lance => lance_reachable occ c sq
+  | .bishop => bishop_reachable occ sq
+  | .rook => rook_reachable occ sq
+  | .proBishop => pro_bishop_reachable occ sq
+  | .proRook => pro_rook_reachable occ sq
+  | _ => power c sq k
 
 def reachable_sub (pos : PositionAux) (c : Color) (sq : Square) (k : Kind) : BitBoard :=
   match k with

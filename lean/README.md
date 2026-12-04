@@ -1,20 +1,26 @@
 # fmrs Lean 4 形式検証スイート
 
-`fmrs_core` の指し手生成ロジックに対する Lean 4 形式証明プロジェクトです（外部ライブラリ依存なし、Lean `v4.36.0` 標準ライブラリのみを使用）。
+`fmrs_core` の王手生成・王手検出・王手逃れ（および逆王手逃れ）生成ロジックに対する Lean 4 形式証明プロジェクトです（外部ライブラリ依存なし、Lean `v4.36.0` 標準ライブラリのみを使用）。
 
 ## ディレクトリ構成
 
 - `Fmrs/Basic.lean`: `Color`, `Kind`, `Square` (`Fin 81`), `Movement`, `HintedMovement` の定義
-- `Fmrs/Spec.lean`: 座標ベースの素朴な将棋ルール仕様 `Spec.IsLegalCheck` / `Spec.ValidBlackPos` / `Spec.allLegalChecks`
+- `Fmrs/Spec.lean`: 座標ベースの素朴な将棋ルール仕様（王手生成 `Spec.IsLegalCheck` / `Spec.ValidBlackPos` / `Spec.allLegalChecks`、および手番汎用の王手逃れ・逆王手逃れ `Spec.IsLegalEvasion` / `Spec.ValidEvasionPos` / `Spec.allLegalEvasions`）
 - `Fmrs/BitBoard.lean`: 81bit ビットボード (`BitVec 81`) とメンバーシップ・単元集合・半直線 `rayFrom` の基本補題
 - `Fmrs/Primitives.lean`: Layer 1 プリミティブ関数群（Rust 側の実装は `exhaustive_primitive_tests.rs` で全入力パターン網羅検証済み）
-- `Fmrs/Generated/BlackKernel.lean`: `rust/fmrs_core/src/position/advance/black_kernel.rs` の AST から `syn` トランスパイラによって機械的に生成される王手生成コア定義（手動編集禁止）
+- `Fmrs/Generated/`:
+  - `BlackKernel.lean`: `rust/fmrs_core/src/position/advance/black_kernel.rs` の AST から `syn` トランスパイラによって機械的に生成される王手生成コア定義（手動編集禁止）
+  - `EvasionKernel.lean`: `rust/fmrs_core/src/position/advance/evasion_kernel.rs` の AST から機械的に生成される王手検出・王手逃れ生成コア定義（手動編集禁止）
 - `Fmrs/Proofs/`:
   - `Geometry.lean`: `Spec.attacks` の普遍特徴付け、利きの色反転対称性、行き所のない駒の自動除外、ピン半直線・非共線補題、着手前後の直接王手不変補題
-  - `BoardLemmas.lean`: `PositionAux` クエリ特徴付け、`compute_pinned_bb` の完全特徴付け、着手後の王手・自玉安全性の必要十分条件
-  - `Phases.lean`: 4 フェーズ（`gen_drops`, `gen_non_leap_direct`, `gen_leap_direct`, `gen_discovered`）それぞれの出力特徴付けと `Nodup` 証明
-  - `Theorems.lean`: 主定理（健全性 `gen_black_checks_sound`、完全性 `gen_black_checks_complete`、無重複性 `gen_black_checks_nodup` / `gen_black_checks_hinted_nodup`）および `#print axioms` による公理検査
-- `Main.lean`: Rust 統合テスト（`lean_check_gen_parity.rs`）から呼び出されるストリーム照合用実行器（`--batch-verify`）
+  - `BoardLemmas.lean`: `PositionAux` クエリ特徴付け、`compute_pinned_bb` の完全特徴付け、先手王手生成における着手後の王手・自玉安全性の必要十分条件
+  - `Phases.lean`: 王手生成 4 フェーズ（`gen_drops`, `gen_non_leap_direct`, `gen_leap_direct`, `gen_discovered`）の出力特徴付けと `Nodup` 証明
+  - `Theorems.lean`: 王手生成の主定理（健全性 `gen_black_checks_sound`、完全性 `gen_black_checks_complete`、無重複性 `gen_black_checks_nodup` / `gen_black_checks_hinted_nodup`）および `#print axioms` 検査
+  - `EvasionDefs.lean`: 手番汎用盤面遷移 `moveTurnBoard`、王手駒不変条件 `ValidAttacker`、玉一意性・事前非王手補題
+  - `EvasionBoardLemmas.lean`: `find_attacker` の完全特徴付け（`find_attacker_none_iff`, `find_attacker_valid`）、逆王手判定（`does_drop_check_opponent_eq`, `does_move_check_opponent_eq`）、両王手の静的分離補題（`distinct_attackers_disjoint_intercept`）、および `Spec.IsLegalEvasion` の必要十分条件
+  - `EvasionPhases.lean`: `ordered_between` / `king_then_king_or_night_power` 補題、`gen_king_evasions` / `gen_evasions_to` / `gen_evasions` の各フェーズ出力特徴付けと `Nodup` 証明
+  - `EvasionTheorems.lean`: 王手逃れ生成の主定理（健全性 `gen_evasions_sound`、完全性 `gen_evasions_complete`、無重複性 `gen_evasions_nodup` / `gen_evasions_hinted_nodup`、詰み特徴付け `gen_evasions_nil_iff_no_legal_evasion`）および通常王手生成と逆王手逃れを統合した `black::advance` 全体の正当性定理 `black_advance_full_correct`
+- `Main.lean`: Rust 統合テスト（`lean_check_gen_parity.rs`）から呼び出されるストリーム照合用実行器（`--batch-verify` / `--batch-verify-evasion`）
 
 ## ビルド・検証コマンド
 
@@ -22,9 +28,9 @@
 # Lean 側の全証明ビルド（sorry / 独自公理ゼロ検証を含む）
 cd lean && lake build
 
-# Rust 側 black_kernel.rs を変更した際の BlackKernel.lean 再生成
+# Rust 側 black_kernel.rs / evasion_kernel.rs を変更した際の Lean 定義再生成
 cd rust && UPDATE_LEAN_KERNEL=1 cargo test -p fmrs_core --test transpile_black_kernel
 
-# Layer 1 全数網羅テスト + AST 同期 & Lean 証明検査 + 1500局面 E2E 照合テストの一括実行
+# Layer 1 全数網羅テスト + AST 同期 & Lean 証明検査 + E2E 照合テストの一括実行
 cd rust && cargo test -p fmrs_core
 ```

@@ -1,11 +1,12 @@
-//! AST-to-Lean 4 transpiler and synchronization test for `black_kernel.rs`.
+//! AST-to-Lean 4 transpiler and synchronization test for `black_kernel.rs` and `evasion_kernel.rs`.
 //!
-//! Parses the production Rust AST of `src/position/advance/black_kernel.rs`
-//! using `syn` and translates every function 1-to-1 into Lean 4 definitions in
-//! `lean/Fmrs/Generated/BlackKernel.lean`.
+//! Parses the production Rust AST of `src/position/advance/black_kernel.rs` and
+//! `src/position/advance/evasion_kernel.rs` using `syn` and translates every function
+//! 1-to-1 into Lean 4 definitions in `lean/Fmrs/Generated/BlackKernel.lean` and
+//! `lean/Fmrs/Generated/EvasionKernel.lean`.
 //!
-//! Any edit to `black_kernel.rs` that gets out of sync with the generated Lean
-//! file fails `cargo test`. Run with `UPDATE_LEAN_KERNEL=1` to regenerate.
+//! Any edit to either Rust kernel that gets out of sync with the generated Lean
+//! files fails `cargo test`. Run with `UPDATE_LEAN_KERNEL=1` to regenerate.
 
 use quote::ToTokens;
 use std::fs;
@@ -27,21 +28,38 @@ fn repo_root() -> PathBuf {
 #[test]
 fn black_kernel_rust_and_lean_are_in_sync() {
     let root = repo_root();
-    let rust_path = root.join("rust/fmrs_core/src/position/advance/black_kernel.rs");
-    let lean_path = root.join("lean/Fmrs/Generated/BlackKernel.lean");
+    check_or_update_kernel(
+        &root.join("rust/fmrs_core/src/position/advance/black_kernel.rs"),
+        &root.join("lean/Fmrs/Generated/BlackKernel.lean"),
+        "rust/fmrs_core/src/position/advance/black_kernel.rs",
+        &["Fmrs.Primitives"],
+    );
+    check_or_update_kernel(
+        &root.join("rust/fmrs_core/src/position/advance/evasion_kernel.rs"),
+        &root.join("lean/Fmrs/Generated/EvasionKernel.lean"),
+        "rust/fmrs_core/src/position/advance/evasion_kernel.rs",
+        &["Fmrs.Primitives", "Fmrs.Generated.BlackKernel"],
+    );
+}
 
-    let src = fs::read_to_string(&rust_path)
+fn check_or_update_kernel(
+    rust_path: &std::path::Path,
+    lean_path: &std::path::Path,
+    display_rel: &str,
+    imports: &[&str],
+) {
+    let src = fs::read_to_string(rust_path)
         .unwrap_or_else(|e| panic!("failed to read {}: {}", rust_path.display(), e));
-    let generated = transpile_file(&src);
+    let generated = transpile_file(&src, display_rel, imports);
 
     if std::env::var("UPDATE_LEAN_KERNEL").as_deref() == Ok("1") {
         if let Some(parent) = lean_path.parent() {
             fs::create_dir_all(parent).unwrap();
         }
-        fs::write(&lean_path, &generated).unwrap();
+        fs::write(lean_path, &generated).unwrap();
     }
 
-    let on_disk = fs::read_to_string(&lean_path).unwrap_or_else(|_| {
+    let on_disk = fs::read_to_string(lean_path).unwrap_or_else(|_| {
         panic!(
             "Generated Lean file {} does not exist. Run:\n  UPDATE_LEAN_KERNEL=1 cargo test -p fmrs_core --test transpile_black_kernel",
             lean_path.display()
@@ -51,7 +69,9 @@ fn black_kernel_rust_and_lean_are_in_sync() {
     pretty_assertions::assert_eq!(
         on_disk,
         generated,
-        "black_kernel.rs and BlackKernel.lean are out of sync! Regenerate with:\n  UPDATE_LEAN_KERNEL=1 cargo test -p fmrs_core --test transpile_black_kernel\nand re-verify proofs with `cd lean && lake build`."
+        "{} and {} are out of sync! Regenerate with:\n  UPDATE_LEAN_KERNEL=1 cargo test -p fmrs_core --test transpile_black_kernel\nand re-verify proofs with `cd lean && lake build`.",
+        display_rel,
+        lean_path.display()
     );
 }
 
@@ -78,9 +98,9 @@ fn lean_proofs_have_no_sorry_and_typecheck() {
 
     for file in &files {
         let content = fs::read_to_string(file).unwrap();
-        for (line_no, line) in content.lines().enumerate() {
-            let code_part = line.split("--").next().unwrap_or("");
-            let tokens: Vec<&str> = code_part
+        let stripped = strip_lean_comments(&content);
+        for (line_no, line) in stripped.lines().enumerate() {
+            let tokens: Vec<&str> = line
                 .split(|c: char| !c.is_alphanumeric() && c != '_')
                 .filter(|s| !s.is_empty())
                 .collect();
@@ -128,16 +148,54 @@ fn lean_proofs_have_no_sorry_and_typecheck() {
     }
 }
 
-fn transpile_file(src: &str) -> String {
-    let file = syn::parse_file(src).expect("failed to parse black_kernel.rs");
+/// Strips Lean `--` line comments and nested `/- ... -/` block comments while preserving newlines.
+fn strip_lean_comments(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0;
+    let mut block_depth = 0usize;
+    while i < bytes.len() {
+        if block_depth > 0 {
+            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'-' {
+                block_depth += 1;
+                i += 2;
+            } else if i + 1 < bytes.len() && bytes[i] == b'-' && bytes[i + 1] == b'/' {
+                block_depth -= 1;
+                i += 2;
+            } else {
+                if bytes[i] == b'\n' {
+                    out.push('\n');
+                }
+                i += 1;
+            }
+        } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'-' {
+            block_depth += 1;
+            i += 2;
+        } else if i + 1 < bytes.len() && bytes[i] == b'-' && bytes[i + 1] == b'-' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else {
+            let ch = src[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn transpile_file(src: &str, display_rel: &str, imports: &[&str]) -> String {
+    let file = syn::parse_file(src).expect("failed to parse kernel source");
     let mut out = String::new();
-    out.push_str("-- AUTO-GENERATED FROM `rust/fmrs_core/src/position/advance/black_kernel.rs`.\n");
+    out.push_str(&format!("-- AUTO-GENERATED FROM `{}`.\n", display_rel));
     out.push_str("-- DO NOT EDIT MANUALLY. Regenerate via:\n");
     out.push_str(
         "--   UPDATE_LEAN_KERNEL=1 cargo test -p fmrs_core --test transpile_black_kernel\n\n",
     );
-    out.push_str("import Fmrs.Primitives\n\n");
-    out.push_str("namespace Fmrs.Generated\n\n");
+    for imp in imports {
+        out.push_str(&format!("import {}\n", imp));
+    }
+    out.push_str("\nnamespace Fmrs.Generated\n\n");
 
     for item in &file.items {
         match item {
@@ -179,7 +237,7 @@ fn transpile_type(ty: &Type) -> String {
             let seg = tp.path.segments.last().unwrap();
             let name = seg.ident.to_string();
             match name.as_str() {
-                "BitBoard" | "Square" | "Color" | "Kind" | "PositionAux" => name,
+                "BitBoard" | "Square" | "Color" | "Kind" | "PositionAux" | "Attacker" => name,
                 "bool" => "Bool".to_string(),
                 "Option" => {
                     if let PathArguments::AngleBracketed(ab) = &seg.arguments {
@@ -512,6 +570,7 @@ fn transpile_path(path: &syn::Path) -> String {
             }
             ("BitBoard", "ray_from") => "BitBoard.rayFrom".to_string(),
             ("BitBoard", c) => format!("BitBoard.{}", c),
+            ("Attacker", m) => format!("Attacker.{}", m),
             _ => panic!("Unsupported 2-segment path: {}::{}", ty, item),
         },
         _ => panic!("Unsupported path: {:?}", segs),
@@ -557,6 +616,9 @@ fn transpile_expr(expr: &Expr, indent: usize) -> String {
                 "is_empty" => "isEmpty",
                 "count_ones" => "countOnes",
                 "fold_squares" => "foldSquares",
+                "is_some" => "isSome",
+                "is_none" => "isNone",
+                "is_line_piece" => "isLinePiece",
                 other => other,
             };
             if mc.args.is_empty() {

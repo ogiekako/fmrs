@@ -440,6 +440,16 @@ impl PositionAux {
         self.col_has_pawn(Color::BLACK, sq.col())
     }
 
+    #[inline(always)]
+    pub(crate) fn hand_kinds(&self, c: Color) -> crate::piece::Kinds {
+        self.hands().kinds(c)
+    }
+
+    #[inline(always)]
+    pub(crate) fn col_has_pawn_at(&self, c: Color, sq: Square) -> bool {
+        self.col_has_pawn(c, sq.col())
+    }
+
     pub(crate) fn pawn_silver_goldish(&self) -> BitBoard {
         self.core.kind_bb().pawn_silver_goldish()
     }

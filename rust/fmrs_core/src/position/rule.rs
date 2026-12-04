@@ -11,7 +11,7 @@ const PROMOTABLE_MASKS: [BitBoard; 2] = [
     ),
 ];
 
-pub(super) fn promotable(pos: Square, c: Color) -> bool {
+pub(crate) fn promotable(pos: Square, c: Color) -> bool {
     if c.is_black() {
         PROMOTABLE_MASKS[0].contains(pos)
     } else {
@@ -33,7 +33,7 @@ pub(super) fn is_legal_move(
     is_movable(color, dest, kind)
 }
 
-pub(super) fn is_movable(color: Color, dest: Square, kind: Kind) -> bool {
+pub(crate) fn is_movable(color: Color, dest: Square, kind: Kind) -> bool {
     match kind {
         Kind::Pawn | Kind::Lance => !ILLEGAL_PAWN_MASKS[color.index()].contains(dest),
         Kind::Knight => !ILLEGAL_KNIGHT_MASKS[color.index()].contains(dest),

@@ -1,12 +1,13 @@
 use crate::{
     piece::{Color, Kind, KINDS, NUM_HAND_KIND},
     position::{
-        advance::{attack_prevent, pinned},
+        advance::pinned,
         bitboard::{
             self, bishop_power, bishop_reachable_no_magic, generated_magics, gold_power,
-            king_power, knight_power, lance_power, lance_reachable_no_magic, lion_king_power,
-            pawn_power, pro_bishop_power, pro_rook_power, reachable_core, rook_power,
-            rook_reachable_no_magic, silver_power, KindBitBoard,
+            king_power, king_then_king_or_night_power, knight_power, lance_power,
+            lance_reachable_no_magic, lion_king_power, ordered_between, pawn_power,
+            pro_bishop_power, pro_rook_power, reachable_core, rook_power, rook_reachable_no_magic,
+            silver_power, KindBitBoard,
         },
         rule, BitBoard, Hands, Square,
     },
@@ -708,6 +709,17 @@ fn test_power_functions_exhaustive() {
                 naive_power(color, sq, Kind::Lance),
                 "lance_power({color:?}, {sq:?})"
             );
+
+            let mut expected_ktkn = BitBoard::EMPTY;
+            for step1 in naive_steps(sq, &KING_STEPS) {
+                expected_ktkn |= naive_steps(step1, &KING_STEPS);
+                expected_ktkn |= naive_power(color, step1, Kind::Knight);
+            }
+            assert_eq!(
+                king_then_king_or_night_power(color, sq),
+                expected_ktkn,
+                "king_then_king_or_night_power({color:?}, {sq:?})"
+            );
         }
     }
 
@@ -736,8 +748,6 @@ fn test_power_functions_exhaustive() {
 
 #[test]
 fn test_between_tables_exhaustive() {
-    let ordered_between = attack_prevent::ordered_between_for_test();
-
     for a in Square::iter() {
         for b in Square::iter() {
             let pts = naive_between_vec(a, b);
@@ -782,17 +792,8 @@ fn test_between_tables_exhaustive() {
                 "bishop_between({a:?}, {b:?})"
             );
 
-            let entry = &ordered_between[a.index()][b.index()];
-            let len = entry[0] as usize;
-            assert_eq!(len, pts.len(), "ORDERED_BETWEEN len ({a:?}, {b:?})");
-            for (i, &expected_sq) in pts.iter().enumerate() {
-                assert_eq!(
-                    Square::from_index(entry[1 + i] as usize),
-                    expected_sq,
-                    "ORDERED_BETWEEN[{a:?}][{b:?}][{}]",
-                    1 + i
-                );
-            }
+            let iter_pts: Vec<Square> = ordered_between(a, b).collect();
+            assert_eq!(iter_pts, pts, "ordered_between({a:?}, {b:?})");
         }
     }
 }

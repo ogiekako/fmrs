@@ -3,7 +3,12 @@ import Fmrs.Spec
 import Fmrs.BitBoard
 import Fmrs.Primitives
 import Fmrs.Generated.BlackKernel
+import Fmrs.Generated.EvasionKernel
 import Fmrs.Proofs.Geometry
 import Fmrs.Proofs.BoardLemmas
 import Fmrs.Proofs.Phases
 import Fmrs.Proofs.Theorems
+import Fmrs.Proofs.EvasionDefs
+import Fmrs.Proofs.EvasionBoardLemmas
+import Fmrs.Proofs.EvasionPhases
+import Fmrs.Proofs.EvasionTheorems

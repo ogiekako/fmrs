@@ -97,6 +97,75 @@ static RAY_FROM_TABLE: [[BitBoard; 81]; 81] = {
     res
 };
 
+/// Squares strictly between `a` and `b` on an orthogonal or diagonal line,
+/// ordered closest-to-`a` first. Layout per entry: `[len, sq_0, ..., sq_6]`.
+static ORDERED_BETWEEN_TABLE: [[[u8; 8]; 81]; 81] = {
+    let mut res = [[[0u8; 8]; 81]; 81];
+    let mut a = 0;
+    while a < 81 {
+        let ac = (a / 9) as i32;
+        let ar = (a % 9) as i32;
+        let mut b = 0;
+        while b < 81 {
+            if a != b {
+                let bc = (b / 9) as i32;
+                let br = (b % 9) as i32;
+                let dc = bc - ac;
+                let dr = br - ar;
+                if dc == 0 || dr == 0 || dc.abs() == dr.abs() {
+                    let sc = dc.signum();
+                    let sr = dr.signum();
+                    let mut c = ac + sc;
+                    let mut r = ar + sr;
+                    let mut len = 0usize;
+                    while c != bc || r != br {
+                        res[a][b][1 + len] = (c * 9 + r) as u8;
+                        len += 1;
+                        c += sc;
+                        r += sr;
+                    }
+                    res[a][b][0] = len as u8;
+                }
+            }
+            b += 1;
+        }
+        a += 1;
+    }
+    res
+};
+
+#[derive(Clone, Copy)]
+pub struct OrderedSquares {
+    entry: &'static [u8; 8],
+    idx: usize,
+    len: usize,
+}
+
+impl Iterator for OrderedSquares {
+    type Item = Square;
+
+    #[inline(always)]
+    fn next(&mut self) -> Option<Square> {
+        if self.idx < self.len {
+            let sq = Square::from_index(self.entry[1 + self.idx] as usize);
+            self.idx += 1;
+            Some(sq)
+        } else {
+            None
+        }
+    }
+}
+
+#[inline(always)]
+pub fn ordered_between(a: Square, b: Square) -> OrderedSquares {
+    let entry = &ORDERED_BETWEEN_TABLE[a.index()][b.index()];
+    OrderedSquares {
+        entry,
+        idx: 0,
+        len: entry[0] as usize,
+    }
+}
+
 impl BitBoard {
     pub const EMPTY: Self = Self(0);
     pub const FULL: Self = Self::from_u128((1 << 81) - 1);
