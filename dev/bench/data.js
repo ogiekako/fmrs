@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796416339619,
+  "lastUpdate": 1796416342515,
   "repoUrl": "https://github.com/ogiekako/fmrs",
   "entries": {
     "Rust Benchmark": [
@@ -58027,6 +58027,126 @@ window.BENCHMARK_DATA = {
             "name": "near_mate",
             "value": 10260829,
             "range": "± 169481",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "committer": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "distinct": true,
+          "id": "c806a128bbf1de899f389860f5d019ab729ae8c6",
+          "message": "perf(fmrs_core): Movementのu32パック化と一括マスクカーネル化により王手生成・王手逃れ生成をさらに高速化\n\n- Movementを8バイトenumから4バイトu32ビットパック構造体に変更し、下位16bitの正規キーによる単一比較およびKindCacheの1バイト直読み化を実装\n- Vec再確保チェックを排除した2レジスタ生ポインタバッチ出力シンク(emit_drops_at_raw等)を導入\n- 香・角のマジックビットボードシフト調整と1段参照化、およびx86_64 Linux向けx86-64-v3指定を追加\n- black_kernelの玉周辺逆利きマスク共有化、evasion_kernelのビットボード一括王手検出(step_attackers_on)・SWAR玉移動判定・target_mask一括盤上移動逃れ生成(gen_move_evasions_bulk)を実装\n- 全SWARシフト・filter_drop_kindsの網羅テスト追加と、Lean 4へのAST自動変換および健全性・完全性・重複なしの全証明(sorry・独自公理ゼロ)を更新",
+          "timestamp": "2026-12-05T05:25:19+09:00",
+          "tree_id": "44524d4cd9c3c47d762798716111cbf4178d92f4",
+          "url": "https://github.com/ogiekako/fmrs/commit/c806a128bbf1de899f389860f5d019ab729ae8c6"
+        },
+        "date": 1796416341689,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "black_advance",
+            "value": 121,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "white_advance",
+            "value": 315,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "black_pinned",
+            "value": 83,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "solve3",
+            "value": 217,
+            "range": "± 9",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "oneway",
+            "value": 6111,
+            "range": "± 656",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "reachable",
+            "value": 1103,
+            "range": "± 5",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "pinned300",
+            "value": 4336,
+            "range": "± 62",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_solve97",
+            "value": 525651,
+            "range": "± 1710",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attacker",
+            "value": 35,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "canonicalize_attacker_goldish",
+            "value": 91,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "canonicalize_attacker_goldish_heavy",
+            "value": 60,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "canonicalize_attacker_goldish_empty",
+            "value": 38,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "canonical_digest_for_smoke",
+            "value": 53,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "canonical_digest_for_smoke_heavy",
+            "value": 13,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "canonical_digest_for_smoke_empty",
+            "value": 3,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "near_mate",
+            "value": 6664594,
+            "range": "± 31331",
             "unit": "ns/iter"
           }
         ]
