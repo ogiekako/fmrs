@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796378226387,
+  "lastUpdate": 1796384231460,
   "repoUrl": "https://github.com/ogiekako/fmrs",
   "entries": {
     "Rust Benchmark": [
@@ -66262,6 +66262,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "bench_near_mate",
             "value": 106895237,
+            "unit": "Instructions"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "committer": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "distinct": true,
+          "id": "beed9e6e263d42722b6169824647a037c2997cfc",
+          "message": "perf(fmrs_core): E2EのLean形式検証を保持したまま王手生成・王手逃れ生成を高速化\n\n- プリミティブ層: Hands::kinds・col_mask_bbのSWAR化、ORDERED_BETWEEN_TABLEのu64パック化、lazy_staticのconst static化とインライン展開、網羅単体テストの追加\n- アダプタ層: 分岐上限なし時のUnboundedシンク特殊化とSHOULD_RETURN_CHECKのconstジェネリクス化\n- カーネル・Lean証明層: compute_pinned_bb早期スキップ、gen_discoveredの重複探索削減、玉周囲マスク・駒種別Bitboardによるgen_move_evasions_toとgen_interposition_dropsの最適化、および対応するLean 4証明の更新",
+          "timestamp": "2026-12-04T20:29:25+09:00",
+          "tree_id": "0729f65fd48d34bd339c4bd65f112093e169f1bd",
+          "url": "https://github.com/ogiekako/fmrs/commit/beed9e6e263d42722b6169824647a037c2997cfc"
+        },
+        "date": 1796384227988,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "bench_black_advance",
+            "value": 4787,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_white_advance",
+            "value": 9458,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_reachable",
+            "value": 14622,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_attacker",
+            "value": 129604,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_canonicalize",
+            "value": 1971,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_near_mate",
+            "value": 97336500,
             "unit": "Instructions"
           }
         ]
