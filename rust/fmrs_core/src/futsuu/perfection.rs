@@ -3932,7 +3932,14 @@ impl ConventionalVerifier {
         });
         Self {
             cfg,
-            require_exact_disproof: true,
+            // Lenient by default (as before 000389c2): an alternative check whose shorter mate can be
+            // neither proved nor disproved within budget is treated as refuted. Strict mode
+            // (`new_strict_formal` / `set_require_exact_disproof(true)`) reports `Timeout` instead,
+            // but it cannot certify sound works whose alternatives involve meaningful interpositions
+            // that are captured at once (e.g. Komatani 37-ply `7n1/7kP/8s/7+B1/9/9/9/9/9 b R6Prb...`
+            // times out even at 64x budget): the `DisproveNoStall` lower bound lets every such
+            // recapture cost nothing. Callers that must never see a false `Perfect` use strict mode.
+            require_exact_disproof: false,
             threads: 1,
             time_limit_secs: None,
             solve_solver,

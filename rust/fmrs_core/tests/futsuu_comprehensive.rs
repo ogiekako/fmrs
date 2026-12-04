@@ -556,11 +556,15 @@ fn test_futsuu_perfection_conventions_and_oss_classics() {
 
 #[test]
 fn test_shadowed_early_shortcut_never_false_perfect() {
-    // Regression test: `solve_unbounded_pn` finds a non-shortest 77-ply PV whose ply-14
-    // alternative `7f7g` has a real <=69-ply EarlyShortcut (e.g. `1a2a 7g8g 2a1a` -> 39p = 57p total,
-    // `4a3c 7g3c 1a2a` -> 51p = 69p total), while `solve_unbounded_pn` on `7f7g 1a2a` returns a
-    // non-shortest 65-ply mate (`>= rem_sh=63`) that previously triggered an unsound `Refuted`
-    // return when `require_exact_disproof` defaulted to `false`.
+    // Regression test for strict mode (`require_exact_disproof`): the verifier must never call this
+    // position Perfect. Its 77-ply PV is wrong twice over (checked with KomoringHeights and shtsume,
+    // 2026-12-04):
+    // - the defender is underestimated at ply 74: the PV plays 4b5a (mated 4 plies later) while
+    //   4b3a lasts longer (KH 12 / shtsume 22 more plies); the true length is 95 (shtsume);
+    // - at ply 15 the alternative `7f7g` mates much sooner if a mate leaving pieces in hand counts
+    //   (KH: 51 more plies, i.e. <= 66 in total), while `solve_unbounded_pn` on `7f7g 1a2a`
+    //   returns a longer mate, so the lenient default treats the alternative as refuted and
+    //   reports a false `Perfect` (77). Strict mode currently answers `Timeout`.
     let pos = FmrsPos::from_sfen(
         "5ngk1/3s4p/1P1l2+BPP/3P2Lrs/6pGr/2n2+p3/1nn6/1G7/1+p7 b - 1",
     )
@@ -573,6 +577,7 @@ fn test_shadowed_early_shortcut_never_false_perfect() {
         fail_fast: true,
         endgame_transposition_rem_sh: 5,
     });
+    verifier.set_require_exact_disproof(true);
     let rep = verifier.evaluate(&pos);
     assert_ne!(
         rep.status,
