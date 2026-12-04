@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1795769699273,
+  "lastUpdate": 1796378226387,
   "repoUrl": "https://github.com/ogiekako/fmrs",
   "entries": {
     "Rust Benchmark": [
@@ -66208,6 +66208,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "bench_near_mate",
             "value": 118447837,
+            "unit": "Instructions"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "committer": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "distinct": true,
+          "id": "b430870dcea0183f8b3b776a6c2eb0e37c567c5f",
+          "message": "advance: 王手検出・王手逃れ生成コアを切り出し Lean 4 による完全証明と追随テストを追加",
+          "timestamp": "2026-12-04T18:45:50+09:00",
+          "tree_id": "718e004699fb22e1937c0dfa2b9a0cee7197e5ba",
+          "url": "https://github.com/ogiekako/fmrs/commit/b430870dcea0183f8b3b776a6c2eb0e37c567c5f"
+        },
+        "date": 1796378221785,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "bench_black_advance",
+            "value": 50018,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_white_advance",
+            "value": 45404,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_reachable",
+            "value": 14622,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_attacker",
+            "value": 153091,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_canonicalize",
+            "value": 1959,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_near_mate",
+            "value": 106895237,
             "unit": "Instructions"
           }
         ]
