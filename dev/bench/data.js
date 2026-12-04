@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796425712141,
+  "lastUpdate": 1796425715443,
   "repoUrl": "https://github.com/ogiekako/fmrs",
   "entries": {
     "Rust Benchmark": [
@@ -58147,6 +58147,126 @@ window.BENCHMARK_DATA = {
             "name": "near_mate",
             "value": 6664594,
             "range": "± 31331",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "committer": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "distinct": true,
+          "id": "d108477380a7a387e532bbd9a5e4f91834bdc865",
+          "message": "perf: PEXT1段利き・ロックフリー並列置換表・差分巻き戻し等でソルバ全体を高速化",
+          "timestamp": "2026-12-05T08:03:12+09:00",
+          "tree_id": "8ddbc8780868021a81a8d5af8b94bf4d86972845",
+          "url": "https://github.com/ogiekako/fmrs/commit/d108477380a7a387e532bbd9a5e4f91834bdc865"
+        },
+        "date": 1796425714410,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "black_advance",
+            "value": 95,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "white_advance",
+            "value": 252,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "black_pinned",
+            "value": 67,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "solve3",
+            "value": 181,
+            "range": "± 12",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "oneway",
+            "value": 5253,
+            "range": "± 229",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "reachable",
+            "value": 852,
+            "range": "± 49",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "pinned300",
+            "value": 3629,
+            "range": "± 88",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_solve97",
+            "value": 478062,
+            "range": "± 322",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attacker",
+            "value": 44,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "canonicalize_attacker_goldish",
+            "value": 79,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "canonicalize_attacker_goldish_heavy",
+            "value": 47,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "canonicalize_attacker_goldish_empty",
+            "value": 31,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "canonical_digest_for_smoke",
+            "value": 37,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "canonical_digest_for_smoke_heavy",
+            "value": 14,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "canonical_digest_for_smoke_empty",
+            "value": 2,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "near_mate",
+            "value": 6200824,
+            "range": "± 108645",
             "unit": "ns/iter"
           }
         ]
