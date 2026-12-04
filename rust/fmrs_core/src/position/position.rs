@@ -25,8 +25,8 @@ impl fmt::Debug for Position {
 
 use super::advance::attack_prevent::attacker;
 use super::bitboard::kind_bitboard::{
-    apply_movement_to_cache, build_kind_cache, encode_kind, kind_from_cache, must_kind_from_cache,
-    write_kind_idx, KindCache, EMPTY_KIND_CACHE,
+    apply_movement_to_cache, build_kind_cache, capture_hint_code_from_cache, encode_kind,
+    kind_from_cache, must_kind_from_cache, write_kind_idx, KindCache, EMPTY_KIND_CACHE,
 };
 use super::bitboard::reachable_sub;
 use super::bitboard::BitBoard;
@@ -420,6 +420,11 @@ impl PositionAux {
     }
 
     #[inline(always)]
+    pub(crate) fn capture_hint_code(&self, dest: Square) -> u8 {
+        capture_hint_code_from_cache(&self.kind_at, dest)
+    }
+
+    #[inline(always)]
     pub fn get(&self, pos: Square) -> Option<(Color, Kind)> {
         if self.has_stone(pos) {
             return None;
@@ -456,6 +461,11 @@ impl PositionAux {
     #[inline(always)]
     pub(crate) fn hand_kinds(&self, c: Color) -> crate::piece::Kinds {
         self.hands().kinds(c)
+    }
+
+    #[inline(always)]
+    pub(crate) fn has_hand(&self, c: Color, k: Kind) -> bool {
+        self.hands().has(c, k)
     }
 
     #[inline(always)]
@@ -511,44 +521,44 @@ impl PositionAux {
             .unwrap_or_else(|| (self.kind_bb(Kind::King) & self.black_bb()).next())
     }
 
+    #[inline]
     pub fn do_move(&mut self, movement: &Movement) {
         let turn = self.turn();
 
-        match movement {
-            Movement::Move {
-                source,
-                source_kind_hint,
-                dest,
-                promote,
-                capture_kind_hint,
-            } => {
-                let source_kind = source_kind_hint.unwrap_or_else(|| self.must_get_kind(*source));
-                let capture_kind = capture_kind_hint.unwrap_or_else(|| self.get_kind(*dest));
-                if let Some(capture_kind) = capture_kind {
-                    self.unset(*dest, turn.opposite(), capture_kind);
-                    self.hands_mut().add(turn, capture_kind.maybe_unpromote());
-                }
-                if *promote {
-                    let dest_kind = source_kind.promote().unwrap();
-                    self.unset(*source, turn, source_kind);
-                    self.set(*dest, turn, dest_kind);
-                } else {
-                    // Common path (~70% of moves): no promotion, no kind change.
-                    // `move_piece` fuses unset(src) + set(dst) into a single
-                    // XOR-toggle on each layer bitboard.
-                    self.move_piece(*source, *dest, turn, source_kind);
-                }
-
-                self.core.set_pawn_drop(false);
-                self.core.toggle_turn();
+        if movement.is_move() {
+            let source = movement.source();
+            let dest = movement.dest();
+            let source_kind = movement
+                .source_kind_hint()
+                .unwrap_or_else(|| self.must_get_kind(source));
+            let capture_kind = movement
+                .capture_kind_hint()
+                .unwrap_or_else(|| self.get_kind(dest));
+            if let Some(capture_kind) = capture_kind {
+                self.unset(dest, turn.opposite(), capture_kind);
+                self.hands_mut().add(turn, capture_kind.maybe_unpromote());
             }
-            Movement::Drop(pos, kind) => {
-                self.set(*pos, turn, *kind);
-                self.hands_mut().remove(turn, *kind);
-
-                self.core.set_pawn_drop(*kind == Kind::Pawn);
-                self.core.toggle_turn();
+            if movement.promote() {
+                let dest_kind = source_kind.promote().unwrap();
+                self.unset(source, turn, source_kind);
+                self.set(dest, turn, dest_kind);
+            } else {
+                // Common path (~70% of moves): no promotion, no kind change.
+                // `move_piece` fuses unset(src) + set(dst) into a single
+                // XOR-toggle on each layer bitboard.
+                self.move_piece(source, dest, turn, source_kind);
             }
+
+            self.core.set_pawn_drop(false);
+            self.core.toggle_turn();
+        } else {
+            let pos = movement.drop_pos();
+            let kind = movement.drop_kind();
+            self.set(pos, turn, kind);
+            self.hands_mut().remove(turn, kind);
+
+            self.core.set_pawn_drop(kind == Kind::Pawn);
+            self.core.toggle_turn();
         }
     }
 

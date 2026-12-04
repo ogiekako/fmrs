@@ -456,7 +456,6 @@ fn smoke_essential_classes() {
         return;
     };
     use fmrs_core::piece::{Color, Kind};
-    use fmrs_core::position::Movement;
     use rayon::prelude::*;
 
     let positions = read_positions(&path);
@@ -483,12 +482,14 @@ fn smoke_essential_classes() {
             let mut def: Vec<i32> = Vec::with_capacity(sol.len());
             for m in sol {
                 let mover = p.turn();
-                let (cap_kind, cap_sq) = match m {
-                    Movement::Move { dest, .. } => match p.get(*dest) {
+                let (cap_kind, cap_sq) = if m.is_move() {
+                    let dest = m.dest();
+                    match p.get(dest) {
                         Some((_c, k)) => (Some(k as i32), Some(dest.index() as i32)),
                         None => (None, None),
-                    },
-                    Movement::Drop(_, _) => (None, None),
+                    }
+                } else {
+                    (None, None)
                 };
                 if mover == Color::BLACK {
                     // attacker move: record captured TYPE (proj 2); no defender capture this ply
@@ -583,7 +584,6 @@ fn smoke_beautiful() {
         return;
     };
     use fmrs_core::piece::{Color, Kind};
-    use fmrs_core::position::Movement;
     use rayon::prelude::*;
 
     let positions = read_positions(&path);
@@ -602,15 +602,12 @@ fn smoke_beautiful() {
             if sols.len() != 1 {
                 return None;
             }
-            let first_cap = match &sols[0][0] {
-                Movement::Drop(_, _) => 0u8,
-                Movement::Move { dest, .. } => {
-                    if pos.get(*dest).is_some() {
-                        1
-                    } else {
-                        0
-                    }
-                }
+            let first_cap = if sols[0][0].is_drop() {
+                0u8
+            } else if pos.get(sols[0][0].dest()).is_some() {
+                1
+            } else {
+                0
             };
             let snl_kinds = snl.iter().filter(|&&k| cnt(pos, k) > 0).count() as u8;
             let snl_total = snl.iter().map(|&k| cnt(pos, k)).sum::<u32>() as u8;
@@ -670,7 +667,7 @@ fn smoke_beautiful2() {
         return;
     };
     use fmrs_core::piece::{Color, Kind};
-    use fmrs_core::position::{Movement, Square};
+    use fmrs_core::position::Square;
     use rayon::prelude::*;
 
     let positions = read_positions(&path);
@@ -706,11 +703,10 @@ fn smoke_beautiful2() {
                         + (wk.row() as i32 - sq.row() as i32).abs();
                 }
             }
-            let t3 = match &sols[0][0] {
-                Movement::Move { source, .. } => {
-                    matches!(pos.get(*source), Some((_, Kind::ProPawn))) as i32
-                }
-                Movement::Drop(_, _) => 0,
+            let t3 = if sols[0][0].is_move() {
+                matches!(pos.get(sols[0][0].source()), Some((_, Kind::ProPawn))) as i32
+            } else {
+                0
             };
             Some(([t1, t2, t3, t4], pos.sfen()))
         })

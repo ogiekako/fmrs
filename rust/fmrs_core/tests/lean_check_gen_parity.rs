@@ -208,13 +208,8 @@ fn brute_force_black_checks(pos: &PositionAux) -> Vec<Movement> {
                 } else if !is_movable_black_dest(dst, k) {
                     continue;
                 }
-                let mv = Movement::Move {
-                    source: src,
-                    source_kind_hint: Some(k),
-                    dest: dst,
-                    promote,
-                    capture_kind_hint: Some(pos.get(dst).map(|(_, ck)| ck)),
-                };
+                let mv =
+                    Movement::move_with_hint(src, k, dst, promote, pos.get(dst).map(|(_, ck)| ck));
                 let mut next = pos.clone();
                 next.do_move(&mv);
                 if checked(&next, Color::WHITE) && !checked(&next, Color::BLACK) {
@@ -236,14 +231,11 @@ fn verify_hints_and_nodup(pos: &PositionAux, moves: &[Movement]) {
             mv,
             pos.sfen()
         );
-        if let Movement::Move {
-            source,
-            source_kind_hint,
-            dest,
-            capture_kind_hint,
-            ..
-        } = *mv
-        {
+        if mv.is_move() {
+            let source = mv.source();
+            let source_kind_hint = mv.source_kind_hint();
+            let dest = mv.dest();
+            let capture_kind_hint = mv.capture_kind_hint();
             let expected_src = pos.get(source).map(|(c, k)| {
                 assert_eq!(c, Color::BLACK);
                 k
@@ -471,30 +463,29 @@ fn encode_position_for_lean(pos: &PositionAux) -> String {
 }
 
 fn format_hinted_movement(pos: &PositionAux, mv: &Movement) -> String {
-    match *mv {
-        Movement::Drop(sq, kind) => format!("D:{}:{}", sq.index(), kind.index()),
-        Movement::Move {
-            source,
-            source_kind_hint,
-            dest,
-            promote,
-            capture_kind_hint,
-        } => {
-            let sk = source_kind_hint.unwrap_or_else(|| pos.get(source).unwrap().1);
-            let ck = capture_kind_hint.unwrap_or_else(|| pos.get(dest).map(|(_, k)| k));
-            let cap_code: i32 = match ck {
-                Some(k) => k.index() as i32,
-                None => -1,
-            };
-            format!(
-                "M:{}:{}:{}:{}:{}",
-                source.index(),
-                sk.index(),
-                dest.index(),
-                usize::from(promote),
-                cap_code
-            )
-        }
+    if mv.is_drop() {
+        format!("D:{}:{}", mv.drop_pos().index(), mv.drop_kind().index())
+    } else {
+        let source = mv.source();
+        let dest = mv.dest();
+        let sk = mv
+            .source_kind_hint()
+            .unwrap_or_else(|| pos.get(source).unwrap().1);
+        let ck = mv
+            .capture_kind_hint()
+            .unwrap_or_else(|| pos.get(dest).map(|(_, k)| k));
+        let cap_code: i32 = match ck {
+            Some(k) => k.index() as i32,
+            None => -1,
+        };
+        format!(
+            "M:{}:{}:{}:{}:{}",
+            source.index(),
+            sk.index(),
+            dest.index(),
+            usize::from(mv.promote()),
+            cap_code
+        )
     }
 }
 
@@ -656,13 +647,8 @@ fn brute_force_evasions(pos: &PositionAux, should_return_check: bool) -> Vec<Mov
                 } else if !is_movable_dest_for_color(turn, dst, k) {
                     continue;
                 }
-                let mv = Movement::Move {
-                    source: src,
-                    source_kind_hint: Some(k),
-                    dest: dst,
-                    promote,
-                    capture_kind_hint: Some(pos.get(dst).map(|(_, ck)| ck)),
-                };
+                let mv =
+                    Movement::move_with_hint(src, k, dst, promote, pos.get(dst).map(|(_, ck)| ck));
                 let mut next = pos.clone();
                 next.do_move(&mv);
                 if !checked(&next, turn) && (!should_return_check || checked(&next, opp)) {
@@ -686,14 +672,11 @@ fn verify_hints_and_nodup_for_turn(pos: &PositionAux, moves: &[Movement]) {
             mv,
             pos.sfen()
         );
-        if let Movement::Move {
-            source,
-            source_kind_hint,
-            dest,
-            capture_kind_hint,
-            ..
-        } = *mv
-        {
+        if mv.is_move() {
+            let source = mv.source();
+            let source_kind_hint = mv.source_kind_hint();
+            let dest = mv.dest();
+            let capture_kind_hint = mv.capture_kind_hint();
             let expected_src = pos.get(source).map(|(c, k)| {
                 assert_eq!(c, turn);
                 k

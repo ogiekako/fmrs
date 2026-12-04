@@ -137,6 +137,16 @@ static ORDERED_BETWEEN_TABLE: [[u64; 81]; 81] = {
     res
 };
 
+const SQ_BIT_TABLE: [BitBoard; 81] = {
+    let mut res = [BitBoard::EMPTY; 81];
+    let mut i = 0;
+    while i < 81 {
+        res[i] = BitBoard(1u128 << i);
+        i += 1;
+    }
+    res
+};
+
 #[derive(Clone, Copy)]
 pub struct OrderedSquares(u64);
 
@@ -157,7 +167,11 @@ impl Iterator for OrderedSquares {
 
 #[inline(always)]
 pub fn ordered_between(a: Square, b: Square) -> OrderedSquares {
-    OrderedSquares(ORDERED_BETWEEN_TABLE[a.index()][b.index()])
+    OrderedSquares(unsafe {
+        *ORDERED_BETWEEN_TABLE
+            .get_unchecked(a.index())
+            .get_unchecked(b.index())
+    })
 }
 
 impl BitBoard {
@@ -196,7 +210,11 @@ impl BitBoard {
 
     #[inline(always)]
     pub fn between(a: Square, b: Square) -> Self {
-        BETWEEN_TABLE[a.index()][b.index()]
+        unsafe {
+            *BETWEEN_TABLE
+                .get_unchecked(a.index())
+                .get_unchecked(b.index())
+        }
     }
 
     /// Half-line starting strictly from `origin` and passing through `through`
@@ -204,7 +222,16 @@ impl BitBoard {
     /// direction; empty if `origin == through` or not collinear).
     #[inline(always)]
     pub fn ray_from(origin: Square, through: Square) -> Self {
-        RAY_FROM_TABLE[origin.index()][through.index()]
+        unsafe {
+            *RAY_FROM_TABLE
+                .get_unchecked(origin.index())
+                .get_unchecked(through.index())
+        }
+    }
+
+    #[inline(always)]
+    pub const fn sq_bit(pos: Square) -> Self {
+        SQ_BIT_TABLE[pos.index()]
     }
 
     #[inline(always)]
@@ -219,6 +246,18 @@ impl BitBoard {
     pub const fn is_empty(&self) -> bool {
         self.0 == 0
     }
+
+    /// True iff exactly one bit is set (`popcnt == 1`), computed without `u128` popcount.
+    #[inline(always)]
+    pub const fn is_singleton(&self) -> bool {
+        self.0 != 0 && (self.0 & self.0.wrapping_sub(1)) == 0
+    }
+
+    #[inline(always)]
+    pub fn first_sq(mut self) -> Option<Square> {
+        self.next()
+    }
+
     #[inline(always)]
     pub const fn set(&mut self, pos: Square) {
         let i = pos.index();
@@ -238,8 +277,7 @@ impl BitBoard {
     }
     #[inline(always)]
     pub const fn contains(&self, pos: Square) -> bool {
-        let i = pos.index();
-        self.0 >> i & 1 != 0
+        (self.0 & Self::sq_bit(pos).0) != 0
     }
     #[inline(always)]
     pub const fn and_not(&self, mask: BitBoard) -> BitBoard {
@@ -343,17 +381,13 @@ impl BitBoard {
     }
 
     #[inline(always)]
-    pub fn with(&self, pos: Square) -> BitBoard {
-        let mut res = *self;
-        res.set(pos);
-        res
+    pub const fn with(&self, pos: Square) -> BitBoard {
+        BitBoard(self.0 | Self::sq_bit(pos).0)
     }
 
     #[inline(always)]
-    pub fn without(&self, pos: Square) -> BitBoard {
-        let mut res = *self;
-        res.unset(pos);
-        res
+    pub const fn without(&self, pos: Square) -> BitBoard {
+        BitBoard(self.0 & !Self::sq_bit(pos).0)
     }
 }
 
@@ -369,10 +403,22 @@ impl Iterator for BitBoard {
 
     #[inline(always)]
     fn next(&mut self) -> Option<Self::Item> {
-        if self.is_empty() {
-            return None;
+        let lo = self.0 as u64;
+        if lo != 0 {
+            let idx = lo.trailing_zeros() as usize;
+            let new_lo = lo & (lo - 1);
+            let hi = (self.0 >> 64) as u64;
+            self.0 = (new_lo as u128) | ((hi as u128) << 64);
+            return Some(Square::from_index(idx));
         }
-        Some(self.pop())
+        let hi = (self.0 >> 64) as u64;
+        if hi != 0 {
+            let idx = 64 + hi.trailing_zeros() as usize;
+            let new_hi = hi & (hi - 1);
+            self.0 = (new_hi as u128) << 64;
+            return Some(Square::from_index(idx));
+        }
+        None
     }
 }
 
@@ -449,16 +495,13 @@ impl BitBoard {
     }
     #[inline(always)]
     pub fn singleton(&self) -> Square {
-        debug_assert!(self.0.count_ones() == 1);
-        Square::from_index(self.0.trailing_zeros() as usize)
-    }
-    // Assumes self is not empty.
-    #[inline(always)]
-    fn pop(&mut self) -> Square {
-        debug_assert!(!self.is_empty());
-        let res = Square::from_index(self.0.trailing_zeros() as usize);
-        self.0 &= self.0 - 1;
-        res
+        debug_assert!(self.is_singleton());
+        let lo = self.0 as u64;
+        if lo != 0 {
+            Square::from_index(lo.trailing_zeros() as usize)
+        } else {
+            Square::from_index(64 + ((self.0 >> 64) as u64).trailing_zeros() as usize)
+        }
     }
     pub fn subsets(&self) -> impl Iterator<Item = BitBoard> {
         let orig = self.u128();

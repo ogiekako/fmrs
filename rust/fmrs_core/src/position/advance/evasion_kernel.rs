@@ -14,18 +14,38 @@
 
 use crate::piece::{Color, Kind};
 use crate::position::advance::attack_prevent::Attacker;
-use crate::position::advance::black_kernel::{compute_pinned_bb, MoveSink};
+use crate::position::advance::black_kernel::{compute_pinned_bb, restrict_by_pin, MoveSink};
 use crate::position::advance::options::AdvanceResult;
 use crate::position::advance::pinned::{bishop_between, rook_between};
 use crate::position::bitboard::{
-    bishop_power, bishop_reachable, diag_step_power, gold_power, king_power,
-    king_then_king_or_night_power, king_zone_bishop_power, king_zone_lance_power,
-    king_zone_rook_power, knight_power, lance_power, lance_reachable, ordered_between,
-    ortho_step_power, pawn_power, power, reachable_core, reachable_sub, rook_power, rook_reachable,
-    silver_power, BitBoard, Square,
+    bishop_power, bishop_reachable, diag_step_power, gold_power, gold_step_bb, king_power,
+    king_step_bb, king_then_king_or_night_power, king_zone_bishop_power, king_zone_lance_power,
+    king_zone_rook_power, knight_power, knight_step_bb, lance_power, lance_reachable,
+    ordered_between, ortho_step_power, pawn_advance_sq, pawn_power, pawn_step_bb, reachable_core,
+    reachable_sub, rook_power, rook_reachable, silver_power, silver_step_bb, BitBoard, Square,
 };
 use crate::position::position::PositionAux;
-use crate::position::rule::{is_movable, promotable};
+use crate::position::rule::{
+    filter_drop_kinds, is_movable, movable_dest_mask, promotable, promotable_mask,
+};
+
+#[inline(always)]
+pub fn step_attackers_on(
+    pos: &PositionAux,
+    king_color: Color,
+    king_pos: Square,
+    opponent_bb: BitBoard,
+) -> BitBoard {
+    let pro_layer = pos.kind_bb_promote_layer();
+    let step_union = (pawn_power(king_color, king_pos) & pos.kind_bb(Kind::Pawn))
+        | (knight_power(king_color, king_pos) & pos.kind_bb(Kind::Knight))
+        | (silver_power(king_color, king_pos) & pos.kind_bb(Kind::Silver))
+        | (gold_power(king_color, king_pos) & pos.goldish())
+        | (king_power(king_pos) & pos.kind_bb(Kind::King))
+        | (ortho_step_power(king_pos) & pos.bishopish() & pro_layer)
+        | (diag_step_power(king_pos) & pos.rookish() & pro_layer);
+    step_union & opponent_bb
+}
 
 #[inline(always)]
 pub fn is_double_check_opt(acc: Option<Attacker>) -> bool {
@@ -50,70 +70,105 @@ pub fn record_attacker(acc: Option<Attacker>, pos: Square, kind: Kind) -> Option
 }
 
 #[inline(always)]
+pub fn merge_attackers_bb(
+    pos: &PositionAux,
+    acc: Option<Attacker>,
+    att_bb: BitBoard,
+    early_return: bool,
+) -> Option<Attacker> {
+    if att_bb.is_empty() || (early_return && acc.is_some()) || is_double_check_opt(acc) {
+        acc
+    } else {
+        match att_bb.first_sq() {
+            None => acc,
+            Some(sq1) => {
+                let acc1 = record_attacker(acc, sq1, pos.must_get_kind(sq1));
+                if early_return || is_double_check_opt(acc1) {
+                    acc1
+                } else {
+                    match att_bb.without(sq1).first_sq() {
+                        None => acc1,
+                        Some(sq2) => record_attacker(acc1, sq2, pos.must_get_kind(sq2)),
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[inline(always)]
 pub fn find_attacker(pos: &PositionAux, king_color: Color, early_return: bool) -> Option<Attacker> {
     match pos.king_pos(king_color) {
         None => None,
         Some(king_pos) => {
             let opponent_bb = pos.capturable_by(king_color);
-            let king_power_area =
-                (king_power(king_pos) | knight_power(king_color, king_pos)) & opponent_bb;
-            let acc = king_power_area.fold_squares(None, |acc, sq| {
-                if (early_return && acc.is_some()) || is_double_check_opt(acc) {
-                    acc
-                } else {
-                    let kind = pos.must_get_kind(sq);
-                    if power(king_color, king_pos, kind).contains(sq) {
-                        record_attacker(acc, sq, kind)
-                    } else {
-                        acc
-                    }
-                }
-            });
-            let rem_opp = opponent_bb.and_not(king_power_area);
-            if rem_opp.is_empty() || (early_return && acc.is_some()) || is_double_check_opt(acc) {
-                acc
+            if opponent_bb.is_empty() {
+                None
             } else {
-                let occupied = pos.occupied_bb();
-                let lance_cands =
-                    pos.kind_bb(Kind::Lance) & rem_opp & lance_power(king_color, king_pos);
-                let acc = if !lance_cands.is_empty() {
-                    let attacking_lances =
-                        lance_reachable(occupied, king_color, king_pos) & lance_cands;
-                    attacking_lances
-                        .fold_squares(acc, |acc, sq| record_attacker(acc, sq, Kind::Lance))
+                let near_opp =
+                    (king_power(king_pos) | knight_power(king_color, king_pos)) & opponent_bb;
+                let step_att = if !near_opp.is_empty() {
+                    step_attackers_on(pos, king_color, king_pos, near_opp)
                 } else {
-                    acc
+                    BitBoard::EMPTY
                 };
+                let acc = merge_attackers_bb(pos, None, step_att, early_return);
                 if (early_return && acc.is_some()) || is_double_check_opt(acc) {
                     acc
                 } else {
-                    let rook_cands = pos.rookish() & rem_opp & rook_power(king_pos);
-                    let acc = if !rook_cands.is_empty() {
-                        let attacking_rooks = rook_cands & rook_reachable(occupied, king_pos);
-                        attacking_rooks.fold_squares(acc, |acc, sq| {
-                            if (early_return && acc.is_some()) || is_double_check_opt(acc) {
-                                acc
+                    let occupied = pos.occupied_bb();
+                    let ortho_opp = opponent_bb & rook_power(king_pos);
+                    let acc = if !ortho_opp.is_empty() {
+                        let lance_ray_opp = ortho_opp & lance_power(king_color, king_pos);
+                        let acc_l = if !lance_ray_opp.is_empty() {
+                            let lance_cands = pos.kind_bb(Kind::Lance) & lance_ray_opp;
+                            if !lance_cands.is_empty() {
+                                merge_attackers_bb(
+                                    pos,
+                                    acc,
+                                    lance_reachable(occupied, king_color, king_pos) & lance_cands,
+                                    early_return,
+                                )
                             } else {
-                                record_attacker(acc, sq, pos.must_get_kind(sq))
+                                acc
                             }
-                        })
+                        } else {
+                            acc
+                        };
+                        if (early_return && acc_l.is_some()) || is_double_check_opt(acc_l) {
+                            acc_l
+                        } else {
+                            let rook_cands = pos.rookish() & ortho_opp;
+                            if !rook_cands.is_empty() {
+                                merge_attackers_bb(
+                                    pos,
+                                    acc_l,
+                                    rook_reachable(occupied, king_pos) & rook_cands,
+                                    early_return,
+                                )
+                            } else {
+                                acc_l
+                            }
+                        }
                     } else {
                         acc
                     };
                     if (early_return && acc.is_some()) || is_double_check_opt(acc) {
                         acc
                     } else {
-                        let bishop_cands = pos.bishopish() & rem_opp & bishop_power(king_pos);
-                        if !bishop_cands.is_empty() {
-                            let attacking_bishops =
-                                bishop_cands & bishop_reachable(occupied, king_pos);
-                            attacking_bishops.fold_squares(acc, |acc, sq| {
-                                if (early_return && acc.is_some()) || is_double_check_opt(acc) {
-                                    acc
-                                } else {
-                                    record_attacker(acc, sq, pos.must_get_kind(sq))
-                                }
-                            })
+                        let diag_opp = opponent_bb & bishop_power(king_pos);
+                        if !diag_opp.is_empty() {
+                            let bishop_cands = pos.bishopish() & diag_opp;
+                            if !bishop_cands.is_empty() {
+                                merge_attackers_bb(
+                                    pos,
+                                    acc,
+                                    bishop_reachable(occupied, king_pos) & bishop_cands,
+                                    early_return,
+                                )
+                            } else {
+                                acc
+                            }
                         } else {
                             acc
                         }
@@ -172,17 +227,61 @@ pub fn does_move_check_opponent(
 }
 
 #[inline(always)]
-pub fn emit_unpromotable_move<S: MoveSink>(
+pub fn emit_unpromotable_dests<S: MoveSink>(
     pos: &PositionAux,
     turn: Color,
     src: Square,
     source_kind: Kind,
-    dst: Square,
+    dests: BitBoard,
     should_return_check: bool,
     sink: &mut S,
 ) -> AdvanceResult<()> {
-    if !should_return_check || does_move_check_opponent(pos, turn, src, source_kind, dst) {
-        sink.emit_move(src, source_kind, dst, false)?;
+    if !should_return_check {
+        sink.emit_moves_from(src, source_kind, dests, false)?;
+    } else {
+        for dst in dests {
+            if does_move_check_opponent(pos, turn, src, source_kind, dst) {
+                sink.emit_move(src, source_kind, dst, false)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[inline(always)]
+pub fn emit_promotable_dests<S: MoveSink>(
+    pos: &PositionAux,
+    turn: Color,
+    src: Square,
+    source_kind: Kind,
+    promoted_kind: Kind,
+    dests: BitBoard,
+    should_return_check: bool,
+    sink: &mut S,
+) -> AdvanceResult<()> {
+    if dests.is_empty() {
+        return Ok(());
+    }
+    let promo_dests = if promotable(src, turn) {
+        dests
+    } else {
+        dests & promotable_mask(turn)
+    };
+    let unpromo_dests = dests & movable_dest_mask(turn, source_kind);
+    if !should_return_check {
+        sink.emit_moves_from(src, source_kind, promo_dests, true)?;
+        sink.emit_moves_from(src, source_kind, unpromo_dests, false)?;
+    } else {
+        for dst in promo_dests {
+            if does_move_check_opponent(pos, turn, src, promoted_kind, dst) {
+                sink.emit_move(src, source_kind, dst, true)?;
+            }
+        }
+        for dst in unpromo_dests {
+            if does_move_check_opponent(pos, turn, src, source_kind, dst) {
+                sink.emit_move(src, source_kind, dst, false)?;
+            }
+        }
     }
     Ok(())
 }
@@ -233,24 +332,48 @@ pub fn gen_king_evasions<S: MoveSink>(
         return Ok(());
     }
 
-    let non_line_cands = king_then_king_or_night_power(king_color, king_pos) & attacker_color_bb;
-    let king_reachable = non_line_cands.fold_squares(king_reachable_init, |kr, attacker_pos| {
-        let attacker_kind = pos.must_get_kind(attacker_pos);
-        match attacker_kind {
-            Kind::Lance | Kind::Bishop | Kind::Rook => kr,
-            Kind::ProBishop | Kind::ProRook => kr.and_not(king_power(attacker_pos)),
-            _ => kr.and_not(power(attacker_color, attacker_pos, attacker_kind)),
-        }
-    });
+    let near_att = king_then_king_or_night_power(king_color, king_pos) & attacker_color_bb;
+    let king_reachable = if near_att.is_empty() {
+        king_reachable_init
+    } else {
+        let pro_layer = pos.kind_bb_promote_layer();
+        let enemy_pawns = pos.kind_bb(Kind::Pawn) & near_att;
+        let enemy_knights = pos.kind_bb(Kind::Knight) & near_att;
+        let enemy_silvers = pos.kind_bb(Kind::Silver) & near_att;
+        let enemy_goldish = pos.goldish() & near_att;
+        let enemy_king_steps =
+            (pos.kind_bb(Kind::King) | ((pos.bishopish() | pos.rookish()) & pro_layer)) & near_att;
+
+        let step_attacked = pawn_step_bb(attacker_color, enemy_pawns)
+            | knight_step_bb(attacker_color, enemy_knights)
+            | silver_step_bb(attacker_color, enemy_silvers)
+            | gold_step_bb(attacker_color, enemy_goldish)
+            | king_step_bb(enemy_king_steps);
+        king_reachable_init.and_not(step_attacked)
+    };
     if king_reachable.is_empty() {
         return Ok(());
     }
 
     let occ_no_king = pos.occupied_bb().without(king_pos);
-    let lances =
-        pos.bitboard(attacker_color, Kind::Lance) & king_zone_lance_power(king_color, king_pos);
-    let bishopish = pos.bishopish() & attacker_color_bb & king_zone_bishop_power(king_pos);
-    let rookish = pos.rookish() & attacker_color_bb & king_zone_rook_power(king_pos);
+    let lance_zone_att = attacker_color_bb & king_zone_lance_power(king_color, king_pos);
+    let lances = if !lance_zone_att.is_empty() {
+        pos.kind_bb(Kind::Lance) & lance_zone_att
+    } else {
+        BitBoard::EMPTY
+    };
+    let bishop_zone_att = attacker_color_bb & king_zone_bishop_power(king_pos);
+    let bishopish = if !bishop_zone_att.is_empty() {
+        pos.bishopish() & bishop_zone_att
+    } else {
+        BitBoard::EMPTY
+    };
+    let rook_zone_att = attacker_color_bb & king_zone_rook_power(king_pos);
+    let rookish = if !rook_zone_att.is_empty() {
+        pos.rookish() & rook_zone_att
+    } else {
+        BitBoard::EMPTY
+    };
 
     let attacked_by_line = lances.fold_squares(BitBoard::EMPTY, |acc, lance_pos| {
         acc | lance_reachable(occ_no_king, attacker_color, lance_pos)
@@ -263,11 +386,13 @@ pub fn gen_king_evasions<S: MoveSink>(
     });
 
     let safe_dests = king_reachable.and_not(attacked_by_line);
-    for dest in safe_dests {
-        if !should_return_check
-            || does_move_check_opponent(pos, king_color, king_pos, Kind::King, dest)
-        {
-            sink.emit_move(king_pos, Kind::King, dest, false)?;
+    if !should_return_check {
+        sink.emit_moves_from(king_pos, Kind::King, safe_dests, false)?;
+    } else {
+        for dest in safe_dests {
+            if does_move_check_opponent(pos, king_color, king_pos, Kind::King, dest) {
+                sink.emit_move(king_pos, Kind::King, dest, false)?;
+            }
         }
     }
     Ok(())
@@ -285,14 +410,18 @@ pub fn gen_interposition_drops<S: MoveSink>(
     let hand = pos.hand_kinds(turn);
     if !hand.is_empty() {
         let no_pawn_cols = pos.no_pawn_cols_mask(turn);
-        for dst in ordered_between(king_pos, att_pos) {
-            let allow_pawn = no_pawn_cols.contains(dst);
-            for kind in hand {
-                if (!(kind == Kind::Pawn) || allow_pawn)
-                    && is_movable(turn, dst, kind)
-                    && (!should_return_check || drop_check_mask(pos, turn, kind).contains(dst))
-                {
-                    sink.emit_drop(dst, kind)?;
+        if !should_return_check {
+            for dst in ordered_between(king_pos, att_pos) {
+                let allow_pawn = no_pawn_cols.contains(dst);
+                sink.emit_drops_at(dst, filter_drop_kinds(hand, turn, dst, allow_pawn))?;
+            }
+        } else {
+            for dst in ordered_between(king_pos, att_pos) {
+                let allow_pawn = no_pawn_cols.contains(dst);
+                for kind in filter_drop_kinds(hand, turn, dst, allow_pawn) {
+                    if drop_check_mask(pos, turn, kind).contains(dst) {
+                        sink.emit_drop(dst, kind)?;
+                    }
                 }
             }
         }
@@ -301,203 +430,217 @@ pub fn gen_interposition_drops<S: MoveSink>(
 }
 
 #[inline(always)]
-pub fn gen_move_evasions_to<S: MoveSink>(
+pub fn gen_move_evasions_bulk<S: MoveSink>(
     pos: &PositionAux,
+    turn: Color,
     king_pos: Square,
-    pinned_bb: BitBoard,
-    pawn_bb: BitBoard,
-    lance_bb: BitBoard,
-    knight_bb: BitBoard,
-    silver_bb: BitBoard,
-    goldish_bb: BitBoard,
-    bishop_bb: BitBoard,
-    pro_bishop_bb: BitBoard,
-    rook_bb: BitBoard,
-    pro_rook_bb: BitBoard,
-    dest: Square,
+    turn_bb: BitBoard,
+    non_king_turn: BitBoard,
+    target_mask: BitBoard,
     should_return_check: bool,
     sink: &mut S,
 ) -> AdvanceResult<()> {
-    let turn = pos.turn();
     let opposite = turn.opposite();
+    let king_opt = Some(king_pos);
+    let pinned_bb = compute_pinned_bb(pos, turn, turn);
 
-    if !pawn_bb.is_empty() {
-        let sources = pawn_power(opposite, dest) & pawn_bb;
-        for source_pos in sources {
-            if is_pin_compatible(king_pos, pinned_bb, source_pos, dest) {
-                emit_move_promotions(
-                    pos,
-                    turn,
-                    source_pos,
-                    Kind::Pawn,
-                    dest,
-                    should_return_check,
-                    sink,
-                )?;
+    let step1_cands = king_step_bb(target_mask) & non_king_turn;
+    if !step1_cands.is_empty() {
+        let pawn_zone = pawn_step_bb(opposite, target_mask) & step1_cands;
+        if !pawn_zone.is_empty() {
+            let pawn_cands = pawn_zone & pos.kind_bb(Kind::Pawn);
+            for src in pawn_cands {
+                let dst = pawn_advance_sq(turn, src);
+                if is_pin_compatible(king_pos, pinned_bb, src, dst) {
+                    emit_move_promotions(
+                        pos,
+                        turn,
+                        src,
+                        Kind::Pawn,
+                        dst,
+                        should_return_check,
+                        sink,
+                    )?;
+                }
             }
         }
-    }
-    if !silver_bb.is_empty() {
-        let sources = silver_power(opposite, dest) & silver_bb;
-        for source_pos in sources {
-            if is_pin_compatible(king_pos, pinned_bb, source_pos, dest) {
-                emit_move_promotions(
+
+        let silver_zone = silver_step_bb(opposite, target_mask) & step1_cands;
+        if !silver_zone.is_empty() {
+            let silver_cands = silver_zone & pos.kind_bb(Kind::Silver);
+            for src in silver_cands {
+                let dests = restrict_by_pin(
+                    king_opt,
+                    pinned_bb,
+                    src,
+                    silver_power(turn, src) & target_mask,
+                );
+                emit_promotable_dests(
                     pos,
                     turn,
-                    source_pos,
+                    src,
                     Kind::Silver,
-                    dest,
+                    Kind::ProSilver,
+                    dests,
                     should_return_check,
                     sink,
                 )?;
             }
         }
-    }
-    if !goldish_bb.is_empty() {
-        let sources = gold_power(opposite, dest) & goldish_bb;
-        for source_pos in sources {
-            if is_pin_compatible(king_pos, pinned_bb, source_pos, dest) {
-                let source_kind = pos.must_get_kind(source_pos);
-                emit_unpromotable_move(
-                    pos,
-                    turn,
-                    source_pos,
-                    source_kind,
-                    dest,
-                    should_return_check,
-                    sink,
-                )?;
+
+        let gold_zone = gold_step_bb(opposite, target_mask) & step1_cands;
+        if !gold_zone.is_empty() {
+            let gold_cands = gold_zone & pos.goldish();
+            for src in gold_cands {
+                let dests = restrict_by_pin(
+                    king_opt,
+                    pinned_bb,
+                    src,
+                    gold_power(turn, src) & target_mask,
+                );
+                if !dests.is_empty() {
+                    let source_kind = pos.must_get_kind(src);
+                    emit_unpromotable_dests(
+                        pos,
+                        turn,
+                        src,
+                        source_kind,
+                        dests,
+                        should_return_check,
+                        sink,
+                    )?;
+                }
             }
         }
     }
-    if !pro_bishop_bb.is_empty() {
-        let sources = ortho_step_power(dest) & pro_bishop_bb;
-        for source_pos in sources {
-            if is_pin_compatible(king_pos, pinned_bb, source_pos, dest) {
-                emit_unpromotable_move(
-                    pos,
-                    turn,
-                    source_pos,
-                    Kind::ProBishop,
-                    dest,
-                    should_return_check,
-                    sink,
-                )?;
-            }
-        }
-    }
-    if !pro_rook_bb.is_empty() {
-        let sources = diag_step_power(dest) & pro_rook_bb;
-        for source_pos in sources {
-            if is_pin_compatible(king_pos, pinned_bb, source_pos, dest) {
-                emit_unpromotable_move(
-                    pos,
-                    turn,
-                    source_pos,
-                    Kind::ProRook,
-                    dest,
-                    should_return_check,
-                    sink,
-                )?;
-            }
+
+    let knight_zone = knight_step_bb(opposite, target_mask) & non_king_turn;
+    if !knight_zone.is_empty() {
+        let knight_cands = knight_zone & pos.kind_bb(Kind::Knight);
+        for src in knight_cands {
+            let dests = restrict_by_pin(
+                king_opt,
+                pinned_bb,
+                src,
+                knight_power(turn, src) & target_mask,
+            );
+            emit_promotable_dests(
+                pos,
+                turn,
+                src,
+                Kind::Knight,
+                Kind::ProKnight,
+                dests,
+                should_return_check,
+                sink,
+            )?;
         }
     }
 
     let occ = pos.occupied_bb();
-    if !lance_bb.is_empty() {
-        let sources = lance_reachable(occ, opposite, dest) & lance_bb;
-        for source_pos in sources {
-            if is_pin_compatible(king_pos, pinned_bb, source_pos, dest) {
-                emit_move_promotions(
-                    pos,
-                    turn,
-                    source_pos,
-                    Kind::Lance,
-                    dest,
-                    should_return_check,
-                    sink,
-                )?;
-            }
+    let lance_turn = pos.kind_bb(Kind::Lance) & non_king_turn;
+    if !lance_turn.is_empty() {
+        let lance_cands = lance_turn & target_mask.col_mask_bb();
+        for src in lance_cands {
+            let dests = restrict_by_pin(
+                king_opt,
+                pinned_bb,
+                src,
+                lance_reachable(occ, turn, src) & target_mask,
+            );
+            emit_promotable_dests(
+                pos,
+                turn,
+                src,
+                Kind::Lance,
+                Kind::ProLance,
+                dests,
+                should_return_check,
+                sink,
+            )?;
         }
     }
-    if !knight_bb.is_empty() {
-        let sources = knight_power(opposite, dest) & knight_bb;
-        for source_pos in sources {
-            if is_pin_compatible(king_pos, pinned_bb, source_pos, dest) {
-                emit_move_promotions(
-                    pos,
-                    turn,
-                    source_pos,
-                    Kind::Knight,
-                    dest,
-                    should_return_check,
-                    sink,
-                )?;
-            }
+
+    let promote_layer = pos.kind_bb_promote_layer();
+    let bishopish_turn = pos.bishopish() & turn_bb;
+    if !bishopish_turn.is_empty() {
+        let bishop_bb = bishopish_turn.and_not(promote_layer);
+        let pro_bishop_bb = bishopish_turn & promote_layer;
+        for src in bishop_bb {
+            let dests = restrict_by_pin(
+                king_opt,
+                pinned_bb,
+                src,
+                bishop_reachable(occ, src) & target_mask,
+            );
+            emit_promotable_dests(
+                pos,
+                turn,
+                src,
+                Kind::Bishop,
+                Kind::ProBishop,
+                dests,
+                should_return_check,
+                sink,
+            )?;
+        }
+        for src in pro_bishop_bb {
+            let dests = restrict_by_pin(
+                king_opt,
+                pinned_bb,
+                src,
+                (bishop_reachable(occ, src) | ortho_step_power(src)) & target_mask,
+            );
+            emit_unpromotable_dests(
+                pos,
+                turn,
+                src,
+                Kind::ProBishop,
+                dests,
+                should_return_check,
+                sink,
+            )?;
         }
     }
-    if !bishop_bb.is_empty() {
-        let sources = bishop_reachable(occ, dest) & bishop_bb;
-        for source_pos in sources {
-            if is_pin_compatible(king_pos, pinned_bb, source_pos, dest) {
-                emit_move_promotions(
-                    pos,
-                    turn,
-                    source_pos,
-                    Kind::Bishop,
-                    dest,
-                    should_return_check,
-                    sink,
-                )?;
-            }
+
+    let rookish_turn = pos.rookish() & turn_bb;
+    if !rookish_turn.is_empty() {
+        let rook_bb = rookish_turn.and_not(promote_layer);
+        let pro_rook_bb = rookish_turn & promote_layer;
+        for src in rook_bb {
+            let dests = restrict_by_pin(
+                king_opt,
+                pinned_bb,
+                src,
+                rook_reachable(occ, src) & target_mask,
+            );
+            emit_promotable_dests(
+                pos,
+                turn,
+                src,
+                Kind::Rook,
+                Kind::ProRook,
+                dests,
+                should_return_check,
+                sink,
+            )?;
         }
-    }
-    if !pro_bishop_bb.is_empty() {
-        let sources = bishop_reachable(occ, dest) & pro_bishop_bb;
-        for source_pos in sources {
-            if is_pin_compatible(king_pos, pinned_bb, source_pos, dest) {
-                emit_unpromotable_move(
-                    pos,
-                    turn,
-                    source_pos,
-                    Kind::ProBishop,
-                    dest,
-                    should_return_check,
-                    sink,
-                )?;
-            }
-        }
-    }
-    if !rook_bb.is_empty() {
-        let sources = rook_reachable(occ, dest) & rook_bb;
-        for source_pos in sources {
-            if is_pin_compatible(king_pos, pinned_bb, source_pos, dest) {
-                emit_move_promotions(
-                    pos,
-                    turn,
-                    source_pos,
-                    Kind::Rook,
-                    dest,
-                    should_return_check,
-                    sink,
-                )?;
-            }
-        }
-    }
-    if !pro_rook_bb.is_empty() {
-        let sources = rook_reachable(occ, dest) & pro_rook_bb;
-        for source_pos in sources {
-            if is_pin_compatible(king_pos, pinned_bb, source_pos, dest) {
-                emit_unpromotable_move(
-                    pos,
-                    turn,
-                    source_pos,
-                    Kind::ProRook,
-                    dest,
-                    should_return_check,
-                    sink,
-                )?;
-            }
+        for src in pro_rook_bb {
+            let dests = restrict_by_pin(
+                king_opt,
+                pinned_bb,
+                src,
+                (rook_reachable(occ, src) | diag_step_power(src)) & target_mask,
+            );
+            emit_unpromotable_dests(
+                pos,
+                turn,
+                src,
+                Kind::ProRook,
+                dests,
+                should_return_check,
+                sink,
+            )?;
         }
     }
 
@@ -536,87 +679,28 @@ pub fn gen_evasions<S: MoveSink>(
                 sink,
             )?;
             if !non_king_turn.is_empty() {
-                let between_bb = checker_between(king_pos, att.first_pos(), att.first_kind());
-                let pinned_bb = compute_pinned_bb(pos, turn, turn);
-                let promote_layer = pos.kind_bb_promote_layer();
-                let pawn_bb = pos.kind_bb(Kind::Pawn) & turn_bb;
-                let lance_bb = pos.kind_bb(Kind::Lance) & turn_bb;
-                let knight_bb = pos.kind_bb(Kind::Knight) & turn_bb;
-                let silver_bb = pos.kind_bb(Kind::Silver) & turn_bb;
-                let goldish_bb = pos.goldish() & turn_bb;
-                let bishopish_turn = pos.bishopish() & turn_bb;
-                let bishop_bb = bishopish_turn.and_not(promote_layer);
-                let pro_bishop_bb = bishopish_turn & promote_layer;
-                let rookish_turn = pos.rookish() & turn_bb;
-                let rook_bb = rookish_turn.and_not(promote_layer);
-                let pro_rook_bb = rookish_turn & promote_layer;
-
-                gen_move_evasions_to(
+                let target_mask = checker_between(king_pos, att.first_pos(), att.first_kind())
+                    .with(att.first_pos());
+                gen_move_evasions_bulk(
                     pos,
+                    turn,
                     king_pos,
-                    pinned_bb,
-                    pawn_bb,
-                    lance_bb,
-                    knight_bb,
-                    silver_bb,
-                    goldish_bb,
-                    bishop_bb,
-                    pro_bishop_bb,
-                    rook_bb,
-                    pro_rook_bb,
-                    att.first_pos(),
+                    turn_bb,
+                    non_king_turn,
+                    target_mask,
                     should_return_check,
                     sink,
                 )?;
-                for block_sq in between_bb {
-                    gen_move_evasions_to(
-                        pos,
-                        king_pos,
-                        pinned_bb,
-                        pawn_bb,
-                        lance_bb,
-                        knight_bb,
-                        silver_bb,
-                        goldish_bb,
-                        bishop_bb,
-                        pro_bishop_bb,
-                        rook_bb,
-                        pro_rook_bb,
-                        block_sq,
-                        should_return_check,
-                        sink,
-                    )?;
-                }
             }
         } else if !non_king_turn.is_empty() {
-            let pinned_bb = compute_pinned_bb(pos, turn, turn);
-            let promote_layer = pos.kind_bb_promote_layer();
-            let pawn_bb = pos.kind_bb(Kind::Pawn) & turn_bb;
-            let lance_bb = pos.kind_bb(Kind::Lance) & turn_bb;
-            let knight_bb = pos.kind_bb(Kind::Knight) & turn_bb;
-            let silver_bb = pos.kind_bb(Kind::Silver) & turn_bb;
-            let goldish_bb = pos.goldish() & turn_bb;
-            let bishopish_turn = pos.bishopish() & turn_bb;
-            let bishop_bb = bishopish_turn.and_not(promote_layer);
-            let pro_bishop_bb = bishopish_turn & promote_layer;
-            let rookish_turn = pos.rookish() & turn_bb;
-            let rook_bb = rookish_turn.and_not(promote_layer);
-            let pro_rook_bb = rookish_turn & promote_layer;
-
-            gen_move_evasions_to(
+            let target_mask = BitBoard::EMPTY.with(att.first_pos());
+            gen_move_evasions_bulk(
                 pos,
+                turn,
                 king_pos,
-                pinned_bb,
-                pawn_bb,
-                lance_bb,
-                knight_bb,
-                silver_bb,
-                goldish_bb,
-                bishop_bb,
-                pro_bishop_bb,
-                rook_bb,
-                pro_rook_bb,
-                att.first_pos(),
+                turn_bb,
+                non_king_turn,
+                target_mask,
                 should_return_check,
                 sink,
             )?;

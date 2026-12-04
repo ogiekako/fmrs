@@ -49,6 +49,12 @@ def toList (bb : BitBoard) : List Square :=
 def countOnes (bb : BitBoard) : Nat :=
   bb.toList.length
 
+def isSingleton (bb : BitBoard) : Bool :=
+  bb.countOnes == 1
+
+def firstSq (bb : BitBoard) : Option Square :=
+  bb.toList.head?
+
 def singleton (bb : BitBoard) : Square :=
   match bb.toList with
   | sq :: _ => sq
@@ -234,6 +240,58 @@ theorem singleton_of_countOnes_eq_one {bb : BitBoard} (h : bb.countOnes = 1) :
         have hm := (mem_toList bb x).mpr hx
         rw [hlist] at hm
         simpa using hm
+
+theorem firstSq_eq_none_iff (bb : BitBoard) :
+    bb.firstSq = none ↔ ∀ sq, bb.contains sq = false := by
+  unfold firstSq
+  constructor
+  · intro h sq
+    cases hl : bb.toList with
+    | nil =>
+        cases hc : bb.contains sq
+        · rfl
+        · exfalso
+          have hm := (mem_toList bb sq).mpr hc
+          rw [hl] at hm
+          contradiction
+    | cons _ _ => rw [hl] at h; contradiction
+  · intro hall
+    cases hl : bb.toList with
+    | nil => rfl
+    | cons a _ =>
+        exfalso
+        have hm : a ∈ bb.toList := by rw [hl]; simp
+        have hc := (mem_toList bb a).mp hm
+        rw [hall a] at hc
+        contradiction
+
+theorem firstSq_some_contains {bb : BitBoard} {sq : Square}
+    (h : bb.firstSq = some sq) : bb.contains sq = true := by
+  unfold firstSq at h
+  cases hl : bb.toList with
+  | nil => rw [hl] at h; contradiction
+  | cons a _ =>
+      rw [hl] at h
+      cases h
+      exact (mem_toList bb sq).mp (by rw [hl]; simp)
+
+theorem if_not_isEmpty_and (a b : BitBoard) :
+    (if !a.isEmpty then b &&& a else EMPTY) = (b &&& a) := by
+  by_cases ha : a.isEmpty = true
+  · simp only [ha, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    ext sq
+    simp [(isEmpty_eq_true_iff a).mp ha sq]
+  · have haF : a.isEmpty = false := Bool.eq_false_iff.mpr ha
+    simp [haF]
+
+theorem if_not_isEmpty_and3 (a b c : BitBoard) :
+    (if !a.isEmpty then b &&& a &&& c else EMPTY) = (b &&& a &&& c) := by
+  by_cases ha : a.isEmpty = true
+  · simp only [ha, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    ext sq
+    simp [(isEmpty_eq_true_iff a).mp ha sq]
+  · have haF : a.isEmpty = false := Bool.eq_false_iff.mpr ha
+    simp [haF]
 
 def ROW1 : BitBoard := buildFromPred (fun sq => sq.row.val == 0)
 def ROW2 : BitBoard := buildFromPred (fun sq => sq.row.val == 1)

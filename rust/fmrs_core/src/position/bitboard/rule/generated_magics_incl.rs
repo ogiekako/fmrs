@@ -50003,20 +50003,25 @@ const MAGICS: [Magics<Offset>; 81usize] = [
         ),
     },
 ];
+#[inline(always)]
 pub fn lance_reachable(occupied: BitBoard, color: Color, pos: Square) -> BitBoard {
-    MAGICS[pos.index()].lance_reachable(occupied, color)
+    unsafe { MAGICS.get_unchecked(pos.index()) }.lance_reachable(occupied, color)
 }
+#[inline(always)]
 pub fn bishop_reachable(occupied: BitBoard, pos: Square) -> BitBoard {
-    MAGICS[pos.index()].bishop_reachable(occupied)
+    unsafe { MAGICS.get_unchecked(pos.index()) }.bishop_reachable(occupied)
 }
+#[inline(always)]
 pub fn pro_bishop_reachable(occupied: BitBoard, pos: Square) -> BitBoard {
-    MAGICS[pos.index()].pro_bishop_reachable(occupied)
+    unsafe { MAGICS.get_unchecked(pos.index()) }.pro_bishop_reachable(occupied)
 }
+#[inline(always)]
 pub fn rook_reachable(occupied: BitBoard, pos: Square) -> BitBoard {
-    MAGICS[pos.index()].rook_reachable(occupied)
+    unsafe { MAGICS.get_unchecked(pos.index()) }.rook_reachable(occupied)
 }
+#[inline(always)]
 pub fn pro_rook_reachable(occupied: BitBoard, pos: Square) -> BitBoard {
-    MAGICS[pos.index()].pro_rook_reachable(occupied)
+    unsafe { MAGICS.get_unchecked(pos.index()) }.pro_rook_reachable(occupied)
 }
 #[cfg(test)]
 mod tests {

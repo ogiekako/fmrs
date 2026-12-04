@@ -62,6 +62,7 @@ impl<V, T> Magic<V, T>
 where
     T: Index<usize, Output = V>,
 {
+    #[inline(always)]
     pub(crate) fn f(&self, a: u64) -> &V {
         &self.table[(self.magic.wrapping_mul(a) >> self.magic_shift) as usize]
     }

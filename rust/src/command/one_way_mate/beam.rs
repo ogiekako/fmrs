@@ -665,12 +665,13 @@ fn checking_kind_counts(initial: &PositionAux, movements: &[Movement]) -> [usize
     let mut pos = initial.clone();
     for m in movements {
         if pos.turn().is_black() {
-            let base = match m {
-                Movement::Drop(_, kind) => kind.maybe_unpromote(),
-                Movement::Move { source, .. } => match pos.get(*source) {
+            let base = if m.is_drop() {
+                m.drop_kind().maybe_unpromote()
+            } else {
+                match pos.get(m.source()) {
                     Some((_, kind)) => kind.maybe_unpromote(),
                     None => Kind::King,
-                },
+                }
             };
             counts[base as usize] += 1;
         }

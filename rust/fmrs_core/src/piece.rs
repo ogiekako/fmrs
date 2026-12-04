@@ -9,29 +9,36 @@ impl Color {
 use rand::prelude::Distribution;
 
 impl Color {
-    pub fn index(&self) -> usize {
+    #[inline(always)]
+    pub const fn index(&self) -> usize {
         self.0 as usize
     }
-    pub fn from_index(i: usize) -> Color {
+    #[inline(always)]
+    pub const fn from_index(i: usize) -> Color {
         debug_assert!(i < 2);
         Color(i != 0)
     }
     pub fn iter() -> impl Iterator<Item = Color> {
         [Color::BLACK, Color::WHITE].iter().copied()
     }
-    pub fn opposite(self) -> Color {
+    #[inline(always)]
+    pub const fn opposite(self) -> Color {
         Color(!self.0)
     }
-    pub fn is_black(self) -> bool {
+    #[inline(always)]
+    pub const fn is_black(self) -> bool {
         !self.0
     }
-    pub fn is_white(self) -> bool {
+    #[inline(always)]
+    pub const fn is_white(self) -> bool {
         self.0
     }
-    pub fn from_is_black(b: bool) -> Color {
+    #[inline(always)]
+    pub const fn from_is_black(b: bool) -> Color {
         Color(!b)
     }
-    pub fn from_is_white(b: bool) -> Color {
+    #[inline(always)]
+    pub const fn from_is_white(b: bool) -> Color {
         Color(b)
     }
 }
@@ -53,6 +60,7 @@ fn test_color_index() {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[repr(u8)]
 pub enum Kind {
     Pawn,
     Lance,
@@ -91,17 +99,26 @@ pub const NUM_HAND_KIND: usize = 7;
 pub const NUM_KIND: usize = 14;
 
 impl Kind {
+    #[inline(always)]
     pub const fn index(self) -> usize {
         self as usize
     }
-    pub fn from_index(x: usize) -> Self {
-        KINDS[x]
+    #[inline(always)]
+    pub const fn from_index(x: usize) -> Self {
+        assert!(x < NUM_KIND);
+        unsafe { std::mem::transmute::<u8, Kind>(x as u8) }
+    }
+    #[inline(always)]
+    pub(crate) const fn from_u8_unchecked(x: u8) -> Self {
+        debug_assert!((x as usize) < NUM_KIND);
+        unsafe { std::mem::transmute::<u8, Kind>(x) }
     }
     pub fn iter() -> impl Iterator<Item = Kind> {
         KINDS.iter().copied()
     }
 
-    pub fn promote(self) -> Option<Kind> {
+    #[inline(always)]
+    pub const fn promote(self) -> Option<Kind> {
         Some(match self {
             Pawn => ProPawn,
             Lance => ProLance,
@@ -113,7 +130,8 @@ impl Kind {
         })
     }
 
-    pub fn maybe_unpromote(self) -> Kind {
+    #[inline(always)]
+    pub const fn maybe_unpromote(self) -> Kind {
         match self {
             ProPawn => Pawn,
             ProLance => Lance,
@@ -125,7 +143,8 @@ impl Kind {
         }
     }
 
-    pub fn unpromote(self) -> Option<Kind> {
+    #[inline(always)]
+    pub const fn unpromote(self) -> Option<Kind> {
         Some(match self {
             ProPawn => Pawn,
             ProLance => Lance,
@@ -136,7 +155,8 @@ impl Kind {
             _ => return None,
         })
     }
-    pub fn is_line_piece(self) -> bool {
+    #[inline(always)]
+    pub const fn is_line_piece(self) -> bool {
         const MASK: usize = 1 << Lance.index()
             | 1 << Bishop.index()
             | 1 << Rook.index()
@@ -145,11 +165,13 @@ impl Kind {
 
         MASK & 1 << self.index() != 0
     }
-    pub fn is_hand_piece(self) -> bool {
+    #[inline(always)]
+    pub const fn is_hand_piece(self) -> bool {
         self.index() < NUM_HAND_KIND
     }
-    pub fn can_promote(self) -> bool {
-        self.is_hand_piece() && self != Gold
+    #[inline(always)]
+    pub const fn can_promote(self) -> bool {
+        self.is_hand_piece() && !matches!(self, Gold)
     }
 
     pub fn max_count(&self) -> u32 {
@@ -237,6 +259,11 @@ impl Kinds {
     }
 
     #[inline(always)]
+    pub const fn mask(self) -> usize {
+        self.mask
+    }
+
+    #[inline(always)]
     pub const fn is_empty(self) -> bool {
         self.mask == 0
     }
@@ -258,9 +285,9 @@ impl Iterator for Kinds {
         if self.mask == 0 {
             return None;
         }
-        let x = self.mask.trailing_zeros() as usize;
+        let x = self.mask.trailing_zeros() as u8;
         self.mask &= self.mask - 1;
-        Some(Kind::from_index(x))
+        Some(Kind::from_u8_unchecked(x))
     }
 }
 

@@ -407,21 +407,19 @@ pub fn decode_moves(sfen: &str) -> anyhow::Result<Vec<Movement>> {
 }
 
 pub fn encode_move(m: &Movement) -> String {
-    match m {
-        Movement::Drop(pos, k) => {
-            format!("{}*{}", encode_piece(Color::BLACK, *k), encode_square(*pos))
-        }
-        Movement::Move {
-            source: from,
-            dest: to,
-            promote,
-            ..
-        } => format!(
+    if m.is_drop() {
+        format!(
+            "{}*{}",
+            encode_piece(Color::BLACK, m.drop_kind()),
+            encode_square(m.drop_pos())
+        )
+    } else {
+        format!(
             "{}{}{}",
-            encode_square(*from),
-            encode_square(*to),
-            if *promote { "+" } else { "" }
-        ),
+            encode_square(m.source()),
+            encode_square(m.dest()),
+            if m.promote() { "+" } else { "" }
+        )
     }
 }
 

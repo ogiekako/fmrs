@@ -35,13 +35,21 @@ pub fn power(color: Color, pos: Square, kind: Kind) -> BitBoard {
         ColorKind::ProRook.index() as u8,
     ];
 
-    POWERS[pos.index()][CK[kind.index() + color.index() * NUM_KIND] as usize]
+    unsafe {
+        *POWERS
+            .get_unchecked(pos.index())
+            .get_unchecked(*CK.get_unchecked(kind.index() + color.index() * NUM_KIND) as usize)
+    }
 }
 
 #[inline(always)]
 pub fn pawn_power(color: Color, pos: Square) -> BitBoard {
     const CK: [usize; 2] = [ColorKind::BlackPawn.index(), ColorKind::WhitePawn.index()];
-    POWERS[pos.index()][CK[color.index()]]
+    unsafe {
+        *POWERS
+            .get_unchecked(pos.index())
+            .get_unchecked(CK[color.index()])
+    }
 }
 
 #[inline(always)]
@@ -50,7 +58,11 @@ pub fn knight_power(color: Color, pos: Square) -> BitBoard {
         ColorKind::BlackKnight.index(),
         ColorKind::WhiteKnight.index(),
     ];
-    POWERS[pos.index()][CK[color.index()]]
+    unsafe {
+        *POWERS
+            .get_unchecked(pos.index())
+            .get_unchecked(CK[color.index()])
+    }
 }
 
 #[inline(always)]
@@ -59,89 +71,213 @@ pub fn silver_power(color: Color, pos: Square) -> BitBoard {
         ColorKind::BlackSilver.index(),
         ColorKind::WhiteSilver.index(),
     ];
-    POWERS[pos.index()][CK[color.index()]]
+    unsafe {
+        *POWERS
+            .get_unchecked(pos.index())
+            .get_unchecked(CK[color.index()])
+    }
 }
 
 #[inline(always)]
 pub fn gold_power(color: Color, pos: Square) -> BitBoard {
     const CK: [usize; 2] = [ColorKind::BlackGold.index(), ColorKind::WhiteGold.index()];
-    POWERS[pos.index()][CK[color.index()]]
+    unsafe {
+        *POWERS
+            .get_unchecked(pos.index())
+            .get_unchecked(CK[color.index()])
+    }
 }
 
 #[inline(always)]
 pub fn king_power(pos: Square) -> BitBoard {
-    POWERS[pos.index()][ColorKind::King.index()]
+    unsafe {
+        *POWERS
+            .get_unchecked(pos.index())
+            .get_unchecked(ColorKind::King.index())
+    }
 }
 
 #[inline(always)]
 pub fn lion_king_power(pos: Square) -> BitBoard {
-    LION_KING_POWER[pos.index()]
+    unsafe { *LION_KING_POWER.get_unchecked(pos.index()) }
 }
 
 #[inline(always)]
 pub fn king_then_king_or_night_power(color: Color, pos: Square) -> BitBoard {
-    KING_THEN_KING_OR_NIGHT_POWER[color.index()][pos.index()]
+    unsafe {
+        *KING_THEN_KING_OR_NIGHT_POWER
+            .get_unchecked(color.index())
+            .get_unchecked(pos.index())
+    }
 }
 
 #[inline(always)]
 pub fn king_zone_lance_power(color: Color, pos: Square) -> BitBoard {
-    KING_ZONE_LANCE_POWER[color.index()][pos.index()]
+    unsafe {
+        *KING_ZONE_LANCE_POWER
+            .get_unchecked(color.index())
+            .get_unchecked(pos.index())
+    }
 }
 
 #[inline(always)]
 pub fn king_zone_bishop_power(pos: Square) -> BitBoard {
-    KING_ZONE_BISHOP_POWER[pos.index()]
+    unsafe { *KING_ZONE_BISHOP_POWER.get_unchecked(pos.index()) }
 }
 
 #[inline(always)]
 pub fn king_zone_rook_power(pos: Square) -> BitBoard {
-    KING_ZONE_ROOK_POWER[pos.index()]
+    unsafe { *KING_ZONE_ROOK_POWER.get_unchecked(pos.index()) }
 }
 
 #[inline(always)]
 pub fn ortho_step_power(pos: Square) -> BitBoard {
-    ORTHO_STEP_POWER[pos.index()]
+    unsafe { *ORTHO_STEP_POWER.get_unchecked(pos.index()) }
 }
 
 #[inline(always)]
 pub fn diag_step_power(pos: Square) -> BitBoard {
-    DIAG_STEP_POWER[pos.index()]
+    unsafe { *DIAG_STEP_POWER.get_unchecked(pos.index()) }
 }
 
 #[inline(always)]
 pub fn lance_power(color: Color, pos: Square) -> BitBoard {
     const CK: [usize; 2] = [ColorKind::BlackLance.index(), ColorKind::WhiteLance.index()];
-    POWERS[pos.index()][CK[color.index()]]
+    unsafe {
+        *POWERS
+            .get_unchecked(pos.index())
+            .get_unchecked(CK[color.index()])
+    }
 }
 
 #[inline(always)]
 pub fn bishop_power(pos: Square) -> BitBoard {
-    POWERS[pos.index()][ColorKind::Bishop.index()]
+    unsafe {
+        *POWERS
+            .get_unchecked(pos.index())
+            .get_unchecked(ColorKind::Bishop.index())
+    }
 }
 
 #[inline(always)]
 pub fn rook_power(pos: Square) -> BitBoard {
-    POWERS[pos.index()][ColorKind::Rook.index()]
+    unsafe {
+        *POWERS
+            .get_unchecked(pos.index())
+            .get_unchecked(ColorKind::Rook.index())
+    }
 }
 
 #[inline(always)]
 pub fn pro_bishop_power(pos: Square) -> BitBoard {
-    POWERS[pos.index()][ColorKind::ProBishop.index()]
+    unsafe {
+        *POWERS
+            .get_unchecked(pos.index())
+            .get_unchecked(ColorKind::ProBishop.index())
+    }
 }
 
 #[inline(always)]
 pub fn pro_rook_power(pos: Square) -> BitBoard {
-    POWERS[pos.index()][ColorKind::ProRook.index()]
+    unsafe {
+        *POWERS
+            .get_unchecked(pos.index())
+            .get_unchecked(ColorKind::ProRook.index())
+    }
 }
 
 #[inline(always)]
 pub fn queen_power(pos: Square) -> BitBoard {
-    QUEEN_POWER[pos.index()]
+    unsafe { *QUEEN_POWER.get_unchecked(pos.index()) }
 }
 
 #[inline(always)]
 pub fn king_and_any_power(color: Color, pos: Square) -> BitBoard {
-    KING_AND_ANY_POWER[color.index()][pos.index()]
+    unsafe {
+        *KING_AND_ANY_POWER
+            .get_unchecked(color.index())
+            .get_unchecked(pos.index())
+    }
+}
+
+/// Union of `pawn_power(color, s)` over all `s` in `bb` (pure SWAR shift, 0 memory loads).
+#[inline(always)]
+pub const fn pawn_step_bb(color: Color, bb: BitBoard) -> BitBoard {
+    if color.is_black() {
+        BitBoard::from_u128((bb.u128() & !BitBoard::ROW1.u128()) >> 1)
+    } else {
+        BitBoard::from_u128((bb.u128() & !BitBoard::ROW9.u128()) << 1)
+    }
+}
+
+/// Unique destination square of a pawn of `color` advancing 1 step from `src`
+/// (returns `src` if `src` is on the terminal rank where a pawn has no forward square).
+#[inline(always)]
+pub const fn pawn_advance_sq(color: Color, src: Square) -> Square {
+    if color.is_black() {
+        if src.row() > 0 {
+            Square::from_index(src.index() - 1)
+        } else {
+            src
+        }
+    } else if src.row() < 8 {
+        Square::from_index(src.index() + 1)
+    } else {
+        src
+    }
+}
+
+/// Union of `knight_power(color, s)` over all `s` in `bb` (pure SWAR shifts, 0 memory loads).
+#[inline(always)]
+pub const fn knight_step_bb(color: Color, bb: BitBoard) -> BitBoard {
+    let fwd2 = if color.is_black() {
+        (bb.u128() & !(BitBoard::ROW1.u128() | BitBoard::ROW2.u128())) >> 2
+    } else {
+        (bb.u128() & !(BitBoard::ROW8.u128() | BitBoard::ROW9.u128())) << 2
+    };
+    BitBoard::from_u128((fwd2 >> 9) | ((fwd2 << 9) & BitBoard::FULL.u128()))
+}
+
+/// Union of `ortho_step_power(s)` over all `s` in `bb` (pure SWAR shifts, 0 memory loads).
+#[inline(always)]
+pub const fn ortho_step_bb(bb: BitBoard) -> BitBoard {
+    let u = bb.u128();
+    let up = (u & !BitBoard::ROW1.u128()) >> 1;
+    let down = (u & !BitBoard::ROW9.u128()) << 1;
+    let right = u >> 9;
+    let left = (u << 9) & BitBoard::FULL.u128();
+    BitBoard::from_u128(up | down | right | left)
+}
+
+/// Union of `diag_step_power(s)` over all `s` in `bb` (pure SWAR shifts, 0 memory loads).
+#[inline(always)]
+pub const fn diag_step_bb(bb: BitBoard) -> BitBoard {
+    let u = bb.u128();
+    let v = ((u & !BitBoard::ROW1.u128()) >> 1) | ((u & !BitBoard::ROW9.u128()) << 1);
+    BitBoard::from_u128((v >> 9) | ((v << 9) & BitBoard::FULL.u128()))
+}
+
+/// Union of `silver_power(color, s)` over all `s` in `bb`.
+#[inline(always)]
+pub const fn silver_step_bb(color: Color, bb: BitBoard) -> BitBoard {
+    BitBoard::from_u128(diag_step_bb(bb).u128() | pawn_step_bb(color, bb).u128())
+}
+
+/// Union of `gold_power(color, s)` over all `s` in `bb`.
+#[inline(always)]
+pub const fn gold_step_bb(color: Color, bb: BitBoard) -> BitBoard {
+    let fwd = pawn_step_bb(color, bb).u128();
+    let fwd_diag = (fwd >> 9) | ((fwd << 9) & BitBoard::FULL.u128());
+    BitBoard::from_u128(ortho_step_bb(bb).u128() | fwd_diag)
+}
+
+/// Union of `king_power(s)` over all `s` in `bb`.
+#[inline(always)]
+pub const fn king_step_bb(bb: BitBoard) -> BitBoard {
+    let u = bb.u128();
+    let ud = ((u & !BitBoard::ROW1.u128()) >> 1) | ((u & !BitBoard::ROW9.u128()) << 1);
+    let v = u | ud;
+    BitBoard::from_u128(ud | (v >> 9) | ((v << 9) & BitBoard::FULL.u128()))
 }
 
 type KindPower = [[BitBoard; 81]; 2];

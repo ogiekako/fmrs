@@ -4,6 +4,16 @@ use std::cell::RefCell;
 
 use smallvec::SmallVec;
 
+use crate::futsuu::backend::{HsOracle, OnePlyMate, PositionBackend};
+use crate::futsuu::ni_cache::{
+    mkey_set, pack_ni_mask, pack_ni_mask_cap, req_no_w_lance_col, white_slider_mask_from_bbs,
+    BoardPlanes, MAX_HAND, REQ_NO_W_BISH, REQ_NO_W_ROOK,
+};
+use crate::futsuu::types::{
+    KeyState, MKey, Move, MoveChain, MvItem, Turn, DISTANCE, FU, GFU, GGI, GHI, GI, GKA, GKE, GKI,
+    GKY, GNG, GNK, GNY, GOU, GRY, GTO, GUM, HI, KA, KE, KI, KY, N_KOMAS, N_SQUARE, SFU, SGI, SHI,
+    SKA, SKE, SKI, SKY, SNG, SNK, SNY, SOU, SPC, SRY, STO, SUM,
+};
 use crate::piece::{Color, Kind};
 use crate::position::advance::advance::{advance_aux, advance_white_with_attacker};
 use crate::position::advance::attack_prevent::{attacker, Attacker};
@@ -16,16 +26,6 @@ use crate::position::position::PositionAux;
 use crate::position::zobrist::{zobrist, zobrist_raw};
 use crate::position::{Movement, Square};
 use crate::sfen;
-use crate::futsuu::backend::{HsOracle, OnePlyMate, PositionBackend};
-use crate::futsuu::ni_cache::{
-    mkey_set, pack_ni_mask, pack_ni_mask_cap, req_no_w_lance_col, white_slider_mask_from_bbs,
-    BoardPlanes, MAX_HAND, REQ_NO_W_BISH, REQ_NO_W_ROOK,
-};
-use crate::futsuu::types::{
-    KeyState, MKey, Move, MoveChain, MvItem, Turn, DISTANCE, FU, GFU, GGI, GHI, GI, GKA, GKE, GKI,
-    GKY, GNG, GNK, GNY, GOU, GRY, GTO, GUM, HI, KA, KE, KI, KY, N_KOMAS, N_SQUARE, SFU, SGI, SHI,
-    SKA, SKE, SKI, SKY, SNG, SNK, SNY, SOU, SPC, SRY, STO, SUM,
-};
 
 /// Constant XORed into `board_digest()` when it is White's turn so board+turn Zobrist key
 /// distinguishes side-to-move while excluding hands.
@@ -120,15 +120,9 @@ fn sq_from_fmrs(sq: Square) -> usize {
 pub fn move_to_movement(mv: Move) -> Movement {
     let dest = sq_to_fmrs(mv.dest());
     if mv.is_drop() {
-        Movement::Drop(dest, ktype_to_kind(mv.hand_ktype()))
+        Movement::drop(dest, ktype_to_kind(mv.hand_ktype()))
     } else {
-        Movement::Move {
-            source: sq_to_fmrs(mv.prev_pos as usize),
-            dest,
-            promote: mv.is_promote(),
-            source_kind_hint: None,
-            capture_kind_hint: None,
-        }
+        Movement::move_without_hint(sq_to_fmrs(mv.prev_pos as usize), dest, mv.is_promote())
     }
 }
 
@@ -201,34 +195,34 @@ fn kind_color_to_koma(color: Color, kind: Kind) -> u8 {
 
 #[inline(always)]
 fn movement_to_move_and_hints(pos: &PositionAux, side: Color, m: Movement) -> (Move, u8, u8) {
-    match m {
-        Movement::Drop(to, kind) => (
-            Move::drop(kind_to_ktype(kind), SQ_FROM_FMRS[to.index()]),
+    if m.is_drop() {
+        (
+            Move::drop(
+                kind_to_ktype(m.drop_kind()),
+                SQ_FROM_FMRS[m.drop_pos().index()],
+            ),
             0,
             0,
-        ),
-        Movement::Move {
-            source,
-            source_kind_hint,
-            dest,
-            promote,
-            capture_kind_hint,
-        } => {
-            let s_kind = source_kind_hint.unwrap_or_else(|| pos.must_get_kind(source));
-            let src_koma = kind_color_to_koma(side, s_kind);
-            let cap_koma = match capture_kind_hint.unwrap_or_else(|| pos.get_kind(dest)) {
-                Some(ck) => kind_color_to_koma(side.opposite(), ck),
-                None => SPC,
-            };
-            let s_idx = SQ_FROM_FMRS[source.index()];
-            let d_idx = SQ_FROM_FMRS[dest.index()];
-            let mv = if promote {
-                Move::promote(s_idx, d_idx)
-            } else {
-                Move::normal(s_idx, d_idx)
-            };
-            (mv, src_koma, cap_koma)
-        }
+        )
+    } else {
+        let source = m.source();
+        let dest = m.dest();
+        let s_kind = m
+            .source_kind_hint()
+            .unwrap_or_else(|| pos.must_get_kind(source));
+        let src_koma = kind_color_to_koma(side, s_kind);
+        let cap_koma = match m.capture_kind_hint().unwrap_or_else(|| pos.get_kind(dest)) {
+            Some(ck) => kind_color_to_koma(side.opposite(), ck),
+            None => SPC,
+        };
+        let s_idx = SQ_FROM_FMRS[source.index()];
+        let d_idx = SQ_FROM_FMRS[dest.index()];
+        let mv = if m.promote() {
+            Move::promote(s_idx, d_idx)
+        } else {
+            Move::normal(s_idx, d_idx)
+        };
+        (mv, src_koma, cap_koma)
     }
 }
 
@@ -321,7 +315,11 @@ impl FastBoardAttacks {
 
         let b_bb = BitBoard::from_u128(b);
         for sq in kbb.bitboard(Kind::Lance) & b_bb {
-            add_att2(&mut e1, &mut e2, lance_reachable(occ, Color::BLACK, sq).u128());
+            add_att2(
+                &mut e1,
+                &mut e2,
+                lance_reachable(occ, Color::BLACK, sq).u128(),
+            );
         }
         for sq in bishopish & b_bb {
             add_att2(&mut e1, &mut e2, bishop_reachable(occ, sq).u128());
@@ -380,7 +378,11 @@ impl FastBoardAttacks {
 
         let b_bb = BitBoard::from_u128(b);
         for sq in lance & b_bb {
-            add_att2(&mut be1, &mut be2, lance_reachable(occ, Color::BLACK, sq).u128());
+            add_att2(
+                &mut be1,
+                &mut be2,
+                lance_reachable(occ, Color::BLACK, sq).u128(),
+            );
         }
         for sq in bishopish & b_bb {
             add_att2(&mut be1, &mut be2, bishop_reachable(occ, sq).u128());
@@ -457,11 +459,21 @@ impl FastBoardAttacks {
         add_att3(&mut be1, &mut be2, &mut be3, b_swe >> 9);
 
         let b_dn = (silver | goldish | ryu | king) & b;
-        add_att3(&mut be1, &mut be2, &mut be3, ((b_dn & BB_NOT_ROW1) << 8) & BB_FULL);
+        add_att3(
+            &mut be1,
+            &mut be2,
+            &mut be3,
+            ((b_dn & BB_NOT_ROW1) << 8) & BB_FULL,
+        );
         add_att3(&mut be1, &mut be2, &mut be3, (b_dn & BB_NOT_ROW1) >> 10);
 
         let b_ds = (silver | ryu | king) & b;
-        add_att3(&mut be1, &mut be2, &mut be3, ((b_ds & BB_NOT_ROW9) << 10) & BB_FULL);
+        add_att3(
+            &mut be1,
+            &mut be2,
+            &mut be3,
+            ((b_ds & BB_NOT_ROW9) << 10) & BB_FULL,
+        );
         add_att3(&mut be1, &mut be2, &mut be3, (b_ds & BB_NOT_ROW9) >> 8);
 
         let b_ke = knight & b & BB_NOT_ROW12;
@@ -472,10 +484,20 @@ impl FastBoardAttacks {
 
         let b_bb = BitBoard::from_u128(b);
         for sq in lance & b_bb {
-            add_att3(&mut be1, &mut be2, &mut be3, lance_reachable(occ, Color::BLACK, sq).u128());
+            add_att3(
+                &mut be1,
+                &mut be2,
+                &mut be3,
+                lance_reachable(occ, Color::BLACK, sq).u128(),
+            );
         }
         for sq in bishopish & b_bb {
-            add_att3(&mut be1, &mut be2, &mut be3, bishop_reachable(occ, sq).u128());
+            add_att3(
+                &mut be1,
+                &mut be2,
+                &mut be3,
+                bishop_reachable(occ, sq).u128(),
+            );
         }
         for sq in rookish & b_bb {
             add_att3(&mut be1, &mut be2, &mut be3, rook_reachable(occ, sq).u128());
@@ -508,7 +530,11 @@ impl FastBoardAttacks {
 
         let w_bb = BitBoard::from_u128(w);
         for sq in lance & w_bb {
-            add_att2(&mut we1, &mut we2, lance_reachable(occ, Color::WHITE, sq).u128());
+            add_att2(
+                &mut we1,
+                &mut we2,
+                lance_reachable(occ, Color::WHITE, sq).u128(),
+            );
         }
         for sq in bishopish & w_bb {
             add_att2(&mut we1, &mut we2, bishop_reachable(occ, sq).u128());
@@ -763,14 +789,11 @@ impl FmrsPos {
 
         let black_bb = self.pos.color_bb(Color::BLACK);
         let mut candidates = (king_power(dest_sq) & black_bb)
-            | (knight_power(Color::WHITE, dest_sq)
-                & self.pos.bitboard(Color::BLACK, Kind::Knight));
+            | (knight_power(Color::WHITE, dest_sq) & self.pos.bitboard(Color::BLACK, Kind::Knight));
         candidates |= lance_reachable(occ, Color::WHITE, dest_sq)
             & self.pos.bitboard(Color::BLACK, Kind::Lance);
-        candidates |= bishop_reachable(occ, dest_sq)
-            & (self.pos.bishopish() & black_bb);
-        candidates |= rook_reachable(occ, dest_sq)
-            & (self.pos.rookish() & black_bb);
+        candidates |= bishop_reachable(occ, dest_sq) & (self.pos.bishopish() & black_bb);
+        candidates |= rook_reachable(occ, dest_sq) & (self.pos.rookish() & black_bb);
 
         let opts_zero = AdvanceOptions {
             max_allowed_branches: Some(0),
@@ -782,8 +805,7 @@ impl FmrsPos {
             if src_kind == Kind::King || !power(Color::WHITE, dest_sq, src_kind).contains(src_sq) {
                 continue;
             }
-            let can_prom =
-                src_kind.promote().is_some() && (src_sq.row() < 3 || dest_sq.row() < 3);
+            let can_prom = src_kind.promote().is_some() && (src_sq.row() < 3 || dest_sq.row() < 3);
             let must_prom = match src_kind {
                 Kind::Pawn | Kind::Lance => dest_sq.row() == 0,
                 Kind::Knight => dest_sq.row() <= 1,
@@ -801,13 +823,13 @@ impl FmrsPos {
             for &promote in try_proms {
                 let mut test_pos = self.pos.clone();
                 test_pos.set_turn(Color::BLACK);
-                test_pos.do_move(&Movement::Move {
-                    source: src_sq,
-                    dest: dest_sq,
+                test_pos.do_move(&Movement::move_with_opt_hints(
+                    src_sq,
+                    Some(src_kind),
+                    dest_sq,
                     promote,
-                    source_kind_hint: Some(src_kind),
-                    capture_kind_hint: None,
-                });
+                    None,
+                ));
                 if self.black_ou != NO_SQ && attacker(&test_pos, Color::BLACK, true).is_some() {
                     continue;
                 }
@@ -888,8 +910,7 @@ impl FmrsPos {
         let occ = self.pos.occupied_bb();
         let black_bb = self.pos.black_bb();
         let mut candidates = (king_power(dest_sq) & black_bb)
-            | (knight_power(Color::WHITE, dest_sq)
-                & self.pos.bitboard(Color::BLACK, Kind::Knight));
+            | (knight_power(Color::WHITE, dest_sq) & self.pos.bitboard(Color::BLACK, Kind::Knight));
         candidates |= lance_reachable(occ, Color::WHITE, dest_sq)
             & self.pos.bitboard(Color::BLACK, Kind::Lance);
         candidates |= bishop_reachable(occ, dest_sq) & (self.pos.bishopish() & black_bb);
@@ -949,13 +970,13 @@ impl FmrsPos {
                 }
 
                 let mut test_pos = self.pos.clone();
-                test_pos.do_move(&Movement::Move {
-                    source: src_sq,
-                    source_kind_hint: Some(src_kind),
-                    dest: dest_sq,
+                test_pos.do_move(&Movement::move_with_hint(
+                    src_sq,
+                    src_kind,
+                    dest_sq,
                     promote,
-                    capture_kind_hint: Some(cap_kind_opt),
-                });
+                    cap_kind_opt,
+                ));
                 if self.black_ou != NO_SQ && attacker(&test_pos, Color::BLACK, true).is_some() {
                     continue;
                 }
@@ -1163,7 +1184,8 @@ impl PositionBackend for FmrsPos {
             let src_z = SQ_ZBASE[mv.prev_pos as usize];
             let src_koma = item.src_koma as usize;
             let dst_koma = src_koma + if mv.is_promote() { 8 } else { 0 };
-            zkey ^= zobrist_raw(src_z | KOMA_CK[src_koma]) ^ zobrist_raw(dest_z | KOMA_CK[dst_koma]);
+            zkey ^=
+                zobrist_raw(src_z | KOMA_CK[src_koma]) ^ zobrist_raw(dest_z | KOMA_CK[dst_koma]);
             let cap_koma = item.cap_koma;
             if cap_koma != 0 {
                 zkey ^= zobrist_raw(dest_z | KOMA_CK[cap_koma as usize]);
@@ -1278,13 +1300,9 @@ impl PositionBackend for FmrsPos {
             } else {
                 s_kind
             };
-            next.do_move(&Movement::Move {
-                source,
-                source_kind_hint: Some(s_kind),
-                dest,
-                promote,
-                capture_kind_hint: Some(c_kind),
-            });
+            next.do_move(&Movement::move_with_hint(
+                source, s_kind, dest, promote, c_kind,
+            ));
             if next_is_white {
                 let wo = sq_to_fmrs(white_ou as usize);
                 let src_aligned = source.col() == wo.col()
@@ -1483,7 +1501,11 @@ impl PositionBackend for FmrsPos {
         release_raw_mov_buf(raw);
     }
 
-    fn generate_evasion_with<O: HsOracle>(&self, oracle: &mut O, out: &mut Vec<MvItem>) -> (bool, bool) {
+    fn generate_evasion_with<O: HsOracle>(
+        &self,
+        oracle: &mut O,
+        out: &mut Vec<MvItem>,
+    ) -> (bool, bool) {
         let opts = AdvanceOptions::default();
         let mut raw = acquire_raw_mov_buf();
         if advance_white_with_attacker(&self.pos, &opts, self.attacker, &mut raw).is_err()
@@ -1530,10 +1552,13 @@ impl PositionBackend for FmrsPos {
 
         // `ORDERED_BETWEEN` + `Hands::kinds` already emit `inter_drops` in exact
         // `(DISTANCE[ou][mv.dest()], mv.hand_ktype())` non-decreasing order!
-        debug_assert!(inter_drops
-            .windows(2)
-            .all(|w| (DISTANCE[ou][w[0].dest()], w[0].hand_ktype())
-                <= (DISTANCE[ou][w[1].dest()], w[1].hand_ktype())));
+        debug_assert!(inter_drops.windows(2).all(|w| (
+            DISTANCE[ou][w[0].dest()],
+            w[0].hand_ktype()
+        ) <= (
+            DISTANCE[ou][w[1].dest()],
+            w[1].hand_ktype()
+        )));
 
         let mut filtered_drops: MoveChain = MoveChain::new();
         if !inter_drops.is_empty() {
@@ -1544,8 +1569,8 @@ impl PositionBackend for FmrsPos {
                     let d = mv.dest();
                     if cur_dest != Some(d) {
                         cur_dest = Some(d);
-                        cur_futile = !self.self_effect_contains(d)
-                            && self.is_futile_drop_square(d, oracle);
+                        cur_futile =
+                            !self.self_effect_contains(d) && self.is_futile_drop_square(d, oracle);
                         if cur_futile {
                             invalid_drops = true;
                         }
@@ -1947,13 +1972,13 @@ impl FmrsPos {
                 continue;
             }
             let mut moved = test_pos.clone();
-            moved.do_move(&Movement::Move {
-                source: wk,
-                source_kind_hint: Some(Kind::King),
-                dest: u,
-                promote: false,
-                capture_kind_hint: None,
-            });
+            moved.do_move(&Movement::move_with_opt_hints(
+                wk,
+                Some(Kind::King),
+                u,
+                false,
+                None,
+            ));
             if attacker(&moved, Color::WHITE, true).is_none() {
                 return Some((1u128 << u.index()) | ni_black_attack_guard(occ_no_wk, u));
             }
@@ -1972,13 +1997,13 @@ impl FmrsPos {
                 continue;
             }
             let mut after_cap = test_pos.clone();
-            after_cap.do_move(&Movement::Move {
-                source: d,
-                source_kind_hint: Some(dk),
+            after_cap.do_move(&Movement::move_with_hint(
+                d,
+                dk,
                 dest,
-                promote: false,
-                capture_kind_hint: Some(Some(Kind::Pawn)),
-            });
+                false,
+                Some(Kind::Pawn),
+            ));
             if attacker(&after_cap, Color::WHITE, true).is_none() {
                 let mut m = (1u128 << d.index()) | BitBoard::between(d, dest).u128();
                 if d.col() == wk.col() || d.row() == wk.row() {
@@ -2056,14 +2081,8 @@ impl FmrsPos {
         let mut def_max = MAX_HAND;
 
         if atk.double_check.is_none() {
-            mask |= ni_white_attack_guard_smart(
-                occ,
-                atk.pos,
-                w_bish,
-                w_rook,
-                w_lance,
-                &mut req_absent,
-            );
+            mask |=
+                ni_white_attack_guard_smart(occ, atk.pos, w_bish, w_rook, w_lance, &mut req_absent);
             let between = BitBoard::between(atk.pos, wk).u128();
             if between != 0 {
                 mask |= between;
@@ -2077,7 +2096,10 @@ impl FmrsPos {
                         w_lance,
                         &mut req_absent,
                     );
-                    if s.row() < 2 && def_cur.ky() > 0 && (w_lance & (0x1ffu128 << (s.col() * 9))) == 0 {
+                    if s.row() < 2
+                        && def_cur.ky() > 0
+                        && (w_lance & (0x1ffu128 << (s.col() * 9))) == 0
+                    {
                         req_absent |= req_no_w_lance_col(s.col());
                     }
                 }

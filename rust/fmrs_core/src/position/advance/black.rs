@@ -1,12 +1,18 @@
 use crate::piece::{Color, Kind};
 use crate::position::advance::options::AdvanceResult;
+use crate::position::bitboard::kind_bitboard::{capture_hint_code_from_cache, KindCache};
 use crate::position::position::PositionAux;
-use crate::position::{Movement, Square};
+use crate::position::{BitBoard, Movement, Square};
 
-use super::attack_prevent::{attack_preventing_movements, attacker};
+use super::attack_prevent::{attack_preventing_movements, attacker, MAX_EMISSIONS_UPPER_BOUND};
+#[cfg(not(debug_assertions))]
+use super::attack_prevent::{emit_drops_raw, emit_moves_from_raw};
 use super::black_kernel::{gen_black_checks, MoveSink};
-use super::{common, AdvanceOptions};
+#[cfg(debug_assertions)]
+use super::common;
+use super::AdvanceOptions;
 
+#[inline]
 pub(super) fn advance(
     position: &PositionAux,
     options: &AdvanceOptions,
@@ -30,14 +36,24 @@ pub(super) fn advance(
     }
 
     if options.max_allowed_branches.is_none() {
-        if res.capacity().saturating_sub(res.len()) < 64 {
-            res.reserve(64);
+        let len = res.len();
+        if res.capacity().wrapping_sub(len) < MAX_EMISSIONS_UPPER_BOUND {
+            res.reserve(MAX_EMISSIONS_UPPER_BOUND);
         }
+        let base = res.as_mut_ptr();
         let mut sink = UnboundedVecMoveSink {
+            #[cfg(debug_assertions)]
             position,
-            result: res,
+            kind_at: position.kind_at(),
+            ptr: unsafe { base.add(len) },
         };
-        gen_black_checks(position, &mut sink)
+        let r = gen_black_checks(position, &mut sink);
+        unsafe {
+            let final_len = sink.ptr.offset_from(base) as usize;
+            debug_assert!(final_len <= res.capacity());
+            res.set_len(final_len);
+        }
+        r
     } else {
         let mut sink = BoundedVecMoveSink {
             position,
@@ -50,14 +66,17 @@ pub(super) fn advance(
 }
 
 struct UnboundedVecMoveSink<'a> {
+    #[cfg(debug_assertions)]
     position: &'a PositionAux,
-    result: &'a mut Vec<Movement>,
+    kind_at: &'a KindCache,
+    ptr: *mut Movement,
 }
 
 impl MoveSink for UnboundedVecMoveSink<'_> {
     #[inline(always)]
     fn emit_drop(&mut self, pos: Square, kind: Kind) -> AdvanceResult<()> {
-        let movement = Movement::Drop(pos, kind);
+        let movement = Movement::drop(pos, kind);
+        #[cfg(debug_assertions)]
         debug_assert!(
             {
                 let mut np = self.position.clone();
@@ -67,7 +86,10 @@ impl MoveSink for UnboundedVecMoveSink<'_> {
             "Black king checked after drop: {:?}",
             movement
         );
-        self.result.push(movement);
+        unsafe {
+            *self.ptr = movement;
+            self.ptr = self.ptr.add(1);
+        }
         Ok(())
     }
 
@@ -79,8 +101,9 @@ impl MoveSink for UnboundedVecMoveSink<'_> {
         dest: Square,
         promote: bool,
     ) -> AdvanceResult<()> {
-        let capture_kind = self.position.get_kind(dest);
-        let movement = Movement::move_with_hint(source, source_kind, dest, promote, capture_kind);
+        let cap_code = capture_hint_code_from_cache(self.kind_at, dest);
+        let movement = Movement::move_with_raw_cap(source, source_kind, dest, promote, cap_code);
+        #[cfg(debug_assertions)]
         debug_assert!(
             {
                 let mut np = self.position.clone();
@@ -90,7 +113,43 @@ impl MoveSink for UnboundedVecMoveSink<'_> {
             "Black king checked after move: {:?}",
             movement
         );
-        self.result.push(movement);
+        unsafe {
+            *self.ptr = movement;
+            self.ptr = self.ptr.add(1);
+        }
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn emit_drops(&mut self, dests: BitBoard, kind: Kind) -> AdvanceResult<()> {
+        #[cfg(debug_assertions)]
+        for dst in dests {
+            self.emit_drop(dst, kind)?;
+        }
+        #[cfg(not(debug_assertions))]
+        unsafe {
+            self.ptr = emit_drops_raw(self.ptr, dests, kind);
+        }
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn emit_moves_from(
+        &mut self,
+        source: Square,
+        source_kind: Kind,
+        dests: BitBoard,
+        promote: bool,
+    ) -> AdvanceResult<()> {
+        #[cfg(debug_assertions)]
+        for dst in dests {
+            self.emit_move(source, source_kind, dst, promote)?;
+        }
+        #[cfg(not(debug_assertions))]
+        unsafe {
+            self.ptr =
+                emit_moves_from_raw(self.ptr, self.kind_at, source, source_kind, dests, promote);
+        }
         Ok(())
     }
 }
@@ -105,7 +164,8 @@ struct BoundedVecMoveSink<'a> {
 impl MoveSink for BoundedVecMoveSink<'_> {
     #[inline(always)]
     fn emit_drop(&mut self, pos: Square, kind: Kind) -> AdvanceResult<()> {
-        let movement = Movement::Drop(pos, kind);
+        let movement = Movement::drop(pos, kind);
+        #[cfg(debug_assertions)]
         debug_assert!(
             {
                 let mut np = self.position.clone();
@@ -132,8 +192,9 @@ impl MoveSink for BoundedVecMoveSink<'_> {
         dest: Square,
         promote: bool,
     ) -> AdvanceResult<()> {
-        let capture_kind = self.position.get_kind(dest);
-        let movement = Movement::move_with_hint(source, source_kind, dest, promote, capture_kind);
+        let cap_code = self.position.capture_hint_code(dest);
+        let movement = Movement::move_with_raw_cap(source, source_kind, dest, promote, cap_code);
+        #[cfg(debug_assertions)]
         debug_assert!(
             {
                 let mut np = self.position.clone();

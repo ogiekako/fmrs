@@ -4367,16 +4367,11 @@ impl HistoryTable {
 /// For Move without source_kind_hint, we fall back to dest-only (kind_idx = 0).
 #[inline(always)]
 fn movement_hist_idx(m: &Movement) -> usize {
-    match m {
-        Movement::Drop(sq, kind) => kind.index() * 81 + sq.index(),
-        Movement::Move {
-            dest,
-            source_kind_hint,
-            ..
-        } => {
-            let kind_idx = source_kind_hint.map_or(0, |k| k.index());
-            kind_idx * 81 + dest.index()
-        }
+    if m.is_drop() {
+        m.drop_kind().index() * 81 + m.drop_pos().index()
+    } else {
+        let kind_idx = m.source_kind_hint().map_or(0, |k| k.index());
+        kind_idx * 81 + m.dest().index()
     }
 }
 

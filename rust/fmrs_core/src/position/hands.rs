@@ -114,11 +114,15 @@ impl Hands {
         Kinds::new(low5 | bit5 | bit6)
     }
     #[inline(always)]
-    pub fn has(&self, c: Color, k: Kind) -> bool {
+    pub const fn has(&self, c: Color, k: Kind) -> bool {
+        if !k.is_hand_piece() {
+            return false;
+        }
         self.h[c.index()] & Self::area_of(k) != 0
     }
 
-    fn area_of(k: Kind) -> u64 {
+    #[inline(always)]
+    const fn area_of(k: Kind) -> u64 {
         MASKS[k.index()] << SHIFTS[k.index()]
     }
     /// The unit increment for one piece of kind `k` within a color word. Color is

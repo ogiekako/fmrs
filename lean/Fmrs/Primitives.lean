@@ -80,6 +80,40 @@ def ortho_step_power (sq : Square) : BitBoard :=
 def diag_step_power (sq : Square) : BitBoard :=
   (king_power sq).andNot (rook_power sq)
 
+def pawn_step_bb (c : Color) (bb : BitBoard) : BitBoard :=
+  bb.foldSquares BitBoard.EMPTY (fun acc s => acc ||| pawn_power c s)
+
+def pawn_advance_sq (c : Color) (src : Square) : Square :=
+  if c.isBlack then
+    if h : src.row.val > 0 then
+      ⟨src.val - 1, by omega⟩
+    else
+      src
+  else
+    if h : src.row.val < 8 then
+      have hlt : src.val + 1 < 81 := by
+        have hr : src.val % 9 < 8 := h
+        have hc : src.val < 81 := src.isLt
+        omega
+      ⟨src.val + 1, hlt⟩
+    else
+      src
+
+def knight_step_bb (c : Color) (bb : BitBoard) : BitBoard :=
+  bb.foldSquares BitBoard.EMPTY (fun acc s => acc ||| knight_power c s)
+
+def silver_step_bb (c : Color) (bb : BitBoard) : BitBoard :=
+  bb.foldSquares BitBoard.EMPTY (fun acc s => acc ||| silver_power c s)
+
+def gold_step_bb (c : Color) (bb : BitBoard) : BitBoard :=
+  bb.foldSquares BitBoard.EMPTY (fun acc s => acc ||| gold_power c s)
+
+def king_step_bb (bb : BitBoard) : BitBoard :=
+  bb.foldSquares BitBoard.EMPTY (fun acc s => acc ||| king_power s)
+
+def BitBoard.colMaskBb (bb : BitBoard) : BitBoard :=
+  BitBoard.buildFromPred (fun dst => bb.toList.any (fun s => s.col == dst.col))
+
 def betweenPred (a b sq : Square) : Bool :=
   let dc := b.colInt - a.colInt
   let dr := b.rowInt - a.rowInt
@@ -251,6 +285,9 @@ def capturable_by (pos : PositionAux) (c : Color) : BitBoard :=
 def hand_kinds (pos : PositionAux) (c : Color) : List Kind :=
   Kind.handKinds.filter (fun k => Spec.hasHand pos.spec c k)
 
+def has_hand (pos : PositionAux) (c : Color) (k : Kind) : Bool :=
+  k.isHandKind && Spec.hasHand pos.spec c k
+
 def col_has_pawn_at (pos : PositionAux) (c : Color) (sq : Square) : Bool :=
   Spec.colHasPawn pos.spec.board c sq.col
 
@@ -282,11 +319,17 @@ end Attacker
 def promotable (sq : Square) (c : Color) : Bool :=
   Spec.isPromotableSq c sq
 
+def promotable_mask (c : Color) : BitBoard :=
+  BitBoard.buildFromPred (fun sq => Spec.isPromotableSq c sq)
+
 def is_movable (c : Color) (dst : Square) (k : Kind) : Bool :=
   Spec.isMovableDest c dst k
 
 def movable_dest_mask (c : Color) (k : Kind) : BitBoard :=
   BitBoard.buildFromPred (fun dst => Spec.isMovableDest c dst k)
+
+def filter_drop_kinds (hand : List Kind) (c : Color) (dst : Square) (allow_pawn : Bool) : List Kind :=
+  hand.filter (fun k => (!(k == .pawn) || allow_pawn) && is_movable c dst k)
 
 def reachable_core (occ : BitBoard) (c : Color) (sq : Square) (k : Kind) : BitBoard :=
   match k with
@@ -326,8 +369,18 @@ instance : IntoList (List α) α where
 def emit_drop (_pos : PositionAux) (sq : Square) (kind : Kind) : List HintedMovement :=
   [.drop sq kind]
 
+def emit_drops (pos : PositionAux) (dests : BitBoard) (kind : Kind) : List HintedMovement :=
+  dests.toList.flatMap (fun sq => emit_drop pos sq kind)
+
+def emit_drops_at (pos : PositionAux) (sq : Square) (kinds : List Kind) : List HintedMovement :=
+  kinds.flatMap (fun kind => emit_drop pos sq kind)
+
 def emit_move (pos : PositionAux) (source : Square) (source_kind : Kind)
     (dest : Square) (promote : Bool) : List HintedMovement :=
   [.move source source_kind dest promote (pos.get_kind dest)]
+
+def emit_moves_from (pos : PositionAux) (source : Square) (source_kind : Kind)
+    (dests : BitBoard) (promote : Bool) : List HintedMovement :=
+  dests.toList.flatMap (fun dest => emit_move pos source source_kind dest promote)
 
 end Fmrs

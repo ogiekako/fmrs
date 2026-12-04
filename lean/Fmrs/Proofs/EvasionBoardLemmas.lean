@@ -141,35 +141,197 @@ private theorem is_double_check_opt_imp_isSome {acc : Option Attacker}
   | none => simp [Generated.is_double_check_opt] at h
   | some _ => rfl
 
-private theorem foldl_isSome_or (l : List Square) (init : Option Attacker)
-    (step : Option Attacker → Square → Option Attacker) (P : Square → Bool)
-    (hMono : ∀ acc sq, acc.isSome = true → (step acc sq).isSome = true)
-    (hNone : ∀ sq ∈ l, (step none sq).isSome = P sq) :
-    (l.foldl step init).isSome = (init.isSome || l.any P) := by
-  induction l generalizing init with
-  | nil => simp
-  | cons hd tl ih =>
-      simp only [List.foldl_cons, List.any_cons]
-      have hhd : (step none hd).isSome = P hd := hNone hd List.mem_cons_self
-      have htl : ∀ sq ∈ tl, (step none sq).isSome = P sq :=
-        fun sq h => hNone sq (List.mem_cons_of_mem hd h)
-      cases init with
-      | some a =>
-          have hs : (step (some a) hd).isSome = true := hMono (some a) hd rfl
-          rw [ih (step (some a) hd) htl, hs]
-          simp
-      | none =>
-          rw [ih (step none hd) htl, hhd]
-          simp
+private theorem record_attacker_some_double (first : Attacker) (sq : Square) (k : Kind) :
+    Generated.is_double_check_opt (Generated.record_attacker (some first) sq k) = true := by
+  unfold Generated.record_attacker Generated.is_double_check_opt
+  dsimp only
+  cases hdc : first.has_double_check
+  · simp [Attacker.with_second, Attacker.has_double_check]
+  · simp [hdc]
 
-private theorem foldSquares_isSome_or (bb : BitBoard) (init : Option Attacker)
-    (step : Option Attacker → Square → Option Attacker) (P : Square → Bool)
-    (hMono : ∀ acc sq, acc.isSome = true → (step acc sq).isSome = true)
-    (hNone : ∀ sq, bb.contains sq = true → (step none sq).isSome = P sq) :
-    (bb.foldSquares init step).isSome = (init.isSome || bb.toList.any P) := by
-  unfold BitBoard.foldSquares
-  exact foldl_isSome_or bb.toList init step P hMono
-    (fun sq hm => hNone sq ((BitBoard.mem_toList bb sq).mp hm))
+private theorem merge_attackers_bb_empty (pos : PositionAux) (acc : Option Attacker)
+    (att_bb : BitBoard) (earlyReturn : Bool) (hEmp : att_bb.isEmpty = true) :
+    Generated.merge_attackers_bb pos acc att_bb earlyReturn = acc := by
+  unfold Generated.merge_attackers_bb
+  simp [hEmp]
+
+private theorem merge_attackers_bb_isSome (pos : PositionAux) (acc : Option Attacker)
+    (att_bb : BitBoard) (earlyReturn : Bool) :
+    (Generated.merge_attackers_bb pos acc att_bb earlyReturn).isSome =
+      (acc.isSome || !att_bb.isEmpty) := by
+  unfold Generated.merge_attackers_bb
+  by_cases hEmp : att_bb.isEmpty = true
+  · simp [hEmp]
+  · have hEmpF : att_bb.isEmpty = false := Bool.eq_false_iff.mpr hEmp
+    simp only [hEmpF, Bool.false_or, Bool.not_false, Bool.or_true]
+    split
+    · next hCond =>
+      rw [Bool.or_eq_true] at hCond
+      rcases hCond with hEr | hDc
+      · rw [Bool.and_eq_true] at hEr; exact hEr.2
+      · exact is_double_check_opt_imp_isSome hDc
+    · cases hF1 : att_bb.firstSq with
+      | none =>
+          exfalso
+          rcases (BitBoard.isEmpty_eq_false_iff att_bb).mp hEmpF with ⟨sq, hsq⟩
+          rw [(BitBoard.firstSq_eq_none_iff att_bb).mp hF1 sq] at hsq
+          contradiction
+      | some sq1 =>
+          dsimp only
+          split
+          · exact record_attacker_isSome acc sq1 _
+          · cases (att_bb.without sq1).firstSq with
+            | none => exact record_attacker_isSome acc sq1 _
+            | some sq2 => exact record_attacker_isSome _ sq2 _
+
+private theorem find_attacker_collapse_eq (pos : PositionAux) (kingColor : Color)
+    (kingSq : Square) (earlyReturn : Bool)
+    (hKp : pos.king_pos kingColor = some kingSq) :
+    let opponent_bb := pos.capturable_by kingColor
+    let near_opp := (king_power kingSq ||| knight_power kingColor kingSq) &&& opponent_bb
+    let att1 := Generated.step_attackers_on pos kingColor kingSq near_opp
+    let occupied := pos.occupied_bb
+    let ortho_opp := opponent_bb &&& rook_power kingSq
+    let lance_ray_opp := ortho_opp &&& lance_power kingColor kingSq
+    let lance_cands := pos.kind_bb .lance &&& lance_ray_opp
+    let att2 := lance_reachable occupied kingColor kingSq &&& lance_cands
+    let rook_cands := pos.rookish &&& ortho_opp
+    let att3 := rook_reachable occupied kingSq &&& rook_cands
+    let diag_opp := opponent_bb &&& bishop_power kingSq
+    let bishop_cands := pos.bishopish &&& diag_opp
+    let att4 := bishop_reachable occupied kingSq &&& bishop_cands
+    let g := fun (o : Option Attacker) => (earlyReturn && o.isSome) || Generated.is_double_check_opt o
+    let acc1 := Generated.merge_attackers_bb pos none att1 earlyReturn
+    let acc2 := if g acc1 then acc1 else Generated.merge_attackers_bb pos acc1 att2 earlyReturn
+    let acc3 := if g acc2 then acc2 else Generated.merge_attackers_bb pos acc2 att3 earlyReturn
+    let acc4 := if g acc3 then acc3 else Generated.merge_attackers_bb pos acc3 att4 earlyReturn
+    Generated.find_attacker pos kingColor earlyReturn = acc4 := by
+  intro opponent_bb near_opp att1 occupied ortho_opp lance_ray_opp lance_cands att2 rook_cands att3 diag_opp bishop_cands att4 g acc1 acc2 acc3 acc4
+  have hSubEmpty : ∀ {sub sup : BitBoard},
+      (∀ s, sub.contains s = true → sup.contains s = true) →
+      sup.isEmpty = true → sub.isEmpty = true := by
+    intro sub sup hSub hSup
+    rw [BitBoard.isEmpty_eq_true_iff] at hSup ⊢
+    intro s
+    cases hc : sub.contains s
+    · rfl
+    · have hs := hSub s hc
+      rw [hSup s] at hs
+      contradiction
+  have hGateMerge : ∀ (sup sub : BitBoard) (init : Option Attacker),
+      (∀ s, sub.contains s = true → sup.contains s = true) →
+      (if !sup.isEmpty then Generated.merge_attackers_bb pos init sub earlyReturn else init) =
+        Generated.merge_attackers_bb pos init sub earlyReturn := by
+    intro sup sub init hSub
+    by_cases hs : sup.isEmpty = true
+    · simp [hs, merge_attackers_bb_empty pos init sub earlyReturn (hSubEmpty hSub hs)]
+    · have hsF : sup.isEmpty = false := Bool.eq_false_iff.mpr hs
+      simp [hsF]
+  unfold Generated.find_attacker
+  rw [hKp]
+  dsimp only
+  have hStepIf : (if !near_opp.isEmpty then att1 else BitBoard.EMPTY) = att1 := by
+    by_cases hn : near_opp.isEmpty = true
+    · have ha1 : att1.isEmpty = true := hSubEmpty
+        (fun s hs => by unfold att1 Generated.step_attackers_on at hs; rw [BitBoard.contains_and, Bool.and_eq_true] at hs; exact hs.2) hn
+      simp only [hn, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      ext s; simp [(BitBoard.isEmpty_eq_true_iff att1).mp ha1 s]
+    · have hnF : near_opp.isEmpty = false := Bool.eq_false_iff.mpr hn
+      simp [hnF]
+  by_cases hOppEmp : opponent_bb.isEmpty = true
+  · have hNearEmp : near_opp.isEmpty = true :=
+      hSubEmpty (fun s hs => by simp [near_opp] at hs; exact hs.2) hOppEmp
+    have ha1Emp : att1.isEmpty = true :=
+      hSubEmpty (fun s hs => by unfold att1 Generated.step_attackers_on at hs; simp at hs; exact hs.2) hNearEmp
+    have ha2Emp : att2.isEmpty = true :=
+      hSubEmpty (fun s hs => by simp [att2, lance_cands, lance_ray_opp, ortho_opp] at hs; exact hs.2.2.1.1) hOppEmp
+    have ha3Emp : att3.isEmpty = true :=
+      hSubEmpty (fun s hs => by simp [att3, rook_cands, ortho_opp] at hs; exact hs.2.2.1) hOppEmp
+    have ha4Emp : att4.isEmpty = true :=
+      hSubEmpty (fun s hs => by simp [att4, bishop_cands, diag_opp] at hs; exact hs.2.2.1) hOppEmp
+    have hAcc1None : acc1 = none := merge_attackers_bb_empty pos none att1 earlyReturn ha1Emp
+    have hgNone : g none = false := by simp [g, Generated.is_double_check_opt]
+    have hAcc2None : acc2 = none := by
+      dsimp only [acc2]; rw [hAcc1None, hgNone]; exact merge_attackers_bb_empty pos none att2 earlyReturn ha2Emp
+    have hAcc3None : acc3 = none := by
+      dsimp only [acc3]; rw [hAcc2None, hgNone]; exact merge_attackers_bb_empty pos none att3 earlyReturn ha3Emp
+    have hAcc4None : acc4 = none := by
+      dsimp only [acc4]; rw [hAcc3None, hgNone]; exact merge_attackers_bb_empty pos none att4 earlyReturn ha4Emp
+    dsimp only [opponent_bb] at hOppEmp
+    simp [hOppEmp, hAcc4None]
+  · have hOppEmpF : opponent_bb.isEmpty = false := Bool.eq_false_iff.mpr hOppEmp
+    simp only [opponent_bb] at hOppEmpF
+    rw [hOppEmpF]
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    change (let step_att := if !near_opp.isEmpty then att1 else BitBoard.EMPTY
+      let acc := Generated.merge_attackers_bb pos none step_att earlyReturn
+      if g acc then acc
+      else
+        let acc := if !ortho_opp.isEmpty then
+          let acc_l := if !lance_ray_opp.isEmpty then
+            if !lance_cands.isEmpty then
+              Generated.merge_attackers_bb pos acc att2 earlyReturn
+            else acc
+          else acc
+          if g acc_l then acc_l
+          else if !rook_cands.isEmpty then
+            Generated.merge_attackers_bb pos acc_l att3 earlyReturn
+          else acc_l
+        else acc
+        if g acc then acc
+        else if !diag_opp.isEmpty then
+          if !bishop_cands.isEmpty then
+            Generated.merge_attackers_bb pos acc att4 earlyReturn
+          else acc
+        else acc) = acc4
+    rw [hStepIf]
+    change (if g acc1 then acc1 else _) = acc4
+    by_cases hg1 : g acc1 = true
+    · have hAcc2 : acc2 = acc1 := by dsimp only [acc2]; simp [hg1]
+      have hAcc3 : acc3 = acc1 := by dsimp only [acc3]; rw [hAcc2]; simp [hg1]
+      have hAcc4 : acc4 = acc1 := by dsimp only [acc4]; rw [hAcc3]; simp [hg1]
+      simp [hg1, hAcc4]
+    · have hg1F : g acc1 = false := Bool.eq_false_iff.mpr hg1
+      simp only [hg1F, Bool.false_eq_true, ↓reduceIte]
+      have hLanceCollapse :
+          (if !lance_ray_opp.isEmpty then
+            if !lance_cands.isEmpty then
+              Generated.merge_attackers_bb pos acc1 att2 earlyReturn
+            else acc1
+           else acc1) = acc2 := by
+        rw [hGateMerge lance_cands att2 acc1 (fun s hs => by simp [att2] at hs; exact hs.2),
+            hGateMerge lance_ray_opp att2 acc1 (fun s hs => by simp [att2, lance_cands] at hs; exact hs.2.2)]
+        dsimp only [acc2]; simp [hg1F]
+      rw [hLanceCollapse]
+      have hRookCollapse :
+          (if !rook_cands.isEmpty then Generated.merge_attackers_bb pos acc2 att3 earlyReturn else acc2) =
+            Generated.merge_attackers_bb pos acc2 att3 earlyReturn :=
+        hGateMerge rook_cands att3 acc2 (fun s hs => by simp [att3] at hs; exact hs.2)
+      rw [hRookCollapse]
+      have hOrthoCollapse :
+          (if !ortho_opp.isEmpty then acc3 else acc1) = acc3 := by
+        by_cases ho : ortho_opp.isEmpty = true
+        · have ha2 : att2.isEmpty = true :=
+            hSubEmpty (fun s hs => by simp [att2, lance_cands, lance_ray_opp] at hs; exact hs.2.2.1) ho
+          have ha3 : att3.isEmpty = true :=
+            hSubEmpty (fun s hs => by simp [att3, rook_cands] at hs; exact hs.2.2) ho
+          have hAcc2Eq : acc2 = acc1 := by
+            dsimp only [acc2]; simp [hg1F, merge_attackers_bb_empty pos acc1 att2 earlyReturn ha2]
+          have hAcc3Eq : acc3 = acc1 := by
+            dsimp only [acc3]; rw [hAcc2Eq]; simp [hg1F, merge_attackers_bb_empty pos acc1 att3 earlyReturn ha3]
+          simp [ho, hAcc3Eq]
+        · have hoF : ortho_opp.isEmpty = false := Bool.eq_false_iff.mpr ho
+          simp [hoF]
+      change (if g (if !ortho_opp.isEmpty then acc3 else acc1) then _ else _) = acc4
+      rw [hOrthoCollapse]
+      by_cases hg3 : g acc3 = true
+      · have hAcc4 : acc4 = acc3 := by dsimp only [acc4]; simp [hg3]
+        simp [hg3, hAcc4]
+      · have hg3F : g acc3 = false := Bool.eq_false_iff.mpr hg3
+        simp only [hg3F, Bool.false_eq_true, ↓reduceIte]
+        rw [hGateMerge bishop_cands att4 acc3 (fun s hs => by simp [att4] at hs; exact hs.2),
+            hGateMerge diag_opp att4 acc3 (fun s hs => by simp [att4, bishop_cands] at hs; exact hs.2.2)]
+        dsimp only [acc4]; simp [hg3F]
 
 private def isEnemyAttackerB (board : Square → Cell) (kingColor : Color) (kingSq sq : Square) : Bool :=
   match board sq with
@@ -180,40 +342,109 @@ private theorem isSquareAttackedBy_eq_any_enemy (board : Square → Cell) (kingC
     Spec.isSquareAttackedBy board kingColor.opposite kingSq =
       Square.allSquares.any (isEnemyAttackerB board kingColor kingSq) := rfl
 
-private def faKingPowerArea (pos : PositionAux) (kingColor : Color) (kingSq : Square) : BitBoard :=
-  (king_power kingSq ||| knight_power kingColor kingSq) &&& pos.capturable_by kingColor
+private def faStepAtt (pos : PositionAux) (kingColor : Color) (kingSq : Square) : BitBoard :=
+  Generated.step_attackers_on pos kingColor kingSq
+    ((king_power kingSq ||| knight_power kingColor kingSq) &&& pos.capturable_by kingColor)
 
-private def faRemOpp (pos : PositionAux) (kingColor : Color) (kingSq : Square) : BitBoard :=
-  (pos.capturable_by kingColor).andNot (faKingPowerArea pos kingColor kingSq)
+private def faLanceAtt (pos : PositionAux) (kingColor : Color) (kingSq : Square) : BitBoard :=
+  lance_reachable pos.occupied_bb kingColor kingSq &&&
+    (pos.kind_bb .lance &&& ((pos.capturable_by kingColor &&& rook_power kingSq) &&& lance_power kingColor kingSq))
 
-private def faLanceCands (pos : PositionAux) (kingColor : Color) (kingSq : Square) : BitBoard :=
-  (pos.kind_bb .lance &&& faRemOpp pos kingColor kingSq) &&& lance_power kingColor kingSq
+private def faRookAtt (pos : PositionAux) (kingColor : Color) (kingSq : Square) : BitBoard :=
+  rook_reachable pos.occupied_bb kingSq &&&
+    (pos.rookish &&& (pos.capturable_by kingColor &&& rook_power kingSq))
 
-private def faAttackingLances (pos : PositionAux) (kingColor : Color) (kingSq : Square) : BitBoard :=
-  lance_reachable pos.occupied_bb kingColor kingSq &&& faLanceCands pos kingColor kingSq
+private def faBishopAtt (pos : PositionAux) (kingColor : Color) (kingSq : Square) : BitBoard :=
+  bishop_reachable pos.occupied_bb kingSq &&&
+    (pos.bishopish &&& (pos.capturable_by kingColor &&& bishop_power kingSq))
 
-private def faRookCands (pos : PositionAux) (kingColor : Color) (kingSq : Square) : BitBoard :=
-  (pos.rookish &&& faRemOpp pos kingColor kingSq) &&& rook_power kingSq
+private theorem contains_faStepAtt_iff (pos : PositionAux) (kingColor : Color) (kingSq sq : Square) :
+    (faStepAtt pos kingColor kingSq).contains sq = true ↔
+      ∃ k, pos.spec.board sq = .piece kingColor.opposite k ∧
+        ((k.isLinePiece = false ∧ (power kingColor kingSq k).contains sq = true) ∨
+         (k = .proBishop ∧ (ortho_step_power kingSq).contains sq = true) ∨
+         (k = .proRook ∧ (diag_step_power kingSq).contains sq = true)) := by
+  have hOppIff : (pos.capturable_by kingColor).contains sq = true ↔
+      ∃ k, pos.spec.board sq = .piece kingColor.opposite k := by
+    rw [contains_capturable_by, contains_color_bb_iff_piece]
+  unfold faStepAtt Generated.step_attackers_on
+  simp only [BitBoard.contains_and, BitBoard.contains_or, Bool.and_eq_true, Bool.or_eq_true]
+  constructor
+  · rintro ⟨hUnion, hArea, hOpp⟩
+    rcases hOppIff.mp hOpp with ⟨k, hCell⟩
+    refine ⟨k, hCell, ?_⟩
+    have hKindAt : ∀ k0, (pos.kind_bb k0).contains sq = true → k = k0 := by
+      intro k0 hk0
+      rw [contains_kind_bb, hCell, Cell.kind?, beq_iff_eq, Option.some.injEq] at hk0
+      exact hk0
+    rcases hUnion with (((((hP | hN) | hS) | hG) | hK) | hPB) | hPR
+    · have hk := hKindAt .pawn hP.2; subst hk; exact Or.inl ⟨rfl, hP.1⟩
+    · have hk := hKindAt .knight hN.2; subst hk; exact Or.inl ⟨rfl, hN.1⟩
+    · have hk := hKindAt .silver hS.2; subst hk; exact Or.inl ⟨rfl, hS.1⟩
+    · have hkG : PositionAux.isGoldishKind k = true := by
+        simpa [PositionAux.goldish, hCell, Cell.kind?] using hG.2
+      have hnl : k.isLinePiece = false := by
+        cases k <;> simp [PositionAux.isGoldishKind, Kind.isLinePiece] at hkG ⊢
+      have hPowEq : (power kingColor kingSq k).contains sq = true := by
+        rw [goldish_power_eq_gold kingColor k hkG]; exact hG.1
+      exact Or.inl ⟨hnl, hPowEq⟩
+    · have hk := hKindAt .king hK.2; subst hk
+      exact Or.inl ⟨rfl, by rw [king_power_eq_power kingColor kingSq]; exact hK.1⟩
+    · have hkPB : k = .proBishop := by
+        have h1 := hPB.1.2; have h2 := hPB.2
+        simp only [PositionAux.bishopish, PositionAux.kind_bb_promote_layer,
+          BitBoard.contains_buildFromPred, hCell, Cell.kind?] at h1 h2
+        cases k <;> simp [PositionAux.isBishopishKind, PositionAux.isPromotedOrKingKind] at h1 h2 ⊢
+      exact Or.inr (Or.inl ⟨hkPB, hPB.1.1⟩)
+    · have hkPR : k = .proRook := by
+        have h1 := hPR.1.2; have h2 := hPR.2
+        simp only [PositionAux.rookish, PositionAux.kind_bb_promote_layer,
+          BitBoard.contains_buildFromPred, hCell, Cell.kind?] at h1 h2
+        cases k <;> simp [PositionAux.isRookishKind, PositionAux.isPromotedOrKingKind] at h1 h2 ⊢
+      exact Or.inr (Or.inr ⟨hkPR, hPR.1.1⟩)
+  · rintro ⟨k, hCell, hKindSpec⟩
+    have hOpp : (pos.capturable_by kingColor).contains sq = true := hOppIff.mpr ⟨k, hCell⟩
+    rcases hKindSpec with ⟨hnl, hPow⟩ | ⟨rfl, hOrtho⟩ | ⟨rfl, hDiag⟩
+    · have hArea := step_only_in_king_or_knight_power kingColor k kingSq sq hnl hPow
+      rw [BitBoard.contains_or, Bool.or_eq_true] at hArea
+      refine ⟨?_, hArea, hOpp⟩
+      cases k <;> simp [Kind.isLinePiece] at hnl
+      case pawn =>
+        left; left; left; left; left; left
+        exact ⟨hPow, by simp [PositionAux.kind_bb, hCell, Cell.kind?]⟩
+      case knight =>
+        left; left; left; left; left; right
+        exact ⟨hPow, by simp [PositionAux.kind_bb, hCell, Cell.kind?]⟩
+      case silver =>
+        left; left; left; left; right
+        exact ⟨hPow, by simp [PositionAux.kind_bb, hCell, Cell.kind?]⟩
+      case king =>
+        left; left; right
+        rw [king_power_eq_power kingColor kingSq] at hPow
+        exact ⟨hPow, by simp [PositionAux.kind_bb, hCell, Cell.kind?]⟩
+      all_goals (
+        left; left; left; right
+        rw [goldish_power_eq_gold kingColor _ rfl] at hPow
+        exact ⟨hPow, by simp [PositionAux.goldish, hCell, Cell.kind?, PositionAux.isGoldishKind]⟩)
+    · have hKP : (king_power kingSq).contains sq = true := by
+        unfold ortho_step_power at hOrtho; rw [BitBoard.contains_andNot, Bool.and_eq_true] at hOrtho; exact hOrtho.1
+      refine ⟨Or.inl (Or.inr ⟨⟨hOrtho, ?_⟩, ?_⟩), Or.inl hKP, hOpp⟩
+      · simp [PositionAux.bishopish, hCell, Cell.kind?, PositionAux.isBishopishKind]
+      · simp [PositionAux.kind_bb_promote_layer, hCell, Cell.kind?, PositionAux.isPromotedOrKingKind]
+    · have hKP : (king_power kingSq).contains sq = true := by
+        unfold diag_step_power at hDiag; rw [BitBoard.contains_andNot, Bool.and_eq_true] at hDiag; exact hDiag.1
+      refine ⟨Or.inr ⟨⟨hDiag, ?_⟩, ?_⟩, Or.inl hKP, hOpp⟩
+      · simp [PositionAux.rookish, hCell, Cell.kind?, PositionAux.isRookishKind]
+      · simp [PositionAux.kind_bb_promote_layer, hCell, Cell.kind?, PositionAux.isPromotedOrKingKind]
 
-private def faAttackingRooks (pos : PositionAux) (kingColor : Color) (kingSq : Square) : BitBoard :=
-  faRookCands pos kingColor kingSq &&& rook_reachable pos.occupied_bb kingSq
-
-private def faBishopCands (pos : PositionAux) (kingColor : Color) (kingSq : Square) : BitBoard :=
-  (pos.bishopish &&& faRemOpp pos kingColor kingSq) &&& bishop_power kingSq
-
-private def faAttackingBishops (pos : PositionAux) (kingColor : Color) (kingSq : Square) : BitBoard :=
-  faBishopCands pos kingColor kingSq &&& bishop_reachable pos.occupied_bb kingSq
-
-private theorem enemy_attacker_iff_phases (pos : PositionAux) (kingColor : Color) (kingSq sq : Square) :
+private theorem enemy_attacker_iff_new_phases (pos : PositionAux) (kingColor : Color) (kingSq sq : Square) :
     isEnemyAttackerB pos.spec.board kingColor kingSq sq = true ↔
-      (((faKingPowerArea pos kingColor kingSq).contains sq = true ∧
-          (power kingColor kingSq (pos.must_get_kind sq)).contains sq = true) ∨
-       (faAttackingLances pos kingColor kingSq).contains sq = true ∨
-       (faAttackingRooks pos kingColor kingSq).contains sq = true ∨
-       (faAttackingBishops pos kingColor kingSq).contains sq = true) := by
-  have hOppIff : ∀ s, (pos.capturable_by kingColor).contains s = true ↔
-      ∃ k, pos.spec.board s = .piece kingColor.opposite k := by
-    intro s
+      ((faStepAtt pos kingColor kingSq).contains sq = true ∨
+       (faLanceAtt pos kingColor kingSq).contains sq = true ∨
+       (faRookAtt pos kingColor kingSq).contains sq = true ∨
+       (faBishopAtt pos kingColor kingSq).contains sq = true) := by
+  have hOppIff : (pos.capturable_by kingColor).contains sq = true ↔
+      ∃ k, pos.spec.board sq = .piece kingColor.opposite k := by
     rw [contains_capturable_by, contains_color_bb_iff_piece]
   constructor
   · intro hAtt
@@ -225,121 +456,144 @@ private theorem enemy_attacker_iff_phases (pos : PositionAux) (kingColor : Color
         rw [hCell] at hAtt
         simp only [Bool.and_eq_true, beq_iff_eq] at hAtt
         rcases hAtt with ⟨rfl, hAttSq⟩
-        have hOppSq : (pos.capturable_by kingColor).contains sq = true := (hOppIff sq).mpr ⟨k, hCell⟩
-        have hMustK : pos.must_get_kind sq = k := by simp [PositionAux.must_get_kind, hCell, Cell.kind?]
-        by_cases hArea : ((king_power kingSq ||| knight_power kingColor kingSq)).contains sq = true
+        have hOppSq : (pos.capturable_by kingColor).contains sq = true := hOppIff.mpr ⟨k, hCell⟩
+        have hRevAtt : Spec.attacks pos.spec.board kingColor k kingSq sq = true := by
+          rwa [attacks_opposite_symm, Color.opposite_opposite] at hAttSq
+        by_cases hnl : k.isLinePiece = false
         · left
-          have hInKpa : (faKingPowerArea pos kingColor kingSq).contains sq = true := by
-            unfold faKingPowerArea
-            rw [BitBoard.contains_and, Bool.and_eq_true]
-            exact ⟨hArea, hOppSq⟩
-          rw [hMustK, ← attacks_eq_power_of_king_or_knight_area pos.spec.board kingColor k kingSq sq hArea]
-          exact ⟨hInKpa, hAttSq⟩
-        · right
-          have hAreaF : ((king_power kingSq ||| knight_power kingColor kingSq)).contains sq = false :=
-            Bool.eq_false_iff.mpr hArea
-          have hNotKingPow : (king_power kingSq).contains sq = false := by
-            cases hk : (king_power kingSq).contains sq
-            · rfl
-            · rw [BitBoard.contains_or, hk, Bool.true_or] at hAreaF; contradiction
-          have hRemSq : (faRemOpp pos kingColor kingSq).contains sq = true := by
-            unfold faRemOpp faKingPowerArea
-            simp [hOppSq, hAreaF]
-          have hRevAtt : Spec.attacks pos.spec.board kingColor k kingSq sq = true := by
-            rwa [attacks_opposite_symm, Color.opposite_opposite] at hAttSq
-          have hPowSq : (power kingColor kingSq k).contains sq = true := by
-            rw [attacks_eq_power_and_clear, Bool.and_eq_true] at hRevAtt
-            exact hRevAtt.1
-          by_cases hLine : k.isLinePiece = true
-          · cases k with
-            | lance =>
-                left
-                have hLR : (lance_reachable pos.occupied_bb kingColor kingSq).contains sq = true := by
-                  unfold lance_reachable
-                  rw [BitBoard.contains_buildFromPred, attacks_congr (occBoard_empty_eq pos)]
-                  exact hRevAtt
-                unfold faAttackingLances faLanceCands
-                simp [hLR, hCell, Cell.kind?, hRemSq, lance_power, hPowSq]
-            | rook =>
-                right; left
-                have hRR : (rook_reachable pos.occupied_bb kingSq).contains sq = true := by
-                  unfold rook_reachable
-                  rw [BitBoard.contains_buildFromPred, attacks_congr (occBoard_empty_eq pos)]
-                  rwa [← rook_attacks_color_indep pos.spec.board kingColor]
-                have hRP : (rook_power kingSq).contains sq = true := by
-                  unfold rook_power power
-                  unfold power at hPowSq
-                  rw [BitBoard.contains_buildFromPred] at hPowSq ⊢
-                  rwa [← rook_attacks_color_indep _ kingColor]
-                unfold faAttackingRooks faRookCands
-                simp [PositionAux.rookish, hCell, Cell.kind?, PositionAux.isRookishKind, hRemSq, hRP, hRR]
-            | proRook =>
-                right; left
-                rw [proRook_attacks_eq, hNotKingPow, Bool.or_false] at hRevAtt
-                have hRR : (rook_reachable pos.occupied_bb kingSq).contains sq = true := by
-                  unfold rook_reachable
+          rw [attacks_non_line_eq_power _ kingColor k hnl] at hRevAtt
+          exact (contains_faStepAtt_iff pos kingColor kingSq sq).mpr ⟨k, hCell, Or.inl ⟨hnl, hRevAtt⟩⟩
+        · cases k <;> simp [Kind.isLinePiece] at hnl
+          case lance =>
+            right; left
+            have hLR : (lance_reachable pos.occupied_bb kingColor kingSq).contains sq = true := by
+              unfold lance_reachable
+              rw [BitBoard.contains_buildFromPred, attacks_congr (occBoard_empty_eq pos)]
+              exact hRevAtt
+            have hLP : (lance_power kingColor kingSq).contains sq = true := by
+              rw [attacks_eq_power_and_clear, Bool.and_eq_true] at hRevAtt; exact hRevAtt.1
+            have hRP : (rook_power kingSq).contains sq = true := by
+              unfold lance_power power at hLP
+              unfold rook_power power
+              rw [BitBoard.contains_buildFromPred] at hLP ⊢
+              unfold Spec.attacks at hLP ⊢
+              simp only [Spec.stepDirs, List.any_nil, Bool.false_or, List.any_eq_true] at hLP ⊢
+              rcases hLP with ⟨d, hd, m, hm, hRest⟩
+              refine ⟨d, ?_, m, hm, hRest⟩
+              cases kingColor <;> simp [Spec.slideDirs, Color.isBlack] at hd ⊢ <;> subst hd <;> simp
+            unfold faLanceAtt
+            simp [hLR, PositionAux.kind_bb, hCell, Cell.kind?, hOppSq, hRP, hLP]
+          case rook =>
+            right; right; left
+            have hRR : (rook_reachable pos.occupied_bb kingSq).contains sq = true := by
+              unfold rook_reachable
+              rw [BitBoard.contains_buildFromPred, attacks_congr (occBoard_empty_eq pos)]
+              rwa [← rook_attacks_color_indep pos.spec.board kingColor]
+            have hRP : (rook_power kingSq).contains sq = true := by
+              rw [rook_attacks_color_indep pos.spec.board kingColor, attacks_eq_power_and_clear, Bool.and_eq_true] at hRevAtt
+              exact hRevAtt.1
+            unfold faRookAtt
+            simp [hRR, PositionAux.rookish, hCell, Cell.kind?, PositionAux.isRookishKind, hOppSq, hRP]
+          case proRook =>
+            by_cases hRP : (rook_power kingSq).contains sq = true
+            · right; right; left
+              have hRR : (rook_reachable pos.occupied_bb kingSq).contains sq = true := by
+                rw [proRook_attacks_eq, Bool.or_eq_true] at hRevAtt
+                rcases hRevAtt with hSlide | hKP
+                · unfold rook_reachable
                   rw [BitBoard.contains_buildFromPred, attacks_congr (occBoard_empty_eq pos)]
                   rwa [← rook_attacks_color_indep pos.spec.board kingColor]
-                have hRP : (rook_power kingSq).contains sq = true := by
-                  have hRevCopy := hRevAtt
-                  rw [attacks_eq_power_and_clear, Bool.and_eq_true] at hRevCopy
-                  unfold rook_power power
-                  unfold power at hRevCopy
-                  rw [BitBoard.contains_buildFromPred] at hRevCopy ⊢
-                  exact hRevCopy.1
-                unfold faAttackingRooks faRookCands
-                simp [PositionAux.rookish, hCell, Cell.kind?, PositionAux.isRookishKind, hRemSq, hRP, hRR]
-            | bishop =>
-                right; right
-                have hBR : (bishop_reachable pos.occupied_bb kingSq).contains sq = true := by
-                  unfold bishop_reachable
+                · unfold rook_reachable
+                  rw [BitBoard.contains_buildFromPred, attacks_eq_power_and_clear, Bool.and_eq_true]
+                  refine ⟨hRP, ?_⟩
+                  rw [List.all_eq_true]
+                  intro m _
+                  have hnb : betweenPred kingSq sq m = false := by
+                    unfold king_power power at hKP
+                    rw [BitBoard.contains_buildFromPred] at hKP
+                    unfold Spec.attacks at hKP
+                    simp only [Spec.slideDirs, List.any_nil, Bool.or_false] at hKP
+                    exact stepDirs_no_between .black .king kingSq sq m hKP
+                  simp [hnb]
+              unfold faRookAtt
+              simp [hRR, PositionAux.rookish, hCell, Cell.kind?, PositionAux.isRookishKind, hOppSq, hRP]
+            · left
+              have hRPF : (rook_power kingSq).contains sq = false := Bool.eq_false_iff.mpr hRP
+              rw [proRook_attacks_eq, Bool.or_eq_true] at hRevAtt
+              rcases hRevAtt with hSlide | hKP
+              · exfalso
+                rw [rook_attacks_color_indep pos.spec.board kingColor, attacks_eq_power_and_clear, Bool.and_eq_true] at hSlide
+                exact hRP hSlide.1
+              · exact (contains_faStepAtt_iff pos kingColor kingSq sq).mpr
+                  ⟨.proRook, hCell, Or.inr (Or.inr ⟨rfl, by simp [diag_step_power, hKP, hRPF]⟩)⟩
+          case bishop =>
+            right; right; right
+            have hBR : (bishop_reachable pos.occupied_bb kingSq).contains sq = true := by
+              unfold bishop_reachable
+              rw [BitBoard.contains_buildFromPred, attacks_congr (occBoard_empty_eq pos)]
+              rwa [← bishop_attacks_color_indep pos.spec.board kingColor]
+            have hBP : (bishop_power kingSq).contains sq = true := by
+              rw [bishop_attacks_color_indep pos.spec.board kingColor, attacks_eq_power_and_clear, Bool.and_eq_true] at hRevAtt
+              exact hRevAtt.1
+            unfold faBishopAtt
+            simp [hBR, PositionAux.bishopish, hCell, Cell.kind?, PositionAux.isBishopishKind, hOppSq, hBP]
+          case proBishop =>
+            by_cases hBP : (bishop_power kingSq).contains sq = true
+            · right; right; right
+              have hBR : (bishop_reachable pos.occupied_bb kingSq).contains sq = true := by
+                rw [proBishop_attacks_eq, Bool.or_eq_true] at hRevAtt
+                rcases hRevAtt with hSlide | hKP
+                · unfold bishop_reachable
                   rw [BitBoard.contains_buildFromPred, attacks_congr (occBoard_empty_eq pos)]
                   rwa [← bishop_attacks_color_indep pos.spec.board kingColor]
-                have hBP : (bishop_power kingSq).contains sq = true := by
-                  unfold bishop_power power
-                  unfold power at hPowSq
-                  rw [BitBoard.contains_buildFromPred] at hPowSq ⊢
-                  rwa [← bishop_attacks_color_indep _ kingColor]
-                unfold faAttackingBishops faBishopCands
-                simp [PositionAux.bishopish, hCell, Cell.kind?, PositionAux.isBishopishKind, hRemSq, hBP, hBR]
-            | proBishop =>
-                right; right
-                rw [proBishop_attacks_eq, hNotKingPow, Bool.or_false] at hRevAtt
-                have hBR : (bishop_reachable pos.occupied_bb kingSq).contains sq = true := by
-                  unfold bishop_reachable
-                  rw [BitBoard.contains_buildFromPred, attacks_congr (occBoard_empty_eq pos)]
-                  rwa [← bishop_attacks_color_indep pos.spec.board kingColor]
-                have hBP : (bishop_power kingSq).contains sq = true := by
-                  have hRevCopy := hRevAtt
-                  rw [attacks_eq_power_and_clear, Bool.and_eq_true] at hRevCopy
-                  unfold bishop_power power
-                  unfold power at hRevCopy
-                  rw [BitBoard.contains_buildFromPred] at hRevCopy ⊢
-                  exact hRevCopy.1
-                unfold faAttackingBishops faBishopCands
-                simp [PositionAux.bishopish, hCell, Cell.kind?, PositionAux.isBishopishKind, hRemSq, hBP, hBR]
-            | _ => simp [Kind.isLinePiece] at hLine
-          · exfalso
-            have hNonLine : k.isLinePiece = false := Bool.eq_false_iff.mpr hLine
-            have hInArea := step_only_in_king_or_knight_power kingColor k kingSq sq hNonLine hPowSq
-            exact hArea hInArea
-  · rintro (⟨hInKpa, hPow⟩ | hLan | hRook | hBish)
-    · unfold faKingPowerArea at hInKpa
-      rw [BitBoard.contains_and, Bool.and_eq_true] at hInKpa
-      rcases (hOppIff sq).mp hInKpa.2 with ⟨k, hCell⟩
-      have hMustK : pos.must_get_kind sq = k := by simp [PositionAux.must_get_kind, hCell, Cell.kind?]
-      rw [hMustK] at hPow
-      unfold isEnemyAttackerB
-      rw [hCell]
-      simp only [beq_self_eq_true, Bool.true_and]
-      rwa [attacks_eq_power_of_king_or_knight_area pos.spec.board kingColor k kingSq sq hInKpa.1]
-    · unfold faAttackingLances faLanceCands faRemOpp at hLan
-      simp only [BitBoard.contains_and, BitBoard.contains_andNot, Bool.and_eq_true,
-        contains_kind_bb, beq_iff_eq] at hLan
-      rcases hLan with ⟨hLR, ⟨⟨hKind, hOppSq, _⟩, _⟩⟩
-      rcases (hOppIff sq).mp hOppSq with ⟨k, hCell⟩
-      rw [hCell] at hKind
-      simp only [Cell.kind?, Option.some.injEq] at hKind
+                · unfold bishop_reachable
+                  rw [BitBoard.contains_buildFromPred, attacks_eq_power_and_clear, Bool.and_eq_true]
+                  refine ⟨hBP, ?_⟩
+                  rw [List.all_eq_true]
+                  intro m _
+                  have hnb : betweenPred kingSq sq m = false := by
+                    unfold king_power power at hKP
+                    rw [BitBoard.contains_buildFromPred] at hKP
+                    unfold Spec.attacks at hKP
+                    simp only [Spec.slideDirs, List.any_nil, Bool.or_false] at hKP
+                    exact stepDirs_no_between .black .king kingSq sq m hKP
+                  simp [hnb]
+              unfold faBishopAtt
+              simp [hBR, PositionAux.bishopish, hCell, Cell.kind?, PositionAux.isBishopishKind, hOppSq, hBP]
+            · left
+              have hBPF : (bishop_power kingSq).contains sq = false := Bool.eq_false_iff.mpr hBP
+              rw [proBishop_attacks_eq, Bool.or_eq_true] at hRevAtt
+              rcases hRevAtt with hSlide | hKP
+              · exfalso
+                rw [bishop_attacks_color_indep pos.spec.board kingColor, attacks_eq_power_and_clear, Bool.and_eq_true] at hSlide
+                exact hBP hSlide.1
+              · exact (contains_faStepAtt_iff pos kingColor kingSq sq).mpr
+                  ⟨.proBishop, hCell, Or.inr (Or.inl ⟨rfl, by simp [ortho_step_power, hKP, hBPF]⟩)⟩
+  · rintro (hStep | hLan | hRook | hBish)
+    · rcases (contains_faStepAtt_iff pos kingColor kingSq sq).mp hStep with
+        ⟨k, hCell, ⟨hnl, hPow⟩ | ⟨rfl, hOrtho⟩ | ⟨rfl, hDiag⟩⟩
+      · unfold isEnemyAttackerB
+        rw [hCell]
+        simp only [beq_self_eq_true, Bool.true_and]
+        rw [attacks_opposite_symm, Color.opposite_opposite, attacks_non_line_eq_power _ kingColor k hnl]
+        exact hPow
+      · unfold ortho_step_power at hOrtho
+        rw [BitBoard.contains_andNot, Bool.and_eq_true] at hOrtho
+        unfold isEnemyAttackerB
+        rw [hCell]
+        simp only [beq_self_eq_true, Bool.true_and]
+        rw [attacks_opposite_symm, Color.opposite_opposite, proBishop_attacks_eq, hOrtho.1, Bool.or_true]
+      · unfold diag_step_power at hDiag
+        rw [BitBoard.contains_andNot, Bool.and_eq_true] at hDiag
+        unfold isEnemyAttackerB
+        rw [hCell]
+        simp only [beq_self_eq_true, Bool.true_and]
+        rw [attacks_opposite_symm, Color.opposite_opposite, proRook_attacks_eq, hDiag.1, Bool.or_true]
+    · unfold faLanceAtt at hLan
+      simp only [BitBoard.contains_and, Bool.and_eq_true, contains_kind_bb, beq_iff_eq] at hLan
+      rcases hLan with ⟨hLR, hKind, ⟨hOppSq, _⟩, _⟩
+      rcases hOppIff.mp hOppSq with ⟨k, hCell⟩
+      rw [hCell, Cell.kind?, Option.some.injEq] at hKind
       subst hKind
       unfold lance_reachable at hLR
       rw [BitBoard.contains_buildFromPred, attacks_congr (occBoard_empty_eq pos)] at hLR
@@ -347,11 +601,11 @@ private theorem enemy_attacker_iff_phases (pos : PositionAux) (kingColor : Color
       rw [hCell]
       simp only [beq_self_eq_true, Bool.true_and]
       rwa [attacks_opposite_symm, Color.opposite_opposite]
-    · unfold faAttackingRooks faRookCands faRemOpp at hRook
-      simp only [BitBoard.contains_and, BitBoard.contains_andNot, Bool.and_eq_true,
-        PositionAux.rookish, BitBoard.contains_buildFromPred] at hRook
-      rcases hRook with ⟨⟨⟨hRk, hOppSq, _⟩, _⟩, hRR⟩
-      rcases (hOppIff sq).mp hOppSq with ⟨k, hCell⟩
+    · unfold faRookAtt at hRook
+      simp only [BitBoard.contains_and, Bool.and_eq_true, PositionAux.rookish,
+        BitBoard.contains_buildFromPred] at hRook
+      rcases hRook with ⟨hRR, hRk, hOppSq, _⟩
+      rcases hOppIff.mp hOppSq with ⟨k, hCell⟩
       unfold rook_reachable at hRR
       rw [BitBoard.contains_buildFromPred, attacks_congr (occBoard_empty_eq pos)] at hRR
       unfold isEnemyAttackerB
@@ -359,16 +613,14 @@ private theorem enemy_attacker_iff_phases (pos : PositionAux) (kingColor : Color
       simp only [beq_self_eq_true, Bool.true_and]
       rw [attacks_opposite_symm, Color.opposite_opposite]
       rw [hCell] at hRk
-      have hkCases : k = .rook ∨ k = .proRook := by
-        cases k <;> simp [Cell.kind?, PositionAux.isRookishKind] at hRk ⊢
-      rcases hkCases with rfl | rfl
-      · rwa [rook_attacks_color_indep]
-      · rw [proRook_attacks_eq, rook_attacks_color_indep, hRR, Bool.true_or]
-    · unfold faAttackingBishops faBishopCands faRemOpp at hBish
-      simp only [BitBoard.contains_and, BitBoard.contains_andNot, Bool.and_eq_true,
-        PositionAux.bishopish, BitBoard.contains_buildFromPred] at hBish
-      rcases hBish with ⟨⟨⟨hBi, hOppSq, _⟩, _⟩, hBR⟩
-      rcases (hOppIff sq).mp hOppSq with ⟨k, hCell⟩
+      cases k <;> simp [Cell.kind?, PositionAux.isRookishKind] at hRk
+      case rook => rwa [rook_attacks_color_indep]
+      case proRook => rw [proRook_attacks_eq, rook_attacks_color_indep, hRR, Bool.true_or]
+    · unfold faBishopAtt at hBish
+      simp only [BitBoard.contains_and, Bool.and_eq_true, PositionAux.bishopish,
+        BitBoard.contains_buildFromPred] at hBish
+      rcases hBish with ⟨hBR, hBi, hOppSq, _⟩
+      rcases hOppIff.mp hOppSq with ⟨k, hCell⟩
       unfold bishop_reachable at hBR
       rw [BitBoard.contains_buildFromPred, attacks_congr (occBoard_empty_eq pos)] at hBR
       unfold isEnemyAttackerB
@@ -376,11 +628,9 @@ private theorem enemy_attacker_iff_phases (pos : PositionAux) (kingColor : Color
       simp only [beq_self_eq_true, Bool.true_and]
       rw [attacks_opposite_symm, Color.opposite_opposite]
       rw [hCell] at hBi
-      have hkCases : k = .bishop ∨ k = .proBishop := by
-        cases k <;> simp [Cell.kind?, PositionAux.isBishopishKind] at hBi ⊢
-      rcases hkCases with rfl | rfl
-      · rwa [bishop_attacks_color_indep]
-      · rw [proBishop_attacks_eq, bishop_attacks_color_indep, hBR, Bool.true_or]
+      cases k <;> simp [Cell.kind?, PositionAux.isBishopishKind] at hBi
+      case bishop => rwa [bishop_attacks_color_indep]
+      case proBishop => rw [proBishop_attacks_eq, bishop_attacks_color_indep, hBR, Bool.true_or]
 
 theorem find_attacker_isSome_eq (pos : PositionAux) (kingColor : Color) (earlyReturn : Bool)
     (hKingUniq : ∀ sq1 sq2,
@@ -416,179 +666,49 @@ theorem find_attacker_isSome_eq (pos : PositionAux) (kingColor : Color) (earlyRe
           exact hSqAtt
         · intro hSqAtt
           exact ⟨kingSq, Square.mem_allSquares kingSq, hKingAt, hSqAtt⟩
-      rw [hKingIff, isSquareAttackedBy_eq_any_enemy]
-      let stepA : Option Attacker → Square → Option Attacker := fun acc sq =>
-        if (earlyReturn && acc.isSome) || Generated.is_double_check_opt acc then acc
-        else
-          let kind := pos.must_get_kind sq
-          if (power kingColor kingSq kind).contains sq then
-            Generated.record_attacker acc sq kind
-          else acc
-      let acc1 := (faKingPowerArea pos kingColor kingSq).foldSquares none stepA
-      have hAcc1Some : acc1.isSome =
-          (faKingPowerArea pos kingColor kingSq).toList.any
-            (fun sq => (power kingColor kingSq (pos.must_get_kind sq)).contains sq) := by
-        exact foldSquares_isSome_or (faKingPowerArea pos kingColor kingSq) none stepA
-          (fun sq => (power kingColor kingSq (pos.must_get_kind sq)).contains sq)
-          (by intro acc sq hs
-              dsimp only [stepA]
-              split
-              · exact hs
-              · split
-                · exact record_attacker_isSome acc sq _
-                · exact hs)
-          (by intro sq _
-              dsimp only [stepA]
-              simp only [Option.isSome_none, Bool.and_false, Generated.is_double_check_opt,
-                Bool.or_self, Bool.false_eq_true, ↓reduceIte]
-              split
-              · next hp => rw [record_attacker_isSome]; exact hp.symm
-              · next hp => exact (Bool.eq_false_iff.mpr hp).symm)
-      have hGuardSome : ∀ o : Option Attacker,
-          ((earlyReturn && o.isSome) || Generated.is_double_check_opt o) = true → o.isSome = true := by
+      rw [hKingIff, isSquareAttackedBy_eq_any_enemy,
+          find_attacker_collapse_eq pos kingColor kingSq earlyReturn hKp]
+      dsimp only
+      let g := fun (o : Option Attacker) => (earlyReturn && o.isSome) || Generated.is_double_check_opt o
+      have hGuardSome : ∀ o, g o = true → o.isSome = true := by
         intro o hg
+        dsimp only [g] at hg
         rw [Bool.or_eq_true] at hg
         rcases hg with h1 | h2
         · rw [Bool.and_eq_true] at h1; exact h1.2
         · exact is_double_check_opt_imp_isSome h2
-      have hPhaseFold : ∀ (cands att_bb : BitBoard) (init : Option Attacker)
-          (step : Option Attacker → Square → Option Attacker),
-          (∀ sq, att_bb.contains sq = true → cands.contains sq = true) →
-          (∀ acc sq, acc.isSome = true → (step acc sq).isSome = true) →
-          (∀ sq, att_bb.contains sq = true → (step none sq).isSome = true) →
-          (if !cands.isEmpty then att_bb.foldSquares init step else init).isSome =
-            (init.isSome || att_bb.toList.any (fun _ => true)) := by
-        intro cands att_bb init step hSub hMono hNone
-        by_cases hc : cands.isEmpty = true
-        · have hAttNil : att_bb.toList = [] := by
-            apply List.eq_nil_iff_forall_not_mem.mpr
-            intro sq hmem
-            have hInC := hSub sq ((BitBoard.mem_toList att_bb sq).mp hmem)
-            rw [(BitBoard.isEmpty_eq_true_iff cands).mp hc sq] at hInC
-            contradiction
-          simp [hc, hAttNil]
-        · have hcF : cands.isEmpty = false := Bool.eq_false_iff.mpr hc
-          simp only [hcF, Bool.not_false, ↓reduceIte]
-          exact foldSquares_isSome_or att_bb init step (fun _ => true) hMono hNone
-      have hFullSome :
-          (Generated.find_attacker pos kingColor earlyReturn).isSome =
-            (acc1.isSome ||
-             (faAttackingLances pos kingColor kingSq).toList.any (fun _ => true) ||
-             (faAttackingRooks pos kingColor kingSq).toList.any (fun _ => true) ||
-             (faAttackingBishops pos kingColor kingSq).toList.any (fun _ => true)) := by
-        unfold Generated.find_attacker
-        rw [hKp]
-        dsimp only
-        change (if ((faRemOpp pos kingColor kingSq).isEmpty || (earlyReturn && acc1.isSome)) ||
-            Generated.is_double_check_opt acc1 then acc1 else _).isSome = _
-        by_cases hg1 : (((faRemOpp pos kingColor kingSq).isEmpty || (earlyReturn && acc1.isSome)) ||
-            Generated.is_double_check_opt acc1) = true
-        · simp only [hg1, ↓reduceIte]
-          rw [Bool.or_eq_true, Bool.or_eq_true] at hg1
-          rcases hg1 with (hRemE | hEr) | hDc
-          · have hLanNil : (faAttackingLances pos kingColor kingSq).toList = [] := by
-              apply List.eq_nil_iff_forall_not_mem.mpr
-              intro sq hm
-              have hc := (BitBoard.mem_toList _ sq).mp hm
-              unfold faAttackingLances faLanceCands at hc
-              simp only [BitBoard.contains_and, Bool.and_eq_true] at hc
-              have hr := (BitBoard.isEmpty_eq_true_iff _).mp hRemE sq
-              rw [hr] at hc; exact Bool.noConfusion hc.2.1.2
-            have hRookNil : (faAttackingRooks pos kingColor kingSq).toList = [] := by
-              apply List.eq_nil_iff_forall_not_mem.mpr
-              intro sq hm
-              have hc := (BitBoard.mem_toList _ sq).mp hm
-              unfold faAttackingRooks faRookCands at hc
-              simp only [BitBoard.contains_and, Bool.and_eq_true] at hc
-              have hr := (BitBoard.isEmpty_eq_true_iff _).mp hRemE sq
-              rw [hr] at hc; exact Bool.noConfusion hc.1.1.2
-            have hBishNil : (faAttackingBishops pos kingColor kingSq).toList = [] := by
-              apply List.eq_nil_iff_forall_not_mem.mpr
-              intro sq hm
-              have hc := (BitBoard.mem_toList _ sq).mp hm
-              unfold faAttackingBishops faBishopCands at hc
-              simp only [BitBoard.contains_and, Bool.and_eq_true] at hc
-              have hr := (BitBoard.isEmpty_eq_true_iff _).mp hRemE sq
-              rw [hr] at hc; exact Bool.noConfusion hc.1.1.2
-            simp [hLanNil, hRookNil, hBishNil]
-          · rw [Bool.and_eq_true] at hEr
-            simp [hEr.2]
-          · simp [is_double_check_opt_imp_isSome hDc]
-        · have hg1F : (((faRemOpp pos kingColor kingSq).isEmpty || (earlyReturn && acc1.isSome)) ||
-              Generated.is_double_check_opt acc1) = false := Bool.eq_false_iff.mpr hg1
-          simp only [hg1F, Bool.false_eq_true, ↓reduceIte]
-          let acc2 := if !(faLanceCands pos kingColor kingSq).isEmpty then
-            (faAttackingLances pos kingColor kingSq).foldSquares acc1
-              (fun acc sq => Generated.record_attacker acc sq .lance)
-          else acc1
-          have hAcc2 : acc2.isSome =
-              (acc1.isSome || (faAttackingLances pos kingColor kingSq).toList.any (fun _ => true)) :=
-            hPhaseFold (faLanceCands pos kingColor kingSq) (faAttackingLances pos kingColor kingSq) acc1
-              (fun acc sq => Generated.record_attacker acc sq .lance)
-              (fun sq h => by unfold faAttackingLances at h; rw [BitBoard.contains_and, Bool.and_eq_true] at h; exact h.2)
-              (fun acc sq _ => record_attacker_isSome acc sq .lance)
-              (fun sq _ => record_attacker_isSome none sq .lance)
-          change (if (earlyReturn && acc2.isSome) || Generated.is_double_check_opt acc2 then acc2 else _).isSome = _
-          by_cases hg2 : ((earlyReturn && acc2.isSome) || Generated.is_double_check_opt acc2) = true
-          · simp only [hg2, ↓reduceIte]
-            have hs2 := hGuardSome acc2 hg2
-            rw [hs2]
-            rw [hAcc2] at hs2
-            simp [hs2]
-          · have hg2F : ((earlyReturn && acc2.isSome) || Generated.is_double_check_opt acc2) = false :=
-              Bool.eq_false_iff.mpr hg2
-            simp only [hg2F, Bool.false_eq_true, ↓reduceIte]
-            let stepR : Option Attacker → Square → Option Attacker := fun acc sq =>
-              if (earlyReturn && acc.isSome) || Generated.is_double_check_opt acc then acc
-              else Generated.record_attacker acc sq (pos.must_get_kind sq)
-            let acc3 := if !(faRookCands pos kingColor kingSq).isEmpty then
-              (faAttackingRooks pos kingColor kingSq).foldSquares acc2 stepR
-            else acc2
-            have hAcc3 : acc3.isSome =
-                (acc2.isSome || (faAttackingRooks pos kingColor kingSq).toList.any (fun _ => true)) :=
-              hPhaseFold (faRookCands pos kingColor kingSq) (faAttackingRooks pos kingColor kingSq) acc2 stepR
-                (fun sq h => by unfold faAttackingRooks at h; rw [BitBoard.contains_and, Bool.and_eq_true] at h; exact h.1)
-                (fun acc sq hs => by dsimp only [stepR]; split; exact hs; exact record_attacker_isSome acc sq _)
-                (fun sq _ => by dsimp only [stepR]; simp [Generated.is_double_check_opt, record_attacker_isSome])
-            change (if (earlyReturn && acc3.isSome) || Generated.is_double_check_opt acc3 then acc3 else _).isSome = _
-            by_cases hg3 : ((earlyReturn && acc3.isSome) || Generated.is_double_check_opt acc3) = true
-            · simp only [hg3, ↓reduceIte]
-              have hs3 := hGuardSome acc3 hg3
-              rw [hs3]
-              rw [hAcc3, hAcc2] at hs3
-              simp [hs3]
-            · have hg3F : ((earlyReturn && acc3.isSome) || Generated.is_double_check_opt acc3) = false :=
-                Bool.eq_false_iff.mpr hg3
-              simp only [hg3F, Bool.false_eq_true, ↓reduceIte]
-              have hAcc4 := hPhaseFold (faBishopCands pos kingColor kingSq)
-                (faAttackingBishops pos kingColor kingSq) acc3 stepR
-                (fun sq h => by unfold faAttackingBishops at h; rw [BitBoard.contains_and, Bool.and_eq_true] at h; exact h.1)
-                (fun acc sq hs => by dsimp only [stepR]; split; exact hs; exact record_attacker_isSome acc sq _)
-                (fun sq _ => by dsimp only [stepR]; simp [Generated.is_double_check_opt, record_attacker_isSome])
-              change (if !(faBishopCands pos kingColor kingSq).isEmpty then
-                (faAttackingBishops pos kingColor kingSq).foldSquares acc3 stepR else acc3).isSome = _
-              rw [hAcc4, hAcc3, hAcc2]
-      rw [hFullSome, hAcc1Some]
+      have hIfMergeSome : ∀ (o : Option Attacker) (bb : BitBoard),
+          (if g o then o else Generated.merge_attackers_bb pos o bb earlyReturn).isSome =
+            (o.isSome || !bb.isEmpty) := by
+        intro o bb
+        by_cases hgo : g o = true
+        · simp [hgo, hGuardSome o hgo]
+        · have hgoF : g o = false := Bool.eq_false_iff.mpr hgo
+          simp [hgoF, merge_attackers_bb_isSome]
+      let acc1 := Generated.merge_attackers_bb pos none (faStepAtt pos kingColor kingSq) earlyReturn
+      let acc2 := if g acc1 then acc1 else Generated.merge_attackers_bb pos acc1 (faLanceAtt pos kingColor kingSq) earlyReturn
+      let acc3 := if g acc2 then acc2 else Generated.merge_attackers_bb pos acc2 (faRookAtt pos kingColor kingSq) earlyReturn
+      change (if g acc3 then acc3 else Generated.merge_attackers_bb pos acc3 (faBishopAtt pos kingColor kingSq) earlyReturn).isSome = _
+      rw [hIfMergeSome]
+      dsimp only [acc3, acc2, acc1]
+      rw [hIfMergeSome, hIfMergeSome, merge_attackers_bb_isSome]
+      simp only [Option.isSome_none, Bool.false_or]
+      change (((!(faStepAtt pos kingColor kingSq).isEmpty || !(faLanceAtt pos kingColor kingSq).isEmpty) ||
+               !(faRookAtt pos kingColor kingSq).isEmpty) || !(faBishopAtt pos kingColor kingSq).isEmpty) = _
       apply Bool.eq_iff_iff.mpr
-      simp only [Bool.or_eq_true, List.any_eq_true, BitBoard.mem_toList, and_true]
+      simp only [Bool.or_eq_true, Bool.not_eq_true', BitBoard.isEmpty_eq_false_iff, List.any_eq_true]
       constructor
-      · intro hDisj
-        rcases hDisj with ((⟨sq, h1, h2⟩ | ⟨sq, hL⟩) | ⟨sq, hR⟩) | ⟨sq, hB⟩
-        · exact ⟨sq, Square.mem_allSquares sq,
-            (enemy_attacker_iff_phases pos kingColor kingSq sq).mpr (Or.inl ⟨h1, h2⟩)⟩
-        · exact ⟨sq, Square.mem_allSquares sq,
-            (enemy_attacker_iff_phases pos kingColor kingSq sq).mpr (Or.inr (Or.inl hL))⟩
-        · exact ⟨sq, Square.mem_allSquares sq,
-            (enemy_attacker_iff_phases pos kingColor kingSq sq).mpr (Or.inr (Or.inr (Or.inl hR)))⟩
-        · exact ⟨sq, Square.mem_allSquares sq,
-            (enemy_attacker_iff_phases pos kingColor kingSq sq).mpr (Or.inr (Or.inr (Or.inr hB)))⟩
+      · rintro (((⟨sq, h1⟩ | ⟨sq, h2⟩) | ⟨sq, h3⟩) | ⟨sq, h4⟩)
+        · exact ⟨sq, Square.mem_allSquares sq, (enemy_attacker_iff_new_phases pos kingColor kingSq sq).mpr (Or.inl h1)⟩
+        · exact ⟨sq, Square.mem_allSquares sq, (enemy_attacker_iff_new_phases pos kingColor kingSq sq).mpr (Or.inr (Or.inl h2))⟩
+        · exact ⟨sq, Square.mem_allSquares sq, (enemy_attacker_iff_new_phases pos kingColor kingSq sq).mpr (Or.inr (Or.inr (Or.inl h3)))⟩
+        · exact ⟨sq, Square.mem_allSquares sq, (enemy_attacker_iff_new_phases pos kingColor kingSq sq).mpr (Or.inr (Or.inr (Or.inr h4)))⟩
       · rintro ⟨sq, _, hEn⟩
-        rcases (enemy_attacker_iff_phases pos kingColor kingSq sq).mp hEn with
-          ⟨h1, h2⟩ | hL | hR | hB
-        · left; left; left; exact ⟨sq, h1, h2⟩
-        · left; left; right; exact ⟨sq, hL⟩
-        · left; right; exact ⟨sq, hR⟩
-        · right; exact ⟨sq, hB⟩
+        rcases (enemy_attacker_iff_new_phases pos kingColor kingSq sq).mp hEn with h1 | h2 | h3 | h4
+        · left; left; left; exact ⟨sq, h1⟩
+        · left; left; right; exact ⟨sq, h2⟩
+        · left; right; exact ⟨sq, h3⟩
+        · right; exact ⟨sq, h4⟩
 
 theorem find_attacker_none_iff (pos : PositionAux) (kingColor : Color) (earlyReturn : Bool)
     (hKingUniq : ∀ sq1 sq2,
@@ -599,7 +719,6 @@ theorem find_attacker_none_iff (pos : PositionAux) (kingColor : Color) (earlyRet
   rw [← find_attacker_isSome_eq pos kingColor earlyReturn hKingUniq]
   cases Generated.find_attacker pos kingColor earlyReturn <;> simp
 
--- Invariant for `find_attacker_valid` (`earlyReturn = false`)
 private def FindAccInv (board : Square → Cell) (kingColor : Color) (kingSq : Square)
     (S : Square → Prop) (acc : Option Attacker) : Prop :=
   match acc with
@@ -712,447 +831,226 @@ private theorem findAccInv_step_att {board : Square → Cell} {kingColor : Color
         exact findAccInv_of_double_check ⟨hFirstIn, hFirstP, hFirstA, hSecond⟩
           (fun _ hx => Or.inl hx) hdcOpt
 
-private theorem record_attacker_if_double_eq (acc : Option Attacker) (sq : Square) (k : Kind) :
-    (if (false && acc.isSome) || Generated.is_double_check_opt acc then acc
-     else Generated.record_attacker acc sq k) =
-      Generated.record_attacker acc sq k := by
-  cases acc with
-  | none => rfl
-  | some first =>
-      unfold Generated.is_double_check_opt Generated.record_attacker
-      dsimp only [Bool.false_and, Bool.false_or]
-      by_cases h : first.has_double_check = true <;> simp [h]
-
-private theorem findAccInv_foldl_list {board : Square → Cell} {kingColor : Color} {kingSq : Square}
-    (kindFn : Square → Kind) (P : Square → Bool)
-    (l : List Square) (hNd : l.Nodup)
-    (S : Square → Prop) (hDisj : ∀ x ∈ l, ¬ S x)
-    (hSound : ∀ x ∈ l, P x = true →
-      board x = .piece kingColor.opposite (kindFn x) ∧
-      Spec.attacks board kingColor.opposite (kindFn x) x kingSq = true)
-    (hComp : ∀ x ∈ l, P x = false → isEnemyAttackerB board kingColor kingSq x = false)
-    (init : Option Attacker) (hInit : FindAccInv board kingColor kingSq S init) :
-    FindAccInv board kingColor kingSq (fun x => S x ∨ x ∈ l)
-      (l.foldl (fun acc sq => if P sq then Generated.record_attacker acc sq (kindFn sq) else acc) init) := by
-  induction l generalizing S init with
-  | nil =>
-      simp only [List.not_mem_nil, or_false, List.foldl_nil]
-      exact hInit
-  | cons hd tl ih =>
-      rw [List.nodup_cons] at hNd
-      rcases hNd with ⟨hdNotTl, hTlNd⟩
-      simp only [List.foldl_cons]
-      have hdNotS : ¬ S hd := hDisj hd List.mem_cons_self
-      let stepInit := if P hd then Generated.record_attacker init hd (kindFn hd) else init
-      have hStep : FindAccInv board kingColor kingSq (fun x => S x ∨ x = hd) stepInit := by
-        dsimp only [stepInit]
-        cases hp : P hd
-        · simp only [Bool.false_eq_true, ↓reduceIte]
-          have hNo := hComp hd List.mem_cons_self hp
-          exact findAccInv_extend_no_att hInit (T := fun x => x = hd) (by rintro x rfl; exact hNo)
-        · simp only [↓reduceIte]
-          have ⟨hP, hA⟩ := hSound hd List.mem_cons_self hp
-          exact findAccInv_step_att hInit hdNotS hP hA
-      have hDisj' : ∀ x ∈ tl, ¬ (S x ∨ x = hd) := by
-        intro x hx hOr
-        rcases hOr with hSx | rfl
-        · exact hDisj x (List.mem_cons_of_mem hd hx) hSx
-        · exact hdNotTl hx
-      have hRes := ih hTlNd (fun x => S x ∨ x = hd) hDisj'
-        (fun x hx => hSound x (List.mem_cons_of_mem hd hx))
-        (fun x hx => hComp x (List.mem_cons_of_mem hd hx))
-        stepInit hStep
-      have hPredEq : (fun x => (S x ∨ x = hd) ∨ x ∈ tl) = (fun x => S x ∨ x ∈ hd :: tl) := by
-        funext x
-        simp [or_assoc]
-      rwa [hPredEq] at hRes
+private theorem findAccInv_merge_attackers_bb {pos : PositionAux} {kingColor : Color} {kingSq : Square}
+    {S : Square → Prop} (att_bb : BitBoard) {acc : Option Attacker}
+    (hInv : FindAccInv pos.spec.board kingColor kingSq S acc)
+    (hDisj : ∀ x, att_bb.contains x = true → ¬ S x)
+    (hSound : ∀ x, att_bb.contains x = true →
+      pos.spec.board x = .piece kingColor.opposite (pos.must_get_kind x) ∧
+      Spec.attacks pos.spec.board kingColor.opposite (pos.must_get_kind x) x kingSq = true) :
+    FindAccInv pos.spec.board kingColor kingSq (fun x => S x ∨ att_bb.contains x = true)
+      (if (false && acc.isSome) || Generated.is_double_check_opt acc then acc
+       else Generated.merge_attackers_bb pos acc att_bb false) := by
+  simp only [Bool.false_and, Bool.false_or]
+  by_cases hDc : Generated.is_double_check_opt acc = true
+  · simp only [hDc, ↓reduceIte]
+    exact findAccInv_of_double_check hInv (fun _ hx => Or.inl hx) hDc
+  · have hDcF : Generated.is_double_check_opt acc = false := Bool.eq_false_iff.mpr hDc
+    simp only [hDcF, Bool.false_eq_true, ↓reduceIte]
+    unfold Generated.merge_attackers_bb
+    simp only [Bool.false_and, Bool.or_false, hDcF, Bool.false_or]
+    by_cases hEmp : att_bb.isEmpty = true
+    · simp only [hEmp, ↓reduceIte]
+      apply findAccInv_extend_no_att hInv
+      intro sq hIn
+      rw [(BitBoard.isEmpty_eq_true_iff att_bb).mp hEmp sq] at hIn
+      contradiction
+    · have hEmpF : att_bb.isEmpty = false := Bool.eq_false_iff.mpr hEmp
+      simp only [hEmpF, Bool.false_eq_true, ↓reduceIte]
+      cases hF1 : att_bb.firstSq with
+      | none =>
+          exfalso
+          rcases (BitBoard.isEmpty_eq_false_iff att_bb).mp hEmpF with ⟨sq, hsq⟩
+          rw [(BitBoard.firstSq_eq_none_iff att_bb).mp hF1 sq] at hsq
+          contradiction
+      | some sq1 =>
+          dsimp only
+          have hSq1In : att_bb.contains sq1 = true := BitBoard.firstSq_some_contains hF1
+          have ⟨hP1, hA1⟩ := hSound sq1 hSq1In
+          let acc1 := Generated.record_attacker acc sq1 (pos.must_get_kind sq1)
+          have hInv1 : FindAccInv pos.spec.board kingColor kingSq (fun x => S x ∨ x = sq1) acc1 :=
+            findAccInv_step_att hInv (hDisj sq1 hSq1In) hP1 hA1
+          change FindAccInv _ _ _ _ (if Generated.is_double_check_opt acc1 then acc1 else _)
+          by_cases hDc1 : Generated.is_double_check_opt acc1 = true
+          · simp only [hDc1, ↓reduceIte]
+            exact findAccInv_of_double_check hInv1
+              (fun x hx => by rcases hx with hs | rfl; exact Or.inl hs; exact Or.inr hSq1In) hDc1
+          · have hDc1F : Generated.is_double_check_opt acc1 = false := Bool.eq_false_iff.mpr hDc1
+            simp only [hDc1F, Bool.false_eq_true, ↓reduceIte]
+            cases hF2 : (att_bb.without sq1).firstSq with
+            | none =>
+                have hRestFalse : ∀ x, (att_bb.without sq1).contains x = false :=
+                  (BitBoard.firstSq_eq_none_iff _).mp hF2
+                have hPredEq : (fun x => S x ∨ x = sq1) = (fun x => S x ∨ att_bb.contains x = true) := by
+                  funext x
+                  apply propext
+                  constructor
+                  · rintro (hs | rfl)
+                    · exact Or.inl hs
+                    · exact Or.inr hSq1In
+                  · rintro (hs | hIn)
+                    · exact Or.inl hs
+                    · by_cases hx : x = sq1
+                      · exact Or.inr hx
+                      · exfalso
+                        have hw : (att_bb.without sq1).contains x = true := by
+                          rw [BitBoard.contains_without, Bool.and_eq_true]
+                          exact ⟨hIn, by simp [beq_false_of_ne hx]⟩
+                        rw [hRestFalse x] at hw; contradiction
+                rwa [← hPredEq]
+            | some sq2 =>
+                dsimp only
+                have hSq2W : (att_bb.without sq1).contains sq2 = true :=
+                  BitBoard.firstSq_some_contains hF2
+                rw [BitBoard.contains_without, Bool.and_eq_true] at hSq2W
+                have hSq2In : att_bb.contains sq2 = true := hSq2W.1
+                have hSq2Ne1 : sq2 ≠ sq1 := fun heq => by subst heq; simp at hSq2W
+                have ⟨hP2, hA2⟩ := hSound sq2 hSq2In
+                have hInv2 : FindAccInv pos.spec.board kingColor kingSq
+                    (fun x => (S x ∨ x = sq1) ∨ x = sq2)
+                    (Generated.record_attacker acc1 sq2 (pos.must_get_kind sq2)) :=
+                  findAccInv_step_att hInv1
+                    (fun hOr => by rcases hOr with hs | heq; exact hDisj sq2 hSq2In hs; exact hSq2Ne1 heq)
+                    hP2 hA2
+                have hAcc1Some : acc1.isSome = true := record_attacker_isSome acc sq1 _
+                have hDc2 : Generated.is_double_check_opt
+                    (Generated.record_attacker acc1 sq2 (pos.must_get_kind sq2)) = true := by
+                  cases ha1 : acc1 with
+                  | none => rw [ha1] at hAcc1Some; contradiction
+                  | some first => exact record_attacker_some_double first sq2 _
+                exact findAccInv_of_double_check hInv2
+                  (fun x hx => by
+                    rcases hx with (hs | rfl) | rfl
+                    · exact Or.inl hs
+                    · exact Or.inr hSq1In
+                    · exact Or.inr hSq2In) hDc2
 
 theorem find_attacker_valid (pos : PositionAux) (kingColor : Color) (kingSq : Square) (att : Attacker)
     (hKingPos : pos.king_pos kingColor = some kingSq)
     (hFind : Generated.find_attacker pos kingColor false = some att) :
     ValidAttacker pos.spec.board kingColor kingSq att := by
-  unfold Generated.find_attacker at hFind
-  rw [hKingPos] at hFind
+  rw [find_attacker_collapse_eq pos kingColor kingSq false hKingPos] at hFind
   dsimp only at hFind
-  let stepA : Option Attacker → Square → Option Attacker := fun acc sq =>
-    if (false && acc.isSome) || Generated.is_double_check_opt acc then acc
-    else
-      let kind := pos.must_get_kind sq
-      if (power kingColor kingSq kind).contains sq then
-        Generated.record_attacker acc sq kind
-      else acc
-  have hStepAEq : stepA = (fun acc sq =>
-      if (power kingColor kingSq (pos.must_get_kind sq)).contains sq then
-        Generated.record_attacker acc sq (pos.must_get_kind sq)
-      else acc) := by
-    funext acc sq
-    dsimp only [stepA]
-    cases hp : (power kingColor kingSq (pos.must_get_kind sq)).contains sq
-    · simp only [Bool.false_eq_true, ↓reduceIte, ite_self]
-    · simp only [↓reduceIte]
-      exact record_attacker_if_double_eq acc sq (pos.must_get_kind sq)
-  let acc1 := (faKingPowerArea pos kingColor kingSq).foldSquares none stepA
-  let CatA : Square → Prop := fun x => (faKingPowerArea pos kingColor kingSq).contains x = true
-  have hInv1 : FindAccInv pos.spec.board kingColor kingSq CatA acc1 := by
-    have hInit0 : FindAccInv pos.spec.board kingColor kingSq (fun _ => False) none :=
-      fun _ hf => False.elim hf
-    have hf := findAccInv_foldl_list (board := pos.spec.board) (kingColor := kingColor) (kingSq := kingSq)
-      (fun sq => pos.must_get_kind sq)
-      (fun sq => (power kingColor kingSq (pos.must_get_kind sq)).contains sq)
-      (faKingPowerArea pos kingColor kingSq).toList
-      (BitBoard.nodup_toList (faKingPowerArea pos kingColor kingSq))
-      (fun _ => False) (fun _ _ hf => hf)
-      (by intro x hx hp
-          have hInKpa := (BitBoard.mem_toList _ x).mp hx
-          have hEn := (enemy_attacker_iff_phases pos kingColor kingSq x).mpr (Or.inl ⟨hInKpa, hp⟩)
-          unfold isEnemyAttackerB at hEn
-          cases hc : pos.spec.board x with
-          | empty => simp [hc] at hEn
-          | stone => simp [hc] at hEn
-          | piece c k =>
-              rw [hc] at hEn
-              simp only [Bool.and_eq_true, beq_iff_eq] at hEn
-              rcases hEn with ⟨rfl, hAtt⟩
-              have hmk : pos.must_get_kind x = k := by simp [PositionAux.must_get_kind, hc, Cell.kind?]
-              rw [hmk]
-              exact ⟨rfl, hAtt⟩)
-      (by intro x hx hp
-          have hInKpa := (BitBoard.mem_toList _ x).mp hx
-          cases hEn : isEnemyAttackerB pos.spec.board kingColor kingSq x
-          · rfl
-          · exfalso
-            rcases (enemy_attacker_iff_phases pos kingColor kingSq x).mp hEn with
-              ⟨_, hp'⟩ | hL | hR | hB
-            · rw [hp] at hp'; contradiction
-            · unfold faAttackingLances faLanceCands faRemOpp at hL
-              simp [hInKpa] at hL
-            · unfold faAttackingRooks faRookCands faRemOpp at hR
-              simp [hInKpa] at hR
-            · unfold faAttackingBishops faBishopCands faRemOpp at hB
-              simp [hInKpa] at hB)
-      none hInit0
-    have hPredEq : (fun x => False ∨ x ∈ (faKingPowerArea pos kingColor kingSq).toList) = CatA := by
-      funext x; simp [CatA, BitBoard.mem_toList]
-    rw [hPredEq] at hf
-    unfold acc1 BitBoard.foldSquares
-    rwa [hStepAEq]
-  let CatL : Square → Prop :=
-    fun x => (faRemOpp pos kingColor kingSq).contains x = true ∧ (pos.kind_bb .lance).contains x = true
-  let CatR : Square → Prop :=
-    fun x => (faRemOpp pos kingColor kingSq).contains x = true ∧ pos.rookish.contains x = true
-  let CatB : Square → Prop :=
-    fun x => (faRemOpp pos kingColor kingSq).contains x = true ∧ pos.bishopish.contains x = true
-  have hAllCovered : ∀ o : Option Attacker,
-      FindAccInv pos.spec.board kingColor kingSq (fun x => ((CatA x ∨ CatL x) ∨ CatR x) ∨ CatB x) o →
-      FindAccInv pos.spec.board kingColor kingSq (fun _ => True) o := by
-    intro o hInv4
-    have hExt := findAccInv_extend_no_att hInv4
-      (T := fun x => ¬(((CatA x ∨ CatL x) ∨ CatR x) ∨ CatB x))
-      (by intro x hNotAll
-          cases hEn : isEnemyAttackerB pos.spec.board kingColor kingSq x
-          · rfl
-          · exfalso
-            apply hNotAll
-            rcases (enemy_attacker_iff_phases pos kingColor kingSq x).mp hEn with
-              ⟨h1, _⟩ | hL | hR | hB
-            · left; left; left; exact h1
-            · left; left; right
-              unfold faAttackingLances faLanceCands at hL
-              simp only [BitBoard.contains_and, Bool.and_eq_true] at hL
-              exact ⟨hL.2.1.2, hL.2.1.1⟩
-            · left; right
-              unfold faAttackingRooks faRookCands at hR
-              simp only [BitBoard.contains_and, Bool.and_eq_true] at hR
-              exact ⟨hR.1.1.2, hR.1.1.1⟩
-            · right
-              unfold faAttackingBishops faBishopCands at hB
-              simp only [BitBoard.contains_and, Bool.and_eq_true] at hB
-              exact ⟨hB.1.1.2, hB.1.1.1⟩)
-    have hTrue : (fun x => (((CatA x ∨ CatL x) ∨ CatR x) ∨ CatB x) ∨
-        ¬(((CatA x ∨ CatL x) ∨ CatR x) ∨ CatB x)) = (fun _ => True) := by
-      funext x; exact propext ⟨fun _ => trivial, fun _ => Classical.em _⟩
-    rwa [hTrue] at hExt
-  have hSubPhase : ∀ (S : Square → Prop) (Cat : Square → Prop) (cands att_bb : BitBoard)
-      (kindFn : Square → Kind) (init : Option Attacker),
-      FindAccInv pos.spec.board kingColor kingSq S init →
-      (∀ x, att_bb.contains x = true → Cat x) →
-      (∀ x, Cat x → ¬ S x) →
-      (∀ x, Cat x → isEnemyAttackerB pos.spec.board kingColor kingSq x = true →
-        cands.contains x = true ∧ att_bb.contains x = true) →
-      (∀ x, att_bb.contains x = true →
-        pos.spec.board x = .piece kingColor.opposite (kindFn x) ∧
-        Spec.attacks pos.spec.board kingColor.opposite (kindFn x) x kingSq = true) →
-      FindAccInv pos.spec.board kingColor kingSq (fun x => S x ∨ Cat x)
-        (if !cands.isEmpty then
-           att_bb.foldSquares init (fun acc sq => Generated.record_attacker acc sq (kindFn sq))
-         else init) := by
-    intro S Cat cands att_bb kindFn init hInitS hAttCat hDisjSC hCatEn hAttSound
-    by_cases hc : cands.isEmpty = true
-    · simp only [hc, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-      apply findAccInv_extend_no_att hInitS
-      intro x hCx
+  let att1 := faStepAtt pos kingColor kingSq
+  let att2 := faLanceAtt pos kingColor kingSq
+  let att3 := faRookAtt pos kingColor kingSq
+  let att4 := faBishopAtt pos kingColor kingSq
+  have hSoundOf : ∀ {bb : BitBoard},
+      (∀ x, bb.contains x = true → isEnemyAttackerB pos.spec.board kingColor kingSq x = true) →
+      ∀ x, bb.contains x = true →
+        pos.spec.board x = .piece kingColor.opposite (pos.must_get_kind x) ∧
+        Spec.attacks pos.spec.board kingColor.opposite (pos.must_get_kind x) x kingSq = true := by
+    intro bb hSub x hx
+    have hEn := hSub x hx
+    unfold isEnemyAttackerB at hEn
+    cases hc : pos.spec.board x with
+    | empty => simp [hc] at hEn
+    | stone => simp [hc] at hEn
+    | piece c k =>
+        rw [hc] at hEn
+        simp only [Bool.and_eq_true, beq_iff_eq] at hEn
+        rcases hEn with ⟨rfl, hAtt⟩
+        have hmk : pos.must_get_kind x = k := by simp [PositionAux.must_get_kind, hc, Cell.kind?]
+        rw [hmk]; exact ⟨rfl, hAtt⟩
+  have hInit0 : FindAccInv pos.spec.board kingColor kingSq (fun _ => False) none :=
+    fun _ hf => False.elim hf
+  have hInv1 := findAccInv_merge_attackers_bb att1 hInit0 (fun _ _ hf => hf)
+    (hSoundOf (fun x hx => (enemy_attacker_iff_new_phases pos kingColor kingSq x).mpr (Or.inl hx)))
+  simp only [Option.isSome_none, Bool.and_false, Generated.is_double_check_opt, Bool.or_self,
+    Bool.false_eq_true, ↓reduceIte] at hInv1
+  let acc1 := Generated.merge_attackers_bb pos none att1 false
+  have hDisj2 : ∀ x, att2.contains x = true → ¬(False ∨ att1.contains x = true) := by
+    rintro x hx2 (hf | hx1)
+    · exact hf
+    · rcases (contains_faStepAtt_iff pos kingColor kingSq x).mp hx1 with
+        ⟨k, hCell, ⟨hnl, _⟩ | ⟨rfl, _⟩ | ⟨rfl, _⟩⟩ <;>
+      (unfold att2 faLanceAtt at hx2
+       simp only [BitBoard.contains_and, Bool.and_eq_true, contains_kind_bb, beq_iff_eq] at hx2
+       have hk := hx2.2.1
+       rw [hCell, Cell.kind?, Option.some.injEq] at hk)
+      · subst hk; simp [Kind.isLinePiece] at hnl
+      · cases hk
+      · cases hk
+  have hInv2 := findAccInv_merge_attackers_bb att2 hInv1 hDisj2
+    (hSoundOf (fun x hx => (enemy_attacker_iff_new_phases pos kingColor kingSq x).mpr (Or.inr (Or.inl hx))))
+  let g := fun (o : Option Attacker) => (false && o.isSome) || Generated.is_double_check_opt o
+  let acc2 := if g acc1 then acc1 else Generated.merge_attackers_bb pos acc1 att2 false
+  have hDisj3 : ∀ x, att3.contains x = true → ¬((False ∨ att1.contains x = true) ∨ att2.contains x = true) := by
+    rintro x hx3 ((hf | hx1) | hx2)
+    · exact hf
+    · unfold att3 faRookAtt at hx3
+      simp only [BitBoard.contains_and, Bool.and_eq_true, PositionAux.rookish,
+        BitBoard.contains_buildFromPred] at hx3
+      rcases (contains_faStepAtt_iff pos kingColor kingSq x).mp hx1 with
+        ⟨k, hCell, ⟨hnl, _⟩ | ⟨rfl, _⟩ | ⟨rfl, hDiag⟩⟩
+      · rw [hCell] at hx3
+        cases k <;> simp [Cell.kind?, PositionAux.isRookishKind, Kind.isLinePiece] at hx3 hnl
+      · rw [hCell] at hx3; simp [Cell.kind?, PositionAux.isRookishKind] at hx3
+      · unfold diag_step_power at hDiag
+        rw [BitBoard.contains_andNot, Bool.and_eq_true, hx3.2.2.2] at hDiag
+        simp at hDiag
+    · unfold att3 faRookAtt at hx3
+      unfold att2 faLanceAtt at hx2
+      simp only [BitBoard.contains_and, Bool.and_eq_true, contains_kind_bb, beq_iff_eq,
+        PositionAux.rookish, BitBoard.contains_buildFromPred] at hx2 hx3
+      rw [hx2.2.1] at hx3; simp [PositionAux.isRookishKind] at hx3
+  have hInv3 := findAccInv_merge_attackers_bb att3 hInv2 hDisj3
+    (hSoundOf (fun x hx => (enemy_attacker_iff_new_phases pos kingColor kingSq x).mpr (Or.inr (Or.inr (Or.inl hx)))))
+  let acc3 := if g acc2 then acc2 else Generated.merge_attackers_bb pos acc2 att3 false
+  have hDisj4 : ∀ x, att4.contains x = true →
+      ¬(((False ∨ att1.contains x = true) ∨ att2.contains x = true) ∨ att3.contains x = true) := by
+    rintro x hx4 (((hf | hx1) | hx2) | hx3)
+    · exact hf
+    · unfold att4 faBishopAtt at hx4
+      simp only [BitBoard.contains_and, Bool.and_eq_true, PositionAux.bishopish,
+        BitBoard.contains_buildFromPred] at hx4
+      rcases (contains_faStepAtt_iff pos kingColor kingSq x).mp hx1 with
+        ⟨k, hCell, ⟨hnl, _⟩ | ⟨rfl, hOrtho⟩ | ⟨rfl, _⟩⟩
+      · rw [hCell] at hx4
+        cases k <;> simp [Cell.kind?, PositionAux.isBishopishKind, Kind.isLinePiece] at hx4 hnl
+      · unfold ortho_step_power at hOrtho
+        rw [BitBoard.contains_andNot, Bool.and_eq_true, hx4.2.2.2] at hOrtho
+        simp at hOrtho
+      · rw [hCell] at hx4; simp [Cell.kind?, PositionAux.isBishopishKind] at hx4
+    · unfold att4 faBishopAtt at hx4
+      unfold att2 faLanceAtt at hx2
+      simp only [BitBoard.contains_and, Bool.and_eq_true, contains_kind_bb, beq_iff_eq,
+        PositionAux.bishopish, BitBoard.contains_buildFromPred] at hx2 hx4
+      rw [hx2.2.1] at hx4; simp [PositionAux.isBishopishKind] at hx4
+    · unfold att4 faBishopAtt at hx4
+      unfold att3 faRookAtt at hx3
+      simp only [BitBoard.contains_and, Bool.and_eq_true, PositionAux.bishopish,
+        PositionAux.rookish, BitBoard.contains_buildFromPred] at hx3 hx4
+      cases hk : (pos.spec.board x).kind? with
+      | none => simp [hk] at hx3
+      | some k =>
+          rw [hk] at hx3 hx4
+          cases k <;> simp [PositionAux.isRookishKind, PositionAux.isBishopishKind] at hx3 hx4
+  have hInv4 := findAccInv_merge_attackers_bb att4 hInv3 hDisj4
+    (hSoundOf (fun x hx => (enemy_attacker_iff_new_phases pos kingColor kingSq x).mpr (Or.inr (Or.inr (Or.inr hx)))))
+  let acc4 := if g acc3 then acc3 else Generated.merge_attackers_bb pos acc3 att4 false
+  change acc4 = some att at hFind
+  change FindAccInv _ _ _ _ acc4 at hInv4
+  rw [hFind] at hInv4
+  have hExt := findAccInv_extend_no_att hInv4
+    (T := fun x => ¬((((False ∨ att1.contains x = true) ∨ att2.contains x = true) ∨ att3.contains x = true) ∨ att4.contains x = true))
+    (fun x hNot => by
       cases hEn : isEnemyAttackerB pos.spec.board kingColor kingSq x
       · rfl
       · exfalso
-        have ⟨hInC, _⟩ := hCatEn x hCx hEn
-        rw [(BitBoard.isEmpty_eq_true_iff cands).mp hc x] at hInC
-        contradiction
-    · have hcF : cands.isEmpty = false := Bool.eq_false_iff.mpr hc
-      simp only [hcF, Bool.not_false, ↓reduceIte]
-      have hf := findAccInv_foldl_list (board := pos.spec.board) (kingColor := kingColor) (kingSq := kingSq)
-        kindFn (fun _ => true) att_bb.toList (BitBoard.nodup_toList att_bb) S
-        (fun x hx => hDisjSC x (hAttCat x ((BitBoard.mem_toList att_bb x).mp hx)))
-        (fun x hx _ => hAttSound x ((BitBoard.mem_toList att_bb x).mp hx))
-        (fun _ _ htf => Bool.noConfusion htf)
-        init hInitS
-      have hExt := findAccInv_extend_no_att hf
-        (T := fun x => Cat x ∧ x ∉ att_bb.toList)
-        (by intro x ⟨hCx, hNotMem⟩
-            cases hEn : isEnemyAttackerB pos.spec.board kingColor kingSq x
-            · rfl
-            · exfalso
-              have ⟨_, hInA⟩ := hCatEn x hCx hEn
-              exact hNotMem ((BitBoard.mem_toList att_bb x).mpr hInA))
-      have hPredEq : (fun x => (S x ∨ x ∈ att_bb.toList) ∨ (Cat x ∧ x ∉ att_bb.toList)) =
-          (fun x => S x ∨ Cat x) := by
-        funext x
-        apply propext
-        constructor
-        · rintro ((hSx | hMem) | ⟨hCx, _⟩)
-          · exact Or.inl hSx
-          · exact Or.inr (hAttCat x ((BitBoard.mem_toList att_bb x).mp hMem))
-          · exact Or.inr hCx
-        · rintro (hSx | hCx)
-          · exact Or.inl (Or.inl hSx)
-          · by_cases hm : x ∈ att_bb.toList
-            · exact Or.inl (Or.inr hm)
-            · exact Or.inr ⟨hCx, hm⟩
-      rw [hPredEq] at hExt
-      simpa [BitBoard.foldSquares] using hExt
-  change (if ((faRemOpp pos kingColor kingSq).isEmpty || (false && acc1.isSome)) ||
-      Generated.is_double_check_opt acc1 then acc1 else _) = some att at hFind
-  by_cases hg1 : (((faRemOpp pos kingColor kingSq).isEmpty || (false && acc1.isSome)) ||
-      Generated.is_double_check_opt acc1) = true
-  · simp only [hg1, ↓reduceIte] at hFind
-    rw [Bool.or_eq_true, Bool.or_eq_true] at hg1
-    rcases hg1 with (hRemE | hFalse) | hDc1
-    · have hNoRem : ∀ x, ((CatL x ∨ CatR x) ∨ CatB x) →
-          isEnemyAttackerB pos.spec.board kingColor kingSq x = false := by
-        intro x hLRB
-        have hInRem : (faRemOpp pos kingColor kingSq).contains x = true := by
-          rcases hLRB with (hL | hR) | hB
-          · exact hL.1
-          · exact hR.1
-          · exact hB.1
-        rw [(BitBoard.isEmpty_eq_true_iff _).mp hRemE x] at hInRem
-        contradiction
-      have hInv4 : FindAccInv pos.spec.board kingColor kingSq
-          (fun x => ((CatA x ∨ CatL x) ∨ CatR x) ∨ CatB x) acc1 := by
-        have hE := findAccInv_extend_no_att hInv1 hNoRem
-        have hEq : (fun x => CatA x ∨ ((CatL x ∨ CatR x) ∨ CatB x)) =
-            (fun x => ((CatA x ∨ CatL x) ∨ CatR x) ∨ CatB x) := by
-          funext x; simp [or_assoc]
-        rwa [hEq] at hE
-      have hFull := hAllCovered acc1 hInv4
-      rw [hFind] at hFull
-      exact findAccInv_to_valid hFull
-    · simp at hFalse
-    · have hFull := findAccInv_of_double_check hInv1 (fun _ _ => trivial) hDc1
-      rw [hFind] at hFull
-      exact findAccInv_to_valid hFull
-  · have hg1F : (((faRemOpp pos kingColor kingSq).isEmpty || (false && acc1.isSome)) ||
-        Generated.is_double_check_opt acc1) = false := Bool.eq_false_iff.mpr hg1
-    simp only [hg1F, Bool.false_eq_true, ↓reduceIte] at hFind
-    -- Phase 2: Lance
-    let acc2 := if !(faLanceCands pos kingColor kingSq).isEmpty then
-      (faAttackingLances pos kingColor kingSq).foldSquares acc1
-        (fun acc sq => Generated.record_attacker acc sq .lance)
-    else acc1
-    have hInv2 : FindAccInv pos.spec.board kingColor kingSq (fun x => CatA x ∨ CatL x) acc2 := by
-      exact hSubPhase CatA CatL (faLanceCands pos kingColor kingSq)
-        (faAttackingLances pos kingColor kingSq) (fun _ => .lance) acc1 hInv1
-        (fun x hx => by
-          unfold faAttackingLances faLanceCands at hx
-          simp only [BitBoard.contains_and, Bool.and_eq_true] at hx
-          exact ⟨hx.2.1.2, hx.2.1.1⟩)
-        (fun x hx hAx => by
-          have hr := hx.1
-          unfold faRemOpp at hr
-          have hAx' : (faKingPowerArea pos kingColor kingSq).contains x = true := hAx
-          simp [hAx'] at hr)
-        (fun x ⟨hRemX, hKindX⟩ hEn => by
-          rcases (enemy_attacker_iff_phases pos kingColor kingSq x).mp hEn with
-            ⟨hKpa, _⟩ | hL | hR | hB
-          · unfold faRemOpp at hRemX; simp [hKpa] at hRemX
-          · refine ⟨?_, hL⟩
-            unfold faAttackingLances at hL
-            rw [BitBoard.contains_and, Bool.and_eq_true] at hL; exact hL.2
-          · unfold faAttackingRooks faRookCands at hR
-            simp only [BitBoard.contains_and, Bool.and_eq_true, PositionAux.rookish,
-              BitBoard.contains_buildFromPred] at hR
-            rw [contains_kind_bb, beq_iff_eq] at hKindX
-            rw [hKindX] at hR; simp [PositionAux.isRookishKind] at hR
-          · unfold faAttackingBishops faBishopCands at hB
-            simp only [BitBoard.contains_and, Bool.and_eq_true, PositionAux.bishopish,
-              BitBoard.contains_buildFromPred] at hB
-            rw [contains_kind_bb, beq_iff_eq] at hKindX
-            rw [hKindX] at hB; simp [PositionAux.isBishopishKind] at hB)
-        (fun x hx => by
-          have hEn := (enemy_attacker_iff_phases pos kingColor kingSq x).mpr (Or.inr (Or.inl hx))
-          unfold faAttackingLances faLanceCands at hx
-          simp only [BitBoard.contains_and, Bool.and_eq_true, contains_kind_bb, beq_iff_eq] at hx
-          unfold isEnemyAttackerB at hEn
-          cases hc : pos.spec.board x with
-          | empty => simp [hc] at hEn
-          | stone => simp [hc] at hEn
-          | piece c k =>
-              rw [hc] at hEn hx
-              simp only [Bool.and_eq_true, beq_iff_eq, Cell.kind?, Option.some.injEq] at hEn hx
-              rcases hEn with ⟨rfl, hAtt⟩
-              rcases hx with ⟨_, ⟨⟨rfl, _⟩, _⟩⟩
-              exact ⟨rfl, hAtt⟩)
-    change (if (false && acc2.isSome) || Generated.is_double_check_opt acc2 then acc2 else _) = some att at hFind
-    by_cases hg2 : ((false && acc2.isSome) || Generated.is_double_check_opt acc2) = true
-    · simp only [hg2, ↓reduceIte] at hFind
-      simp only [Bool.false_and, Bool.false_or] at hg2
-      have hFull := findAccInv_of_double_check hInv2 (fun _ _ => trivial) hg2
-      rw [hFind] at hFull
-      exact findAccInv_to_valid hFull
-    · have hg2F : ((false && acc2.isSome) || Generated.is_double_check_opt acc2) = false :=
-        Bool.eq_false_iff.mpr hg2
-      simp only [hg2F, Bool.false_eq_true, ↓reduceIte] at hFind
-      -- Phase 3: Rookish
-      let stepMust : Option Attacker → Square → Option Attacker := fun acc sq =>
-        if (false && acc.isSome) || Generated.is_double_check_opt acc then acc
-        else Generated.record_attacker acc sq (pos.must_get_kind sq)
-      have hStepMustEq : stepMust = (fun acc sq => Generated.record_attacker acc sq (pos.must_get_kind sq)) := by
-        funext acc sq; exact record_attacker_if_double_eq acc sq (pos.must_get_kind sq)
-      let acc3 := if !(faRookCands pos kingColor kingSq).isEmpty then
-        (faAttackingRooks pos kingColor kingSq).foldSquares acc2 stepMust
-      else acc2
-      have hInv3 : FindAccInv pos.spec.board kingColor kingSq (fun x => (CatA x ∨ CatL x) ∨ CatR x) acc3 := by
-        have h3 := hSubPhase (fun x => CatA x ∨ CatL x) CatR
-          (faRookCands pos kingColor kingSq) (faAttackingRooks pos kingColor kingSq)
-          (fun sq => pos.must_get_kind sq) acc2 hInv2
-          (fun x hx => by
-            unfold faAttackingRooks faRookCands at hx
-            simp only [BitBoard.contains_and, Bool.and_eq_true] at hx
-            exact ⟨hx.1.1.2, hx.1.1.1⟩)
-          (fun x ⟨hRemX, hRkX⟩ hAL => by
-            rcases hAL with hAx | ⟨_, hLanX⟩
-            · unfold faRemOpp at hRemX
-              have hAx' : (faKingPowerArea pos kingColor kingSq).contains x = true := hAx
-              simp [hAx'] at hRemX
-            · rw [contains_kind_bb, beq_iff_eq] at hLanX
-              simp [PositionAux.rookish, hLanX, PositionAux.isRookishKind] at hRkX)
-          (fun x ⟨hRemX, hRkX⟩ hEn => by
-            rcases (enemy_attacker_iff_phases pos kingColor kingSq x).mp hEn with
-              ⟨hKpa, _⟩ | hL | hR | hB
-            · unfold faRemOpp at hRemX; simp [hKpa] at hRemX
-            · unfold faAttackingLances faLanceCands at hL
-              simp only [BitBoard.contains_and, Bool.and_eq_true, contains_kind_bb, beq_iff_eq] at hL
-              simp [PositionAux.rookish, hL.2.1.1, PositionAux.isRookishKind] at hRkX
-            · refine ⟨?_, hR⟩
-              unfold faAttackingRooks at hR
-              rw [BitBoard.contains_and, Bool.and_eq_true] at hR; exact hR.1
-            · unfold faAttackingBishops faBishopCands at hB
-              simp only [BitBoard.contains_and, Bool.and_eq_true, PositionAux.bishopish,
-                BitBoard.contains_buildFromPred] at hB
-              simp only [PositionAux.rookish, BitBoard.contains_buildFromPred] at hRkX
-              cases hk : (pos.spec.board x).kind? with
-              | none => simp [hk] at hRkX
-              | some k =>
-                  rw [hk] at hRkX hB
-                  cases k <;> simp [PositionAux.isRookishKind, PositionAux.isBishopishKind] at hRkX hB)
-          (fun x hx => by
-            have hEn := (enemy_attacker_iff_phases pos kingColor kingSq x).mpr (Or.inr (Or.inr (Or.inl hx)))
-            unfold isEnemyAttackerB at hEn
-            cases hc : pos.spec.board x with
-            | empty => simp [hc] at hEn
-            | stone => simp [hc] at hEn
-            | piece c k =>
-                rw [hc] at hEn
-                simp only [Bool.and_eq_true, beq_iff_eq] at hEn
-                rcases hEn with ⟨rfl, hAtt⟩
-                have hmk : pos.must_get_kind x = k := by simp [PositionAux.must_get_kind, hc, Cell.kind?]
-                rw [hmk]
-                exact ⟨rfl, hAtt⟩)
-        dsimp only [acc3]
-        rwa [hStepMustEq]
-      change (if (false && acc3.isSome) || Generated.is_double_check_opt acc3 then acc3 else _) = some att at hFind
-      by_cases hg3 : ((false && acc3.isSome) || Generated.is_double_check_opt acc3) = true
-      · simp only [hg3, ↓reduceIte] at hFind
-        simp only [Bool.false_and, Bool.false_or] at hg3
-        have hFull := findAccInv_of_double_check hInv3 (fun _ _ => trivial) hg3
-        rw [hFind] at hFull
-        exact findAccInv_to_valid hFull
-      · have hg3F : ((false && acc3.isSome) || Generated.is_double_check_opt acc3) = false :=
-          Bool.eq_false_iff.mpr hg3
-        simp only [hg3F, Bool.false_eq_true, ↓reduceIte] at hFind
-        -- Phase 4: Bishopish
-        let acc4 := if !(faBishopCands pos kingColor kingSq).isEmpty then
-          (faAttackingBishops pos kingColor kingSq).foldSquares acc3 stepMust
-        else acc3
-        have hInv4 : FindAccInv pos.spec.board kingColor kingSq
-            (fun x => ((CatA x ∨ CatL x) ∨ CatR x) ∨ CatB x) acc4 := by
-          have h4 := hSubPhase (fun x => (CatA x ∨ CatL x) ∨ CatR x) CatB
-            (faBishopCands pos kingColor kingSq) (faAttackingBishops pos kingColor kingSq)
-            (fun sq => pos.must_get_kind sq) acc3 hInv3
-            (fun x hx => by
-              unfold faAttackingBishops faBishopCands at hx
-              simp only [BitBoard.contains_and, Bool.and_eq_true] at hx
-              exact ⟨hx.1.1.2, hx.1.1.1⟩)
-            (fun x ⟨hRemX, hBiX⟩ hALR => by
-              rcases hALR with (hAx | ⟨_, hLanX⟩) | ⟨_, hRkX⟩
-              · unfold faRemOpp at hRemX
-                have hAx' : (faKingPowerArea pos kingColor kingSq).contains x = true := hAx
-                simp [hAx'] at hRemX
-              · rw [contains_kind_bb, beq_iff_eq] at hLanX
-                simp [PositionAux.bishopish, hLanX, PositionAux.isBishopishKind] at hBiX
-              · simp only [PositionAux.bishopish, PositionAux.rookish, BitBoard.contains_buildFromPred] at hBiX hRkX
-                cases hk : (pos.spec.board x).kind? with
-                | none => simp [hk] at hBiX
-                | some k =>
-                    rw [hk] at hBiX hRkX
-                    cases k <;> simp [PositionAux.isBishopishKind, PositionAux.isRookishKind] at hBiX hRkX)
-            (fun x ⟨hRemX, hBiX⟩ hEn => by
-              rcases (enemy_attacker_iff_phases pos kingColor kingSq x).mp hEn with
-                ⟨hKpa, _⟩ | hL | hR | hB
-              · unfold faRemOpp at hRemX; simp [hKpa] at hRemX
-              · unfold faAttackingLances faLanceCands at hL
-                simp only [BitBoard.contains_and, Bool.and_eq_true, contains_kind_bb, beq_iff_eq] at hL
-                simp [PositionAux.bishopish, hL.2.1.1, PositionAux.isBishopishKind] at hBiX
-              · unfold faAttackingRooks faRookCands at hR
-                simp only [BitBoard.contains_and, Bool.and_eq_true, PositionAux.rookish,
-                  BitBoard.contains_buildFromPred] at hR
-                simp only [PositionAux.bishopish, BitBoard.contains_buildFromPred] at hBiX
-                cases hk : (pos.spec.board x).kind? with
-                | none => simp [hk] at hBiX
-                | some k =>
-                    rw [hk] at hBiX hR
-                    cases k <;> simp [PositionAux.isBishopishKind, PositionAux.isRookishKind] at hBiX hR
-              · refine ⟨?_, hB⟩
-                unfold faAttackingBishops at hB
-                rw [BitBoard.contains_and, Bool.and_eq_true] at hB; exact hB.1)
-            (fun x hx => by
-              have hEn := (enemy_attacker_iff_phases pos kingColor kingSq x).mpr (Or.inr (Or.inr (Or.inr hx)))
-              unfold isEnemyAttackerB at hEn
-              cases hc : pos.spec.board x with
-              | empty => simp [hc] at hEn
-              | stone => simp [hc] at hEn
-              | piece c k =>
-                  rw [hc] at hEn
-                  simp only [Bool.and_eq_true, beq_iff_eq] at hEn
-                  rcases hEn with ⟨rfl, hAtt⟩
-                  have hmk : pos.must_get_kind x = k := by simp [PositionAux.must_get_kind, hc, Cell.kind?]
-                  rw [hmk]
-                  exact ⟨rfl, hAtt⟩)
-          dsimp only [acc4]
-          rwa [hStepMustEq]
-        change acc4 = some att at hFind
-        have hFull := hAllCovered acc4 hInv4
-        rw [hFind] at hFull
-        exact findAccInv_to_valid hFull
+        apply hNot
+        rcases (enemy_attacker_iff_new_phases pos kingColor kingSq x).mp hEn with h1 | h2 | h3 | h4
+        · left; left; left; right; exact h1
+        · left; left; right; exact h2
+        · left; right; exact h3
+        · right; exact h4)
+  have hTrue : (fun x =>
+      ((((False ∨ att1.contains x = true) ∨ att2.contains x = true) ∨ att3.contains x = true) ∨ att4.contains x = true) ∨
+      ¬((((False ∨ att1.contains x = true) ∨ att2.contains x = true) ∨ att3.contains x = true) ∨ att4.contains x = true)) =
+      (fun _ => True) := by
+    funext x; exact propext ⟨fun _ => trivial, fun _ => Classical.em _⟩
+  rw [hTrue] at hExt
+  exact findAccInv_to_valid hExt
 
 -- ============================================================================
 -- 2. Check-Return Helpers (`does_drop_check_opponent` & `does_move_check_opponent`)

@@ -35,45 +35,40 @@ impl PositionExt for Position {
     fn do_move(&mut self, m: &Movement) {
         let color = self.turn();
         self.toggle_turn();
-        match *m {
-            Movement::Drop(pos, k) => {
-                self.hands_mut().remove(color, k);
-                self.set(pos, color, k);
-                self.set_pawn_drop(k == Kind::Pawn);
-            }
-            Movement::Move {
-                source,
-                source_kind_hint,
-                dest,
-                promote,
-                capture_kind_hint,
-            } => {
-                let kind = if let Some(kind) = source_kind_hint {
-                    kind
-                } else {
-                    self.kind_bb().must_get(source)
-                };
+        if m.is_drop() {
+            let pos = m.drop_pos();
+            let k = m.drop_kind();
+            self.hands_mut().remove(color, k);
+            self.set(pos, color, k);
+            self.set_pawn_drop(k == Kind::Pawn);
+        } else {
+            let source = m.source();
+            let dest = m.dest();
+            let kind = if let Some(kind) = m.source_kind_hint() {
+                kind
+            } else {
+                self.kind_bb().must_get(source)
+            };
 
-                let capture = if let Some(capture) = capture_kind_hint {
-                    capture
-                } else {
-                    self.kind_bb().get(dest)
-                };
+            let capture = if let Some(capture) = m.capture_kind_hint() {
+                capture
+            } else {
+                self.kind_bb().get(dest)
+            };
 
-                if let Some(capture) = capture {
-                    self.unset(dest, color.opposite(), capture);
-                    self.hands_mut().add(color, capture.maybe_unpromote());
-                }
-                if promote {
-                    self.unset(source, color, kind);
-                    self.set(dest, color, kind.promote().unwrap());
-                } else {
-                    // Common path: no promotion. `move_piece` fuses
-                    // unset(src) + set(dst) on layer/color bitboards.
-                    self.move_piece(source, dest, color, kind);
-                }
-                self.set_pawn_drop(false);
+            if let Some(capture) = capture {
+                self.unset(dest, color.opposite(), capture);
+                self.hands_mut().add(color, capture.maybe_unpromote());
             }
+            if m.promote() {
+                self.unset(source, color, kind);
+                self.set(dest, color, kind.promote().unwrap());
+            } else {
+                // Common path: no promotion. `move_piece` fuses
+                // unset(src) + set(dst) on layer/color bitboards.
+                self.move_piece(source, dest, color, kind);
+            }
+            self.set_pawn_drop(false);
         }
     }
 
@@ -89,7 +84,7 @@ impl PositionExt for Position {
                 self.unset(pos, prev_turn, k);
                 self.hands_mut().add(prev_turn, k.maybe_unpromote());
                 self.set_pawn_drop(pawn_drop);
-                Movement::Drop(pos, k.maybe_unpromote())
+                Movement::drop(pos, k.maybe_unpromote())
             }
             UnMove {
                 source: from,
@@ -109,67 +104,57 @@ impl PositionExt for Position {
                         .remove(prev_turn, captured_k.maybe_unpromote());
                 }
                 self.set_pawn_drop(pawn_drop);
-                Movement::Move {
-                    source: from,
-                    dest: to,
-                    promote,
-
-                    capture_kind_hint: None,
-                    source_kind_hint: None,
-                }
+                Movement::move_without_hint(from, to, promote)
             }
         }
     }
 
+    #[inline]
     fn moved_digest(&self, m: &Movement) -> u64 {
-        match *m {
-            Movement::Drop(pos, k) => {
-                let mut h = self.hands();
-                h.remove(self.turn(), k);
-                h.set_pawn_drop(k == Kind::Pawn);
-                h.set_turn(self.turn().opposite());
+        if m.is_drop() {
+            let pos = m.drop_pos();
+            let k = m.drop_kind();
+            let mut h = self.hands();
+            h.remove(self.turn(), k);
+            h.set_pawn_drop(k == Kind::Pawn);
+            h.set_turn(self.turn().opposite());
 
-                h.fold() ^ self.digest ^ zobrist(self.turn(), pos, k)
+            h.fold() ^ self.digest ^ zobrist(self.turn(), pos, k)
+        } else {
+            let source = m.source();
+            let dest = m.dest();
+            let promote = m.promote();
+            let kind = if let Some(kind) = m.source_kind_hint() {
+                kind
+            } else {
+                self.kind_bb().must_get(source)
+            };
+            let dest_kind = if promote {
+                kind.promote().unwrap()
+            } else {
+                kind
+            };
+
+            let capture = if let Some(capture) = m.capture_kind_hint() {
+                capture
+            } else {
+                self.kind_bb().get(dest)
+            };
+
+            let mut h = self.hands();
+            h.set_pawn_drop(false);
+            h.set_turn(self.turn().opposite());
+            if let Some(capture) = capture {
+                h.add(self.turn(), capture.maybe_unpromote());
             }
-            Movement::Move {
-                source,
-                source_kind_hint,
-                dest,
-                promote,
-                capture_kind_hint,
-            } => {
-                let kind = if let Some(kind) = source_kind_hint {
-                    kind
-                } else {
-                    self.kind_bb().must_get(source)
-                };
-                let dest_kind = if promote {
-                    kind.promote().unwrap()
-                } else {
-                    kind
-                };
 
-                let capture = if let Some(capture) = capture_kind_hint {
-                    capture
-                } else {
-                    self.kind_bb().get(dest)
-                };
-
-                let mut h = self.hands();
-                h.set_pawn_drop(false);
-                h.set_turn(self.turn().opposite());
-                if let Some(capture) = capture {
-                    h.add(self.turn(), capture.maybe_unpromote());
-                }
-
-                let mut digest = h.fold() ^ self.digest;
-                digest ^= zobrist(self.turn(), source, kind);
-                digest ^= zobrist(self.turn(), dest, dest_kind);
-                if let Some(capture) = capture {
-                    digest ^= zobrist(self.turn().opposite(), dest, capture);
-                }
-                digest
+            let mut digest = h.fold() ^ self.digest;
+            digest ^= zobrist(self.turn(), source, kind);
+            digest ^= zobrist(self.turn(), dest, dest_kind);
+            if let Some(capture) = capture {
+                digest ^= zobrist(self.turn().opposite(), dest, capture);
             }
+            digest
         }
     }
 

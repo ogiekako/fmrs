@@ -10,7 +10,7 @@ Proves exact membership (`↔`) and `Nodup` (on `Movement` cores) for:
    and `Generated.checker_between`
 2. `Generated.gen_king_evasions`
 3. `Generated.gen_interposition_drops`
-4. `Generated.gen_move_evasions_to`
+4. `Generated.gen_move_evasions_bulk`
 5. `Generated.gen_evasions`
 -/
 
@@ -235,19 +235,6 @@ theorem contains_checker_between_eq_betweenPred {board : Square → Cell} {turn 
 -- 2. `gen_king_evasions` Membership & `Nodup`
 -- ============================================================================
 
-private theorem foldSquares_and_contains (cands init : BitBoard)
-    (step : BitBoard → Square → BitBoard)
-    (P : Square → Square → Bool)
-    (hStep : ∀ acc a b, (step acc a).contains b = (acc.contains b && P a b)) (b : Square) :
-    (cands.foldSquares init step).contains b =
-      (init.contains b && cands.toList.all (fun a => P a b)) := by
-  unfold BitBoard.foldSquares
-  induction cands.toList generalizing init with
-  | nil => simp
-  | cons hd tl ih =>
-      simp only [List.foldl_cons, List.all_cons]
-      rw [ih, hStep, Bool.and_assoc]
-
 private def nonLineSafeFrom (pos : PositionAux) (attacker_color : Color) (a dst : Square) : Bool :=
   let ak := pos.must_get_kind a
   match ak with
@@ -290,6 +277,108 @@ private theorem nonLineSafeFrom_self (pos : PositionAux) (c : Color) (sq : Squar
 private theorem color_ne_opposite (c : Color) : c ≠ c.opposite := by
   cases c <;> decide
 
+private theorem not_contains_step_attacked_eq (pos : PositionAux) (dst : Square) :
+    let turn := pos.turn
+    let tk := pos.must_turn_king_pos
+    let opp := turn.opposite
+    let near_att := king_then_king_or_night_power turn tk &&& pos.capturable_by turn
+    let pro_layer := pos.kind_bb_promote_layer
+    let step_attacked :=
+      (((pawn_step_bb opp (pos.kind_bb .pawn &&& near_att) |||
+         knight_step_bb opp (pos.kind_bb .knight &&& near_att)) |||
+        silver_step_bb opp (pos.kind_bb .silver &&& near_att)) |||
+       gold_step_bb opp (pos.goldish &&& near_att)) |||
+      king_step_bb ((pos.kind_bb .king ||| ((pos.bishopish ||| pos.rookish) &&& pro_layer)) &&& near_att)
+    (!step_attacked.contains dst) = near_att.toList.all (fun a => nonLineSafeFrom pos opp a dst) := by
+  intro turn tk opp near_att pro_layer step_attacked
+  have hNearPiece : ∀ a, near_att.contains a = true → ∃ ak, pos.spec.board a = .piece opp ak := by
+    intro a ha
+    dsimp only [near_att] at ha
+    rw [BitBoard.contains_and, Bool.and_eq_true, contains_capturable_by] at ha
+    exact (contains_color_bb_iff_piece pos opp a).mp ha.2
+  suffices hEq : step_attacked.contains dst =
+      near_att.toList.any (fun a => !nonLineSafeFrom pos opp a dst) by
+    rw [hEq]
+    induction near_att.toList with
+    | nil => rfl
+    | cons x xs ih => simp [ih]
+  dsimp only [step_attacked]
+  simp only [BitBoard.contains_or, contains_pawn_step_bb, contains_knight_step_bb,
+    contains_silver_step_bb, contains_gold_step_bb, contains_king_step_bb]
+  apply Bool.eq_iff_iff.mpr
+  simp only [Bool.or_eq_true, List.any_eq_true, BitBoard.mem_toList, BitBoard.contains_and,
+    BitBoard.contains_or, Bool.and_eq_true, Bool.not_eq_true']
+  constructor
+  · rintro ((((⟨a, ⟨hk, hna⟩, hp⟩ | ⟨a, ⟨hk, hna⟩, hp⟩) | ⟨a, ⟨hk, hna⟩, hp⟩) | ⟨a, ⟨hg, hna⟩, hp⟩) | ⟨a, ⟨hks, hna⟩, hp⟩)
+    · rcases hNearPiece a hna with ⟨ak, hCell⟩
+      rw [contains_kind_bb, hCell, Cell.kind?, beq_iff_eq, Option.some.injEq] at hk; subst hk
+      exact ⟨a, hna, by unfold nonLineSafeFrom; simp [PositionAux.must_get_kind, hCell, Cell.kind?, pawn_power] at hp ⊢; exact hp⟩
+    · rcases hNearPiece a hna with ⟨ak, hCell⟩
+      rw [contains_kind_bb, hCell, Cell.kind?, beq_iff_eq, Option.some.injEq] at hk; subst hk
+      exact ⟨a, hna, by unfold nonLineSafeFrom; simp [PositionAux.must_get_kind, hCell, Cell.kind?, knight_power] at hp ⊢; exact hp⟩
+    · rcases hNearPiece a hna with ⟨ak, hCell⟩
+      rw [contains_kind_bb, hCell, Cell.kind?, beq_iff_eq, Option.some.injEq] at hk; subst hk
+      exact ⟨a, hna, by unfold nonLineSafeFrom; simp [PositionAux.must_get_kind, hCell, Cell.kind?, silver_power] at hp ⊢; exact hp⟩
+    · rcases hNearPiece a hna with ⟨ak, hCell⟩
+      have hkG : PositionAux.isGoldishKind ak = true := by simpa [PositionAux.goldish, hCell, Cell.kind?] using hg
+      have hMust : pos.must_get_kind a = ak := by simp [PositionAux.must_get_kind, hCell, Cell.kind?]
+      refine ⟨a, hna, ?_⟩
+      unfold nonLineSafeFrom; rw [hMust]
+      cases ak <;> simp [PositionAux.isGoldishKind] at hkG <;>
+        (dsimp only; rw [goldish_power_eq_gold opp _ rfl]; simpa [gold_power] using hp)
+    · rcases hNearPiece a hna with ⟨ak, hCell⟩
+      have hMust : pos.must_get_kind a = ak := by simp [PositionAux.must_get_kind, hCell, Cell.kind?]
+      refine ⟨a, hna, ?_⟩
+      unfold nonLineSafeFrom; rw [hMust]
+      rcases hks with hk | ⟨hbr, hpr⟩
+      · rw [contains_kind_bb, hCell, Cell.kind?, beq_iff_eq, Option.some.injEq] at hk; subst hk
+        dsimp only; rw [king_power_color_indep opp]; simp [hp]
+      · dsimp only [pro_layer] at hpr
+        simp only [PositionAux.bishopish, PositionAux.rookish, PositionAux.kind_bb_promote_layer,
+          BitBoard.contains_buildFromPred, hCell, Cell.kind?] at hbr hpr
+        cases ak <;> simp [PositionAux.isBishopishKind, PositionAux.isRookishKind,
+          PositionAux.isPromotedOrKingKind] at hbr hpr <;> simp [hp]
+  · rintro ⟨a, hna, hUnsafe⟩
+    rcases hNearPiece a hna with ⟨ak, hCell⟩
+    have hMust : pos.must_get_kind a = ak := by simp [PositionAux.must_get_kind, hCell, Cell.kind?]
+    unfold nonLineSafeFrom at hUnsafe
+    rw [hMust] at hUnsafe
+    cases ak with
+    | lance | bishop | rook => simp at hUnsafe
+    | pawn =>
+        simp only [Bool.not_eq_false'] at hUnsafe
+        left; left; left; left
+        exact ⟨a, ⟨by simp [PositionAux.kind_bb, hCell, Cell.kind?], hna⟩, hUnsafe⟩
+    | knight =>
+        simp only [Bool.not_eq_false'] at hUnsafe
+        left; left; left; right
+        exact ⟨a, ⟨by simp [PositionAux.kind_bb, hCell, Cell.kind?], hna⟩, hUnsafe⟩
+    | silver =>
+        simp only [Bool.not_eq_false'] at hUnsafe
+        left; left; right
+        exact ⟨a, ⟨by simp [PositionAux.kind_bb, hCell, Cell.kind?], hna⟩, hUnsafe⟩
+    | king =>
+        simp only [Bool.not_eq_false', king_power_color_indep] at hUnsafe
+        right
+        exact ⟨a, ⟨Or.inl (by simp [PositionAux.kind_bb, hCell, Cell.kind?]), hna⟩, hUnsafe⟩
+    | proBishop =>
+        simp only [Bool.not_eq_false'] at hUnsafe
+        right
+        refine ⟨a, ⟨Or.inr ⟨Or.inl ?_, ?_⟩, hna⟩, hUnsafe⟩
+        · simp [PositionAux.bishopish, hCell, Cell.kind?, PositionAux.isBishopishKind]
+        · simp [pro_layer, PositionAux.kind_bb_promote_layer, hCell, Cell.kind?, PositionAux.isPromotedOrKingKind]
+    | proRook =>
+        simp only [Bool.not_eq_false'] at hUnsafe
+        right
+        refine ⟨a, ⟨Or.inr ⟨Or.inr ?_, ?_⟩, hna⟩, hUnsafe⟩
+        · simp [PositionAux.rookish, hCell, Cell.kind?, PositionAux.isRookishKind]
+        · simp [pro_layer, PositionAux.kind_bb_promote_layer, hCell, Cell.kind?, PositionAux.isPromotedOrKingKind]
+    | gold | proPawn | proLance | proKnight | proSilver =>
+        simp only [Bool.not_eq_false'] at hUnsafe
+        rw [goldish_power_eq_gold opp _ rfl] at hUnsafe
+        left; right
+        exact ⟨a, ⟨by simp [PositionAux.goldish, hCell, Cell.kind?, PositionAux.isGoldishKind], hna⟩, hUnsafe⟩
+
 theorem mem_gen_king_evasions_iff {pos : PositionAux}
     (hValid : Spec.ValidEvasionPos pos.spec)
     (shouldReturnCheck : Bool) (hm : HintedMovement) :
@@ -309,13 +398,14 @@ theorem mem_gen_king_evasions_iff {pos : PositionAux}
   let opp_bb := pos.capturable_by turn
   let kr_init := (king_power tk).andNot (pos.color_bb_and_stone turn)
   let non_line_cands := king_then_king_or_night_power turn tk &&& opp_bb
-  let stepNL : BitBoard → Square → BitBoard := fun kr attacker_pos =>
-    let attacker_kind := pos.must_get_kind attacker_pos
-    match attacker_kind with
-    | .lance | .bishop | .rook => kr
-    | .proBishop | .proRook => kr.andNot (king_power attacker_pos)
-    | _ => kr.andNot (power opp attacker_pos attacker_kind)
-  let kr_after := non_line_cands.foldSquares kr_init stepNL
+  let pro_layer := pos.kind_bb_promote_layer
+  let step_attacked :=
+    (((pawn_step_bb opp (pos.kind_bb .pawn &&& non_line_cands) |||
+       knight_step_bb opp (pos.kind_bb .knight &&& non_line_cands)) |||
+      silver_step_bb opp (pos.kind_bb .silver &&& non_line_cands)) |||
+     gold_step_bb opp (pos.goldish &&& non_line_cands)) |||
+    king_step_bb ((pos.kind_bb .king ||| ((pos.bishopish ||| pos.rookish) &&& pro_layer)) &&& non_line_cands)
+  let kr_after := if non_line_cands.isEmpty then kr_init else kr_init.andNot step_attacked
   let occ_no_king := pos.occupied_bb.without tk
   let lances := pos.bitboard opp .lance &&& king_zone_lance_power turn tk
   let bishopish := (pos.bishopish &&& opp_bb) &&& king_zone_bishop_power tk
@@ -324,13 +414,48 @@ theorem mem_gen_king_evasions_iff {pos : PositionAux}
   let att_line2 := bishopish.foldSquares att_line1 (fun acc a => acc ||| bishop_reachable occ_no_king a)
   let att_line := rookish.foldSquares att_line2 (fun acc a => acc ||| rook_reachable occ_no_king a)
   let safe_dests := kr_after.andNot att_line
-  have hStepNL : ∀ acc a b, (stepNL acc a).contains b = (acc.contains b && nonLineSafeFrom pos opp a b) := by
-    intro acc a b
-    dsimp only [stepNL, nonLineSafeFrom]
-    cases pos.must_get_kind a <;> simp
   have hKrAfterContains : ∀ dst, kr_after.contains dst =
-      (kr_init.contains dst && non_line_cands.toList.all (fun a => nonLineSafeFrom pos opp a dst)) :=
-    foldSquares_and_contains non_line_cands kr_init stepNL (nonLineSafeFrom pos opp) hStepNL
+      (kr_init.contains dst && non_line_cands.toList.all (fun a => nonLineSafeFrom pos opp a dst)) := by
+    intro dst
+    dsimp only [kr_after]
+    by_cases hn : non_line_cands.isEmpty = true
+    · have hNil : non_line_cands.toList = [] := by
+        apply List.eq_nil_iff_forall_not_mem.mpr
+        intro a ha
+        have hc := (BitBoard.mem_toList _ a).mp ha
+        rw [(BitBoard.isEmpty_eq_true_iff _).mp hn a] at hc
+        contradiction
+      simp [hn, hNil]
+    · have hnF : non_line_cands.isEmpty = false := Bool.eq_false_iff.mpr hn
+      simp only [hnF, Bool.false_eq_true, ↓reduceIte, BitBoard.contains_andNot]
+      congr 1
+      exact not_contains_step_attacked_eq pos dst
+  have hLancesEq : (if !(opp_bb &&& king_zone_lance_power turn tk).isEmpty then
+      pos.kind_bb .lance &&& (opp_bb &&& king_zone_lance_power turn tk) else BitBoard.EMPTY) = lances := by
+    rw [BitBoard.if_not_isEmpty_and]
+    ext a
+    dsimp only [lances, opp_bb, opp, turn]
+    simp [PositionAux.bitboard, Bool.and_assoc]
+  have hBishopishEq : (if !(opp_bb &&& king_zone_bishop_power tk).isEmpty then
+      pos.bishopish &&& (opp_bb &&& king_zone_bishop_power tk) else BitBoard.EMPTY) = bishopish := by
+    rw [BitBoard.if_not_isEmpty_and]
+    ext a; simp [bishopish, Bool.and_assoc]
+  have hRookishEq : (if !(opp_bb &&& king_zone_rook_power tk).isEmpty then
+      pos.rookish &&& (opp_bb &&& king_zone_rook_power tk) else BitBoard.EMPTY) = rookish := by
+    rw [BitBoard.if_not_isEmpty_and]
+    ext a; simp [rookish, Bool.and_assoc]
+  have hEmitKingEq : ∀ (bb : BitBoard),
+      (if !shouldReturnCheck then emit_moves_from pos tk .king bb false
+       else bb.toList.flatMap (fun dest =>
+         if Generated.does_move_check_opponent pos turn tk .king dest then
+           emit_move pos tk .king dest false
+         else [])) =
+      bb.toList.flatMap (fun dest =>
+        if (!shouldReturnCheck) || Generated.does_move_check_opponent pos turn tk .king dest then
+          [.move tk .king dest false (pos.get_kind dest)]
+        else []) := by
+    intro bb
+    cases shouldReturnCheck <;> simp [emit_moves_from, emit_move]
   have hAttLineContains : ∀ dst, att_line.contains dst =
       ((lances.toList.any (fun a => (lance_reachable occ_no_king opp a).contains dst) ||
         bishopish.toList.any (fun a => (bishop_reachable occ_no_king a).contains dst)) ||
@@ -344,14 +469,32 @@ theorem mem_gen_king_evasions_iff {pos : PositionAux}
         foldSquares_or_contains lances _ _ (fun a b => (lance_reachable occ_no_king opp a).contains b)
           (fun acc a b => BitBoard.contains_or acc _ b)]
     simp
-  -- Step 1: Collapse early-exit `isEmpty` branches in `gen_king_evasions`
   have hRaw : hm ∈ Generated.gen_king_evasions pos shouldReturnCheck ↔
       ∃ dst,
         safe_dests.contains dst = true ∧
         ((!shouldReturnCheck) || Generated.does_move_check_opponent pos turn tk .king dst) = true ∧
         hm = .move tk .king dst false (pos.get_kind dst) := by
-    unfold Generated.gen_king_evasions emit_move
+    unfold Generated.gen_king_evasions
     dsimp only [toIterList_bitboard]
+    change hm ∈ (if kr_init.isEmpty then []
+      else if kr_after.isEmpty then []
+      else
+        let l_bb := if !(opp_bb &&& king_zone_lance_power turn tk).isEmpty then
+          pos.kind_bb .lance &&& (opp_bb &&& king_zone_lance_power turn tk) else BitBoard.EMPTY
+        let b_bb := if !(opp_bb &&& king_zone_bishop_power tk).isEmpty then
+          pos.bishopish &&& (opp_bb &&& king_zone_bishop_power tk) else BitBoard.EMPTY
+        let r_bb := if !(opp_bb &&& king_zone_rook_power tk).isEmpty then
+          pos.rookish &&& (opp_bb &&& king_zone_rook_power tk) else BitBoard.EMPTY
+        let al1 := l_bb.foldSquares BitBoard.EMPTY (fun acc a => acc ||| lance_reachable occ_no_king opp a)
+        let al2 := b_bb.foldSquares al1 (fun acc a => acc ||| bishop_reachable occ_no_king a)
+        let al3 := r_bb.foldSquares al2 (fun acc a => acc ||| rook_reachable occ_no_king a)
+        if !shouldReturnCheck then emit_moves_from pos tk .king (kr_after.andNot al3) false
+        else (kr_after.andNot al3).toList.flatMap (fun dest =>
+          if Generated.does_move_check_opponent pos turn tk .king dest then
+            emit_move pos tk .king dest false
+          else [])) ↔ _
+    dsimp only
+    rw [hLancesEq, hBishopishEq, hRookishEq, hEmitKingEq]
     change hm ∈ (if kr_init.isEmpty then []
       else if kr_after.isEmpty then []
       else safe_dests.toList.flatMap (fun dest =>
@@ -384,7 +527,6 @@ theorem mem_gen_king_evasions_iff {pos : PositionAux}
       rw [(BitBoard.isEmpty_eq_true_iff _).mp hE1 dst] at hInit
       contradiction
   rw [hRaw]
-  -- Step 2: Core king-safety equivalence for any candidate `dst ∈ king_power tk`
   have hSafetyEq : ∀ dst,
       (king_power tk).contains dst = true →
       (!(pos.color_bb_and_stone turn).contains dst) = true →
@@ -470,8 +612,7 @@ theorem mem_gen_king_evasions_iff {pos : PositionAux}
     apply Bool.eq_iff_iff.mpr
     simp only [Bool.or_eq_true]
     constructor
-    · -- Unsafe in kernel → enemy attacks `dst` on `board'`
-      rintro (hNL | ((hLan | hBish) | hRook))
+    · rintro (hNL | ((hLan | hBish) | hRook))
       · have hEx : ∃ a ∈ non_line_cands.toList, nonLineSafeFrom pos opp a dst = false := by
           cases hall : non_line_cands.toList.all (fun a => nonLineSafeFrom pos opp a dst)
           · rw [List.all_eq_false] at hall
@@ -508,8 +649,7 @@ theorem mem_gen_king_evasions_iff {pos : PositionAux}
         | pawn | knight | silver | gold | king | proPawn | proLance | proKnight | proSilver =>
             simp only [Bool.not_eq_false'] at hSafeF
             rwa [attacks_non_line_eq_power board' opp _ rfl]
-      · -- Lance attacker
-        rw [List.any_eq_true] at hLan
+      · rw [List.any_eq_true] at hLan
         rcases hLan with ⟨a, haIn, hReach⟩
         dsimp only [lances] at haIn
         rw [BitBoard.mem_toList, BitBoard.contains_and, Bool.and_eq_true,
@@ -524,8 +664,7 @@ theorem mem_gen_king_evasions_iff {pos : PositionAux}
         refine ⟨a, Square.mem_allSquares a, ?_⟩
         rw [(hOppOnBoard' a .lance).mpr ⟨haNeDst, haIn.1⟩]
         simp [hReach]
-      · -- Bishop / ProBishop attacker
-        rw [List.any_eq_true] at hBish
+      · rw [List.any_eq_true] at hBish
         rcases hBish with ⟨a, haIn, hReach⟩
         dsimp only [bishopish] at haIn
         rw [BitBoard.mem_toList, BitBoard.contains_and, BitBoard.contains_and,
@@ -548,8 +687,7 @@ theorem mem_gen_king_evasions_iff {pos : PositionAux}
         cases ak <;> simp [PositionAux.isBishopishKind] at hBi
         case bishop => exact hReach
         case proBishop => rw [proBishop_attacks_eq, hReach, Bool.true_or]
-      · -- Rook / ProRook attacker
-        rw [List.any_eq_true] at hRook
+      · rw [List.any_eq_true] at hRook
         rcases hRook with ⟨a, haIn, hReach⟩
         dsimp only [rookish] at haIn
         rw [BitBoard.mem_toList, BitBoard.contains_and, BitBoard.contains_and,
@@ -572,8 +710,7 @@ theorem mem_gen_king_evasions_iff {pos : PositionAux}
         cases ak <;> simp [PositionAux.isRookishKind] at hRi
         case rook => exact hReach
         case proRook => rw [proRook_attacks_eq, hReach, Bool.true_or]
-    · -- Enemy attacks `dst` on `board'` → unsafe in kernel
-      intro hSqAtt
+    · intro hSqAtt
       unfold Spec.isSquareAttackedBy at hSqAtt
       rw [List.any_eq_true] at hSqAtt
       rcases hSqAtt with ⟨a, _, haAtt⟩
@@ -727,7 +864,6 @@ theorem mem_gen_king_evasions_iff {pos : PositionAux}
               have hDstA : (king_power dst).contains a = true := by rwa [king_power_symm]
               exact mkNL (mem_king_then_king_or_night_of_king_power turn hKingPow hDstA)
                 (by unfold nonLineSafeFrom; rw [hMustA]; simp [hAtt])
-  -- Step 3: Put everything together
   constructor
   · rintro ⟨dst, hSafe, hChk, rfl⟩
     dsimp only [safe_dests] at hSafe
@@ -753,27 +889,114 @@ theorem mem_gen_king_evasions_iff {pos : PositionAux}
     rw [hKingPow, hDstOk, hNotAtt]
     rfl
 
+private theorem gen_king_evasions_shape (pos : PositionAux) (shouldReturnCheck : Bool) :
+    ∃ safe_dests : BitBoard,
+      Generated.gen_king_evasions pos shouldReturnCheck =
+        if !shouldReturnCheck then
+          emit_moves_from pos pos.must_turn_king_pos .king safe_dests false
+        else
+          safe_dests.toList.flatMap (fun dest =>
+            if Generated.does_move_check_opponent pos pos.turn pos.must_turn_king_pos .king dest then
+              emit_move pos pos.must_turn_king_pos .king dest false
+            else []) := by
+  have hEmptyList : BitBoard.EMPTY.toList = [] := by decide
+  unfold Generated.gen_king_evasions
+  dsimp only [toIterList_bitboard]
+  by_cases h1 : ((king_power pos.must_turn_king_pos).andNot (pos.color_bb_and_stone pos.turn)).isEmpty = true
+  · refine ⟨BitBoard.EMPTY, ?_⟩
+    rw [h1]; simp only [↓reduceIte]
+    cases shouldReturnCheck <;> simp [emit_moves_from, hEmptyList]
+  · have h1F := Bool.eq_false_iff.mpr h1
+    rw [h1F]; simp only [Bool.false_eq_true, ↓reduceIte]
+    let kr := if (king_then_king_or_night_power pos.turn pos.must_turn_king_pos &&& pos.capturable_by pos.turn).isEmpty then
+        (king_power pos.must_turn_king_pos).andNot (pos.color_bb_and_stone pos.turn)
+      else
+        ((king_power pos.must_turn_king_pos).andNot (pos.color_bb_and_stone pos.turn)).andNot
+          ((((pawn_step_bb pos.turn.opposite (pos.kind_bb .pawn &&& (king_then_king_or_night_power pos.turn pos.must_turn_king_pos &&& pos.capturable_by pos.turn)) |||
+              knight_step_bb pos.turn.opposite (pos.kind_bb .knight &&& (king_then_king_or_night_power pos.turn pos.must_turn_king_pos &&& pos.capturable_by pos.turn))) |||
+             silver_step_bb pos.turn.opposite (pos.kind_bb .silver &&& (king_then_king_or_night_power pos.turn pos.must_turn_king_pos &&& pos.capturable_by pos.turn))) |||
+            gold_step_bb pos.turn.opposite (pos.goldish &&& (king_then_king_or_night_power pos.turn pos.must_turn_king_pos &&& pos.capturable_by pos.turn))) |||
+           king_step_bb ((pos.kind_bb .king ||| ((pos.bishopish ||| pos.rookish) &&& pos.kind_bb_promote_layer)) &&&
+             (king_then_king_or_night_power pos.turn pos.must_turn_king_pos &&& pos.capturable_by pos.turn)))
+    by_cases h2 : kr.isEmpty = true
+    · refine ⟨BitBoard.EMPTY, ?_⟩
+      dsimp only [kr] at h2
+      rw [h2]; simp only [↓reduceIte]
+      cases shouldReturnCheck <;> simp [emit_moves_from, hEmptyList]
+    · have h2F := Bool.eq_false_iff.mpr h2
+      dsimp only [kr] at h2F
+      rw [h2F]; simp only [Bool.false_eq_true, ↓reduceIte]
+      exact ⟨_, rfl⟩
+
 theorem nodup_gen_king_evasions_core (pos : PositionAux) (shouldReturnCheck : Bool) :
     ((Generated.gen_king_evasions pos shouldReturnCheck).map HintedMovement.core).Nodup := by
-  unfold Generated.gen_king_evasions emit_move
-  dsimp only [toIterList_bitboard]
+  rcases gen_king_evasions_shape pos shouldReturnCheck with ⟨safe_dests, hEq⟩
+  rw [hEq]
+  unfold emit_moves_from emit_move
   split
-  · simp
-  · split
-    · simp
-    · rw [List.map_flatMap]
-      apply nodup_flatMap_disjoint (BitBoard.nodup_toList _)
-      · intro dst _
-        split <;> simp [HintedMovement.core]
-      · intro d1 _ d2 _ hne z hz1 hz2
-        split at hz1 <;> try (simp at hz1; done)
-        split at hz2 <;> try (simp at hz2; done)
-        simp [HintedMovement.core] at hz1 hz2
-        subst hz1; cases hz2; exact hne rfl
+  · rw [List.map_flatMap]
+    apply nodup_flatMap_disjoint (BitBoard.nodup_toList _)
+    · intro dst _; simp [HintedMovement.core]
+    · intro d1 _ d2 _ hne z hz1 hz2
+      simp [HintedMovement.core] at hz1 hz2
+      subst hz1; cases hz2; exact hne rfl
+  · rw [List.map_flatMap]
+    apply nodup_flatMap_disjoint (BitBoard.nodup_toList _)
+    · intro dst _
+      split <;> simp [HintedMovement.core]
+    · intro d1 _ d2 _ hne z hz1 hz2
+      split at hz1 <;> try (simp at hz1; done)
+      split at hz2 <;> try (simp at hz2; done)
+      simp [HintedMovement.core] at hz1 hz2
+      subst hz1; cases hz2; exact hne rfl
 
 -- ============================================================================
 -- 3. `gen_interposition_drops` Membership & `Nodup`
 -- ============================================================================
+
+private theorem flatMap_filter_if_eq {α β : Type} (xs : List α) (p q : α → Bool) (f : α → List β) :
+    (xs.filter p).flatMap (fun x => if q x then f x else []) =
+      xs.flatMap (fun x => if p x && q x then f x else []) := by
+  induction xs with
+  | nil => rfl
+  | cons a tl ih =>
+      cases hp : p a <;> cases hq : q a <;> simp [List.filter, hp, hq, ih]
+
+private theorem gen_interposition_drops_legacy_eq (pos : PositionAux) (turn : Color)
+    (king_pos att_pos : Square) (shouldReturnCheck : Bool) :
+    Generated.gen_interposition_drops pos turn king_pos att_pos shouldReturnCheck =
+      let hand := pos.hand_kinds turn
+      if !hand.isEmpty then
+        let no_pawn_cols := pos.no_pawn_cols_mask turn
+        (ordered_between king_pos att_pos).flatMap (fun dst =>
+          hand.flatMap (fun kind =>
+            if ((!(kind == .pawn) || no_pawn_cols.contains dst) && is_movable turn dst kind) &&
+               ((!shouldReturnCheck) || (Generated.drop_check_mask pos turn kind).contains dst) then
+              emit_drop pos dst kind
+            else []))
+      else [] := by
+  unfold Generated.gen_interposition_drops emit_drops_at filter_drop_kinds
+  dsimp only [toIterList_list]
+  split
+  · cases shouldReturnCheck with
+    | false =>
+        simp only [Bool.not_false, ↓reduceIte, Bool.true_or, Bool.and_true]
+        apply list_flatMap_congr
+        intro dst _
+        have h := flatMap_filter_if_eq (pos.hand_kinds turn)
+          (fun k => (!(k == .pawn) || (pos.no_pawn_cols_mask turn).contains dst) && is_movable turn dst k)
+          (fun _ => true)
+          (fun kind => emit_drop pos dst kind)
+        simpa using h
+    | true =>
+        simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.false_or]
+        apply list_flatMap_congr
+        intro dst _
+        exact flatMap_filter_if_eq (pos.hand_kinds turn)
+          (fun k => (!(k == .pawn) || (pos.no_pawn_cols_mask turn).contains dst) && is_movable turn dst k)
+          (fun kind => (Generated.drop_check_mask pos turn kind).contains dst)
+          (fun kind => emit_drop pos dst kind)
+  · rfl
 
 theorem mem_gen_interposition_drops_iff (pos : PositionAux) (turn : Color)
     (king_pos att_pos : Square) (shouldReturnCheck : Bool) (hm : HintedMovement) :
@@ -786,8 +1009,9 @@ theorem mem_gen_interposition_drops_iff (pos : PositionAux) (turn : Color)
         ¬(kind = .pawn ∧ Spec.colHasPawn pos.spec.board turn dst.col = true) ∧
         Spec.isMovableDest turn dst kind = true ∧
         ((!shouldReturnCheck) || (Generated.drop_check_mask pos turn kind).contains dst) = true := by
-  unfold Generated.gen_interposition_drops emit_drop is_movable
-  dsimp only [toIterList_list]
+  rw [gen_interposition_drops_legacy_eq]
+  unfold emit_drop is_movable
+  dsimp only
   cases hEmp : (pos.hand_kinds turn).isEmpty
   · simp only [Bool.not_false, ↓reduceIte, List.mem_flatMap]
     constructor
@@ -831,8 +1055,9 @@ theorem nodup_gen_interposition_drops_core (pos : PositionAux) (turn : Color)
     (king_pos att_pos : Square) (shouldReturnCheck : Bool) :
     ((Generated.gen_interposition_drops pos turn king_pos att_pos shouldReturnCheck).map
       HintedMovement.core).Nodup := by
-  unfold Generated.gen_interposition_drops emit_drop
-  dsimp only [toIterList_list]
+  rw [gen_interposition_drops_legacy_eq]
+  unfold emit_drop
+  dsimp only
   split
   · rw [List.map_flatMap]
     apply nodup_flatMap_disjoint (nodup_ordered_between king_pos att_pos)
@@ -868,31 +1093,25 @@ private theorem core_of_mem_gen_interposition_drops {pos : PositionAux} {turn : 
   exact ⟨dst, kind, rfl, hBet⟩
 
 -- ============================================================================
--- 4. `gen_move_evasions_to` Membership & `Nodup`
+-- 4. `gen_move_evasions_bulk` Membership & `Nodup`
 -- ============================================================================
 
-/-- Exact call wrapper matching the arguments passed to `Generated.gen_move_evasions_to`
+/-- Exact call wrapper matching the arguments passed to `Generated.gen_move_evasions_bulk`
     inside `Generated.gen_evasions`. -/
-def callGenMoveEvasionsTo (pos : PositionAux) (dest : Square) (shouldReturnCheck : Bool) :
+def callGenMoveEvasionsBulk (pos : PositionAux) (target_mask : BitBoard) (shouldReturnCheck : Bool) :
     List HintedMovement :=
   let turn := pos.turn
   let king_pos := pos.must_turn_king_pos
   let turn_bb := pos.color_bb turn
-  let pinned_bb := Generated.compute_pinned_bb pos turn turn
-  let promote_layer := pos.kind_bb_promote_layer
-  let pawn_bb := pos.kind_bb .pawn &&& turn_bb
-  let lance_bb := pos.kind_bb .lance &&& turn_bb
-  let knight_bb := pos.kind_bb .knight &&& turn_bb
-  let silver_bb := pos.kind_bb .silver &&& turn_bb
-  let goldish_bb := pos.goldish &&& turn_bb
-  let bishopish_turn := pos.bishopish &&& turn_bb
-  let bishop_bb := bishopish_turn.andNot promote_layer
-  let pro_bishop_bb := bishopish_turn &&& promote_layer
-  let rookish_turn := pos.rookish &&& turn_bb
-  let rook_bb := rookish_turn.andNot promote_layer
-  let pro_rook_bb := rookish_turn &&& promote_layer
-  Generated.gen_move_evasions_to pos king_pos pinned_bb pawn_bb lance_bb knight_bb
-    silver_bb goldish_bb bishop_bb pro_bishop_bb rook_bb pro_rook_bb dest shouldReturnCheck
+  let non_king_turn := turn_bb.without king_pos
+  Generated.gen_move_evasions_bulk pos turn king_pos turn_bb non_king_turn target_mask shouldReturnCheck
+
+private theorem restrict_by_pin_some_contains (king_pos : Square) (pinned_bb : BitBoard)
+    (src : Square) (raw : BitBoard) (dst : Square) :
+    (Generated.restrict_by_pin (some king_pos) pinned_bb src raw).contains dst =
+      (raw.contains dst && Generated.is_pin_compatible king_pos pinned_bb src dst) := by
+  unfold Generated.restrict_by_pin Generated.is_pin_compatible
+  by_cases hp : pinned_bb.contains src <;> simp [hp]
 
 private theorem mem_emit_move_promotions_iff (pos : PositionAux) (turn : Color)
     (src : Square) (k : Kind) (dst : Square) (shouldReturnCheck : Bool) (hm : HintedMovement) :
@@ -934,15 +1153,123 @@ private theorem mem_emit_move_promotions_iff (pos : PositionAux) (turn : Color)
         Bool.or_eq_true _ _ |>.mpr hZone.symm
       simp [hZoneB, hChk]
 
-private theorem emit_unpromotable_eq_emit_move_promotions
-    (pos : PositionAux) (turn : Color) (src : Square) (k : Kind) (dst : Square)
-    (shouldReturnCheck : Bool)
+private theorem mem_emit_unpromotable_dests_iff (pos : PositionAux) (turn : Color)
+    (src : Square) (k : Kind) (dests : BitBoard) (shouldReturnCheck : Bool)
     (hNoProm : k.promote = none)
-    (hMov : Spec.isMovableDest turn dst k = true) :
-    Generated.emit_unpromotable_move pos turn src k dst shouldReturnCheck =
-      Generated.emit_move_promotions pos turn src k dst shouldReturnCheck := by
-  unfold Generated.emit_unpromotable_move Generated.emit_move_promotions is_movable
-  simp [hNoProm, hMov]
+    (hMov : ∀ dst, Spec.isMovableDest turn dst k = true) (hm : HintedMovement) :
+    hm ∈ Generated.emit_unpromotable_dests pos turn src k dests shouldReturnCheck ↔
+      ∃ dst, dests.contains dst = true ∧
+        hm ∈ Generated.emit_move_promotions pos turn src k dst shouldReturnCheck := by
+  unfold Generated.emit_unpromotable_dests emit_moves_from emit_move
+  dsimp only [toIterList_bitboard]
+  cases shouldReturnCheck with
+  | false =>
+      simp only [Bool.not_false, ↓reduceIte, List.mem_flatMap, BitBoard.mem_toList, List.mem_singleton]
+      constructor
+      · rintro ⟨dst, hIn, rfl⟩
+        refine ⟨dst, hIn, ?_⟩
+        rw [mem_emit_move_promotions_iff]
+        exact ⟨false, k, rfl, Or.inl ⟨rfl, rfl, hMov dst⟩, rfl⟩
+      · rintro ⟨dst, hIn, hEm⟩
+        rcases (mem_emit_move_promotions_iff pos turn src k dst false hm).mp hEm with
+          ⟨pr, fk, rfl, ⟨rfl, rfl, _⟩ | ⟨_, hpr, _⟩, _⟩
+        · exact ⟨dst, hIn, rfl⟩
+        · rw [hNoProm] at hpr; contradiction
+  | true =>
+      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, List.mem_flatMap, BitBoard.mem_toList]
+      constructor
+      · rintro ⟨dst, hIn, hIf⟩
+        split at hIf <;> try (simp at hIf; done)
+        next hChk =>
+        simp only [List.mem_singleton] at hIf
+        refine ⟨dst, hIn, ?_⟩
+        rw [mem_emit_move_promotions_iff]
+        exact ⟨false, k, hIf, Or.inl ⟨rfl, rfl, hMov dst⟩, by simp [hChk]⟩
+      · rintro ⟨dst, hIn, hEm⟩
+        rcases (mem_emit_move_promotions_iff pos turn src k dst true hm).mp hEm with
+          ⟨pr, fk, rfl, ⟨rfl, rfl, _⟩ | ⟨_, hpr, _⟩, hChk⟩
+        · simp only [Bool.not_true, Bool.false_or] at hChk
+          exact ⟨dst, hIn, by simp [hChk]⟩
+        · rw [hNoProm] at hpr; contradiction
+
+private theorem mem_emit_promotable_dests_iff (pos : PositionAux) (turn : Color)
+    (src : Square) (k pk : Kind) (dests : BitBoard) (shouldReturnCheck : Bool)
+    (hProm : k.promote = some pk) (hm : HintedMovement) :
+    hm ∈ Generated.emit_promotable_dests pos turn src k pk dests shouldReturnCheck ↔
+      ∃ dst, dests.contains dst = true ∧
+        hm ∈ Generated.emit_move_promotions pos turn src k dst shouldReturnCheck := by
+  unfold Generated.emit_promotable_dests emit_moves_from emit_move promotable
+  dsimp only [toIterList_bitboard]
+  by_cases hEmp : dests.isEmpty = true
+  · simp only [hEmp, ↓reduceIte, List.not_mem_nil, false_iff]
+    rintro ⟨dst, hIn, _⟩
+    rw [(BitBoard.isEmpty_eq_true_iff dests).mp hEmp dst] at hIn
+    contradiction
+  · have hEmpF : dests.isEmpty = false := Bool.eq_false_iff.mpr hEmp
+    simp only [hEmpF, Bool.false_eq_true, ↓reduceIte]
+    have hPromoContains : ∀ dst,
+        (if Spec.isPromotableSq turn src then dests else dests &&& promotable_mask turn).contains dst =
+          (dests.contains dst && (Spec.isPromotableSq turn src || Spec.isPromotableSq turn dst)) := by
+      intro dst
+      cases hs : Spec.isPromotableSq turn src <;> simp
+    cases shouldReturnCheck with
+    | false =>
+        simp only [Bool.not_false, ↓reduceIte, List.mem_append, List.mem_flatMap,
+          BitBoard.mem_toList, List.mem_singleton]
+        constructor
+        · rintro (⟨dst, hP, rfl⟩ | ⟨dst, hU, rfl⟩)
+          · rw [hPromoContains, Bool.and_eq_true, Bool.or_eq_true] at hP
+            refine ⟨dst, hP.1, ?_⟩
+            rw [mem_emit_move_promotions_iff]
+            exact ⟨true, pk, rfl, Or.inr ⟨rfl, hProm, hP.2⟩, rfl⟩
+          · rw [BitBoard.contains_and, contains_movable_dest_mask, Bool.and_eq_true] at hU
+            refine ⟨dst, hU.1, ?_⟩
+            rw [mem_emit_move_promotions_iff]
+            exact ⟨false, k, rfl, Or.inl ⟨rfl, rfl, hU.2⟩, rfl⟩
+        · rintro ⟨dst, hIn, hEm⟩
+          rcases (mem_emit_move_promotions_iff pos turn src k dst false hm).mp hEm with
+            ⟨pr, fk, rfl, ⟨rfl, rfl, hMov⟩ | ⟨rfl, hpr, hZone⟩, _⟩
+          · right
+            refine ⟨dst, ?_, rfl⟩
+            rw [BitBoard.contains_and, contains_movable_dest_mask, Bool.and_eq_true]
+            exact ⟨hIn, hMov⟩
+          · left
+            refine ⟨dst, ?_, rfl⟩
+            rw [hPromoContains, Bool.and_eq_true, Bool.or_eq_true]
+            exact ⟨hIn, hZone⟩
+    | true =>
+        simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, List.mem_append,
+          List.mem_flatMap, BitBoard.mem_toList]
+        constructor
+        · rintro (⟨dst, hP, hIf⟩ | ⟨dst, hU, hIf⟩)
+          · split at hIf <;> try (simp at hIf; done)
+            next hChk =>
+            simp only [List.mem_singleton] at hIf
+            rw [hPromoContains, Bool.and_eq_true, Bool.or_eq_true] at hP
+            refine ⟨dst, hP.1, ?_⟩
+            rw [mem_emit_move_promotions_iff]
+            exact ⟨true, pk, hIf, Or.inr ⟨rfl, hProm, hP.2⟩, by simp [hChk]⟩
+          · split at hIf <;> try (simp at hIf; done)
+            next hChk =>
+            simp only [List.mem_singleton] at hIf
+            rw [BitBoard.contains_and, contains_movable_dest_mask, Bool.and_eq_true] at hU
+            refine ⟨dst, hU.1, ?_⟩
+            rw [mem_emit_move_promotions_iff]
+            exact ⟨false, k, hIf, Or.inl ⟨rfl, rfl, hU.2⟩, by simp [hChk]⟩
+        · rintro ⟨dst, hIn, hEm⟩
+          rcases (mem_emit_move_promotions_iff pos turn src k dst true hm).mp hEm with
+            ⟨pr, fk, rfl, ⟨rfl, rfl, hMov⟩ | ⟨rfl, hpr, hZone⟩, hChk⟩
+          · simp only [Bool.not_true, Bool.false_or] at hChk
+            right
+            refine ⟨dst, ?_, by simp [hChk]⟩
+            rw [BitBoard.contains_and, contains_movable_dest_mask, Bool.and_eq_true]
+            exact ⟨hIn, hMov⟩
+          · rw [hProm] at hpr; cases hpr
+            simp only [Bool.not_true, Bool.false_or] at hChk
+            left
+            refine ⟨dst, ?_, by simp [hChk]⟩
+            rw [hPromoContains, Bool.and_eq_true, Bool.or_eq_true]
+            exact ⟨hIn, hZone⟩
 
 private theorem nodup_emit_move_promotions_core (pos : PositionAux) (turn : Color)
     (src : Square) (k : Kind) (dst : Square) (shouldReturnCheck : Bool) :
@@ -977,39 +1304,153 @@ private theorem nodup_emit_move_promotions_core (pos : PositionAux) (turn : Colo
     rw [h1] at h2
     cases h2
 
-private theorem nodup_emit_unpromotable_move_core (pos : PositionAux) (turn : Color)
-    (src : Square) (k : Kind) (dst : Square) (shouldReturnCheck : Bool) :
-    ((Generated.emit_unpromotable_move pos turn src k dst shouldReturnCheck).map
+private theorem nodup_emit_unpromotable_dests_core (pos : PositionAux) (turn : Color)
+    (src : Square) (k : Kind) (dests : BitBoard) (shouldReturnCheck : Bool) :
+    ((Generated.emit_unpromotable_dests pos turn src k dests shouldReturnCheck).map
       HintedMovement.core).Nodup := by
-  unfold Generated.emit_unpromotable_move emit_move
-  split <;> simp [HintedMovement.core]
+  unfold Generated.emit_unpromotable_dests emit_moves_from emit_move
+  dsimp only [toIterList_bitboard]
+  split
+  · rw [List.map_flatMap]
+    apply nodup_flatMap_disjoint (BitBoard.nodup_toList _)
+    · intro d _; simp [HintedMovement.core]
+    · intro d1 _ d2 _ hne z hz1 hz2
+      simp [HintedMovement.core] at hz1 hz2; subst hz1; cases hz2; exact hne rfl
+  · rw [List.map_flatMap]
+    apply nodup_flatMap_disjoint (BitBoard.nodup_toList _)
+    · intro d _; split <;> simp [HintedMovement.core]
+    · intro d1 _ d2 _ hne z hz1 hz2
+      split at hz1 <;> try (simp at hz1; done)
+      split at hz2 <;> try (simp at hz2; done)
+      simp [HintedMovement.core] at hz1 hz2; subst hz1; cases hz2; exact hne rfl
+
+private theorem nodup_emit_promotable_dests_core (pos : PositionAux) (turn : Color)
+    (src : Square) (k pk : Kind) (dests : BitBoard) (shouldReturnCheck : Bool) :
+    ((Generated.emit_promotable_dests pos turn src k pk dests shouldReturnCheck).map
+      HintedMovement.core).Nodup := by
+  unfold Generated.emit_promotable_dests emit_moves_from emit_move
+  dsimp only [toIterList_bitboard]
+  split
+  · simp
+  · split
+    · rw [List.map_append]
+      apply nodup_append_disjoint
+      · rw [List.map_flatMap]
+        apply nodup_flatMap_disjoint (BitBoard.nodup_toList _)
+        · intro d _; simp [HintedMovement.core]
+        · intro d1 _ d2 _ hne z hz1 hz2
+          simp [HintedMovement.core] at hz1 hz2; subst hz1; cases hz2; exact hne rfl
+      · rw [List.map_flatMap]
+        apply nodup_flatMap_disjoint (BitBoard.nodup_toList _)
+        · intro d _; simp [HintedMovement.core]
+        · intro d1 _ d2 _ hne z hz1 hz2
+          simp [HintedMovement.core] at hz1 hz2; subst hz1; cases hz2; exact hne rfl
+      · intro z hz1 hz2
+        rw [List.map_flatMap] at hz1 hz2
+        simp [HintedMovement.core] at hz1 hz2
+        rcases hz1 with ⟨d1, _, h1⟩; rcases hz2 with ⟨d2, _, h2⟩
+        rw [h1] at h2; cases h2
+    · rw [List.map_append]
+      apply nodup_append_disjoint
+      · rw [List.map_flatMap]
+        apply nodup_flatMap_disjoint (BitBoard.nodup_toList _)
+        · intro d _; split <;> simp [HintedMovement.core]
+        · intro d1 _ d2 _ hne z hz1 hz2
+          split at hz1 <;> try (simp at hz1; done)
+          split at hz2 <;> try (simp at hz2; done)
+          simp [HintedMovement.core] at hz1 hz2; subst hz1; cases hz2; exact hne rfl
+      · rw [List.map_flatMap]
+        apply nodup_flatMap_disjoint (BitBoard.nodup_toList _)
+        · intro d _; split <;> simp [HintedMovement.core]
+        · intro d1 _ d2 _ hne z hz1 hz2
+          split at hz1 <;> try (simp at hz1; done)
+          split at hz2 <;> try (simp at hz2; done)
+          simp [HintedMovement.core] at hz1 hz2; subst hz1; cases hz2; exact hne rfl
+      · intro z hz1 hz2
+        rw [List.map_flatMap, List.mem_flatMap] at hz1 hz2
+        rcases hz1 with ⟨d1, _, hz1⟩; rcases hz2 with ⟨d2, _, hz2⟩
+        split at hz1 <;> try (simp at hz1; done)
+        split at hz2 <;> try (simp at hz2; done)
+        simp [HintedMovement.core] at hz1 hz2
+        rw [hz1] at hz2; cases hz2
 
 private theorem core_of_mem_emit_move_promotions {pos : PositionAux} {turn : Color}
     {src : Square} {k : Kind} {dst : Square} {shouldReturnCheck : Bool} {z : Movement}
     (hz : z ∈ (Generated.emit_move_promotions pos turn src k dst shouldReturnCheck).map
       HintedMovement.core) :
-    ∃ p, z = .move src dst p := by
+    ∃ d p, z = .move src d p := by
   rw [List.mem_map] at hz
   rcases hz with ⟨hm, hMem, rfl⟩
   rcases (mem_emit_move_promotions_iff pos turn src k dst shouldReturnCheck hm).mp hMem with
     ⟨p, _, rfl, _, _⟩
-  exact ⟨p, rfl⟩
+  exact ⟨dst, p, rfl⟩
 
-private theorem core_of_mem_emit_unpromotable_move {pos : PositionAux} {turn : Color}
-    {src : Square} {k : Kind} {dst : Square} {shouldReturnCheck : Bool} {z : Movement}
-    (hz : z ∈ (Generated.emit_unpromotable_move pos turn src k dst shouldReturnCheck).map
+private theorem core_of_mem_emit_unpromotable_dests {pos : PositionAux} {turn : Color}
+    {src : Square} {k : Kind} {dests : BitBoard} {shouldReturnCheck : Bool} {z : Movement}
+    (hz : z ∈ (Generated.emit_unpromotable_dests pos turn src k dests shouldReturnCheck).map
       HintedMovement.core) :
-    z = .move src dst false := by
-  unfold Generated.emit_unpromotable_move emit_move at hz
-  split at hz <;> simp [HintedMovement.core] at hz
-  exact hz
+    ∃ d p, z = .move src d p := by
+  unfold Generated.emit_unpromotable_dests emit_moves_from emit_move at hz
+  dsimp only [toIterList_bitboard] at hz
+  split at hz
+  · rw [List.map_flatMap, List.mem_flatMap] at hz
+    rcases hz with ⟨d, _, h⟩; simp [HintedMovement.core] at h; exact ⟨d, false, h⟩
+  · rw [List.map_flatMap, List.mem_flatMap] at hz
+    rcases hz with ⟨d, _, h⟩; split at h <;> simp [HintedMovement.core] at h; exact ⟨d, false, h⟩
 
--- Color-generic split bitboard characterizations for `bishop`, `proBishop`, `rook`, `proRook`, `goldish`
-private theorem contains_turn_kind_bb (pos : PositionAux) (c : Color) (k : Kind) (sq : Square) :
-    (pos.kind_bb k &&& pos.color_bb c).contains sq = true ↔
-      pos.spec.board sq = .piece c k := by
-  change (pos.bitboard c k).contains sq = true ↔ _
-  rw [contains_bitboard, beq_iff_eq]
+private theorem core_of_mem_emit_promotable_dests {pos : PositionAux} {turn : Color}
+    {src : Square} {k pk : Kind} {dests : BitBoard} {shouldReturnCheck : Bool} {z : Movement}
+    (hz : z ∈ (Generated.emit_promotable_dests pos turn src k pk dests shouldReturnCheck).map
+      HintedMovement.core) :
+    ∃ d p, z = .move src d p := by
+  unfold Generated.emit_promotable_dests emit_moves_from emit_move at hz
+  dsimp only [toIterList_bitboard] at hz
+  split at hz <;> try (simp at hz; done)
+  split at hz
+  · rw [List.map_append, List.mem_append, List.map_flatMap, List.map_flatMap,
+        List.mem_flatMap, List.mem_flatMap] at hz
+    rcases hz with ⟨d, _, h⟩ | ⟨d, _, h⟩ <;> (simp [HintedMovement.core] at h; exact ⟨d, _, h⟩)
+  · rw [List.map_append, List.mem_append, List.map_flatMap, List.map_flatMap,
+        List.mem_flatMap, List.mem_flatMap] at hz
+    rcases hz with ⟨d, _, h⟩ | ⟨d, _, h⟩ <;>
+      (split at h <;> simp [HintedMovement.core] at h; exact ⟨d, _, h⟩)
+
+-- Color-generic split bitboard characterizations
+private theorem contains_non_king_turn_kind_bb {pos : PositionAux}
+    (hValid : Spec.ValidEvasionPos pos.spec) {k : Kind} (hkNe : k ≠ .king) (sq : Square) :
+    (((pos.color_bb pos.turn).without pos.must_turn_king_pos) &&& pos.kind_bb k).contains sq = true ↔
+      pos.spec.board sq = .piece pos.turn k := by
+  have ⟨htkAt, _, _⟩ := must_turn_king_pos_spec hValid
+  rw [BitBoard.contains_and, BitBoard.contains_without, Bool.and_eq_true, Bool.and_eq_true]
+  constructor
+  · rintro ⟨⟨hCol, _⟩, hKind⟩
+    rcases (contains_color_bb_iff_piece pos pos.turn sq).mp hCol with ⟨k', hCell⟩
+    rw [contains_kind_bb, hCell, Cell.kind?, beq_iff_eq, Option.some.injEq] at hKind
+    subst hKind; exact hCell
+  · intro hCell
+    have hNe : sq ≠ pos.must_turn_king_pos := by
+      intro heq; rw [heq, htkAt] at hCell; cases hCell; exact hkNe rfl
+    exact ⟨⟨(contains_color_bb_iff_piece pos pos.turn sq).mpr ⟨k, hCell⟩,
+            by simp [beq_false_of_ne hNe]⟩,
+           by simp [PositionAux.kind_bb, hCell, Cell.kind?]⟩
+
+private theorem contains_non_king_turn_goldish {pos : PositionAux}
+    (hValid : Spec.ValidEvasionPos pos.spec) (sq : Square) :
+    (((pos.color_bb pos.turn).without pos.must_turn_king_pos) &&& pos.goldish).contains sq = true ↔
+      ∃ k, pos.spec.board sq = .piece pos.turn k ∧ PositionAux.isGoldishKind k = true := by
+  have ⟨htkAt, _, _⟩ := must_turn_king_pos_spec hValid
+  rw [BitBoard.contains_and, BitBoard.contains_without, Bool.and_eq_true, Bool.and_eq_true]
+  constructor
+  · rintro ⟨⟨hCol, _⟩, hG⟩
+    rcases (contains_color_bb_iff_piece pos pos.turn sq).mp hCol with ⟨k, hCell⟩
+    simp only [PositionAux.goldish, BitBoard.contains_buildFromPred, hCell, Cell.kind?] at hG
+    exact ⟨k, hCell, hG⟩
+  · rintro ⟨k, hCell, hkG⟩
+    have hNe : sq ≠ pos.must_turn_king_pos := by
+      intro heq; rw [heq, htkAt] at hCell; cases hCell; simp [PositionAux.isGoldishKind] at hkG
+    exact ⟨⟨(contains_color_bb_iff_piece pos pos.turn sq).mpr ⟨k, hCell⟩,
+            by simp [beq_false_of_ne hNe]⟩,
+           by simp [PositionAux.goldish, hCell, Cell.kind?, hkG]⟩
 
 private theorem contains_turn_bishop_bb (pos : PositionAux) (c : Color) (sq : Square) :
     (((pos.bishopish &&& pos.color_bb c).andNot pos.kind_bb_promote_layer)).contains sq = true ↔
@@ -1059,346 +1500,569 @@ private theorem contains_turn_pro_rook_bb (pos : PositionAux) (c : Color) (sq : 
   | stone => cases c <;> rfl
   | piece c' k => cases c <;> cases c' <;> cases k <;> rfl
 
-private theorem contains_turn_goldish_bb (pos : PositionAux) (c : Color) (sq : Square) :
-    (pos.goldish &&& pos.color_bb c).contains sq = true ↔
-      ∃ k, pos.spec.board sq = .piece c k ∧ PositionAux.isGoldishKind k = true := by
-  rw [BitBoard.contains_and, Bool.and_eq_true]
-  constructor
-  · rintro ⟨hG, hCol⟩
-    rcases (contains_color_bb_iff_piece pos c sq).mp hCol with ⟨k, hCell⟩
-    simp only [PositionAux.goldish, BitBoard.contains_buildFromPred, hCell, Cell.kind?] at hG
-    exact ⟨k, hCell, hG⟩
-  · rintro ⟨k, hCell, hk⟩
-    exact ⟨by simp [PositionAux.goldish, hCell, Cell.kind?, hk],
-           (contains_color_bb_iff_piece pos c sq).mpr ⟨k, hCell⟩⟩
-
 private theorem goldish_unpromotable_props {k : Kind}
     (hk : PositionAux.isGoldishKind k = true) (c : Color) (dst : Square) :
     k.promote = none ∧ Spec.isMovableDest c dst k = true ∧ k ≠ .king := by
   cases k <;> simp [PositionAux.isGoldishKind] at hk <;>
     cases c <;> simp [Kind.promote, Spec.isMovableDest, Spec.isBlackMovableDest, Color.isBlack]
 
--- Single-block membership combinators for the 11 blocks of `gen_move_evasions_to`
-private theorem mem_single_prom_block (pos : PositionAux) (king_pos : Square)
-    (pinned_bb atk_bb kind_bb : BitBoard) (k : Kind) (dest : Square)
-    (shouldReturnCheck : Bool) (hm : HintedMovement)
-    (hKindBB : ∀ src, kind_bb.contains src = true ↔ pos.spec.board src = .piece pos.turn k) :
-    hm ∈ (if !kind_bb.isEmpty then
-        (IntoList.toIterList (atk_bb &&& kind_bb)).flatMap (fun src =>
-          if Generated.is_pin_compatible king_pos pinned_bb src dest then
-            Generated.emit_move_promotions pos pos.turn src k dest shouldReturnCheck
-          else [])
-      else []) ↔
-      ∃ src, pos.spec.board src = .piece pos.turn k ∧
-        atk_bb.contains src = true ∧
-        Generated.is_pin_compatible king_pos pinned_bb src dest = true ∧
-        hm ∈ Generated.emit_move_promotions pos pos.turn src k dest shouldReturnCheck := by
-  dsimp only [toIterList_bitboard]
-  cases hEmp : kind_bb.isEmpty
-  · simp only [Bool.not_false, ↓reduceIte, List.mem_flatMap, BitBoard.mem_toList,
-      BitBoard.contains_and, Bool.and_eq_true, hKindBB]
-    constructor
-    · rintro ⟨src, ⟨hAtk, hCell⟩, hIn⟩
-      split at hIn <;> try (simp at hIn; done)
-      next hPin => exact ⟨src, hCell, hAtk, hPin, hIn⟩
-    · rintro ⟨src, hCell, hAtk, hPin, hEm⟩
-      exact ⟨src, ⟨hAtk, hCell⟩, by simp only [hPin, ↓reduceIte]; exact hEm⟩
-  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, List.not_mem_nil, false_iff]
-    rintro ⟨src, hCell, _⟩
-    have hIn := (hKindBB src).mpr hCell
-    rw [(BitBoard.isEmpty_eq_true_iff _).mp hEmp src] at hIn
-    contradiction
+private theorem lance_reachable_same_col (occ : BitBoard) (c : Color) (src dst : Square)
+    (h : (lance_reachable occ c src).contains dst = true) :
+    dst.col = src.col := by
+  unfold lance_reachable at h
+  rw [BitBoard.contains_buildFromPred, attacks_eq_power_and_clear, Bool.and_eq_true] at h
+  have hp := h.1
+  unfold power at hp
+  rw [BitBoard.contains_buildFromPred] at hp
+  unfold Spec.attacks at hp
+  simp only [Spec.stepDirs, List.any_nil, Bool.false_or, List.any_eq_true,
+    Bool.and_eq_true, beq_iff_eq] at hp
+  rcases hp with ⟨d, hd, _, _, ⟨hc, _⟩, _⟩
+  have hd1 : d.1 = 0 := by
+    cases c <;> simp [Spec.slideDirs, Color.isBlack] at hd <;> subst hd <;> rfl
+  rw [hd1, Int.mul_zero] at hc
+  unfold Square.colInt at hc
+  ext
+  simp [Square.col]
+  omega
 
-private theorem mem_single_unprom_block (pos : PositionAux) (king_pos : Square)
-    (pinned_bb atk_bb kind_bb : BitBoard) (k : Kind) (dest : Square)
-    (shouldReturnCheck : Bool) (hm : HintedMovement)
-    (hNoProm : k.promote = none)
-    (hMov : Spec.isMovableDest pos.turn dest k = true)
-    (hKindBB : ∀ src, kind_bb.contains src = true ↔ pos.spec.board src = .piece pos.turn k) :
-    hm ∈ (if !kind_bb.isEmpty then
-        (IntoList.toIterList (atk_bb &&& kind_bb)).flatMap (fun src =>
-          if Generated.is_pin_compatible king_pos pinned_bb src dest then
-            Generated.emit_unpromotable_move pos pos.turn src k dest shouldReturnCheck
-          else [])
-      else []) ↔
-      ∃ src, pos.spec.board src = .piece pos.turn k ∧
-        atk_bb.contains src = true ∧
-        Generated.is_pin_compatible king_pos pinned_bb src dest = true ∧
-        hm ∈ Generated.emit_move_promotions pos pos.turn src k dest shouldReturnCheck := by
-  dsimp only [toIterList_bitboard]
-  cases hEmp : kind_bb.isEmpty
-  · simp only [Bool.not_false, ↓reduceIte, List.mem_flatMap, BitBoard.mem_toList,
-      BitBoard.contains_and, Bool.and_eq_true, hKindBB]
-    constructor
-    · rintro ⟨src, ⟨hAtk, hCell⟩, hIn⟩
-      split at hIn <;> try (simp at hIn; done)
-      next hPin =>
-      rw [emit_unpromotable_eq_emit_move_promotions pos pos.turn src k dest shouldReturnCheck hNoProm hMov] at hIn
-      exact ⟨src, hCell, hAtk, hPin, hIn⟩
-    · rintro ⟨src, hCell, hAtk, hPin, hEm⟩
-      refine ⟨src, ⟨hAtk, hCell⟩, ?_⟩
-      simp only [hPin, ↓reduceIte]
-      rwa [emit_unpromotable_eq_emit_move_promotions pos pos.turn src k dest shouldReturnCheck hNoProm hMov]
-  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, List.not_mem_nil, false_iff]
-    rintro ⟨src, hCell, _⟩
-    have hIn := (hKindBB src).mpr hCell
-    rw [(BitBoard.isEmpty_eq_true_iff _).mp hEmp src] at hIn
-    contradiction
+private theorem bishop_or_ortho_src_eq_proBishop (pos : PositionAux) (turn : Color) (src dst : Square) :
+    ((bishop_reachable pos.occupied_bb src ||| ortho_step_power src)).contains dst =
+      Spec.attacks pos.spec.board turn .proBishop src dst := by
+  rw [BitBoard.contains_or]
+  unfold bishop_reachable ortho_step_power
+  rw [BitBoard.contains_buildFromPred, BitBoard.contains_andNot,
+      attacks_congr (occBoard_empty_eq pos), ← bishop_attacks_color_indep pos.spec.board turn,
+      proBishop_attacks_eq]
+  cases hb : Spec.attacks pos.spec.board turn .bishop src dst
+  · simp only [Bool.false_or]
+    cases hk : (king_power src).contains dst
+    · simp
+    · simp only [Bool.true_and]
+      have hClear : Square.allSquares.all (fun m => !betweenPred src dst m || (pos.spec.board m == .empty)) = true := by
+        rw [List.all_eq_true]; intro m _; rw [king_power_no_between hk]; rfl
+      rw [bishop_attacks_color_indep pos.spec.board turn, attacks_eq_power_and_clear, hClear, Bool.and_true] at hb
+      change (!((bishop_power src).contains dst)) = true
+      unfold bishop_power
+      rw [hb]
+      rfl
+  · simp
 
-private theorem mem_goldish_block (pos : PositionAux) (king_pos : Square)
-    (pinned_bb atk_bb goldish_bb : BitBoard) (dest : Square)
-    (shouldReturnCheck : Bool) (hm : HintedMovement)
-    (hGoldBB : ∀ src, goldish_bb.contains src = true ↔
-      ∃ k, pos.spec.board src = .piece pos.turn k ∧ PositionAux.isGoldishKind k = true) :
-    hm ∈ (if !goldish_bb.isEmpty then
-        (IntoList.toIterList (atk_bb &&& goldish_bb)).flatMap (fun src =>
-          if Generated.is_pin_compatible king_pos pinned_bb src dest then
-            let sk := pos.must_get_kind src
-            Generated.emit_unpromotable_move pos pos.turn src sk dest shouldReturnCheck
-          else [])
-      else []) ↔
-      ∃ src k, pos.spec.board src = .piece pos.turn k ∧
-        PositionAux.isGoldishKind k = true ∧
-        atk_bb.contains src = true ∧
-        Generated.is_pin_compatible king_pos pinned_bb src dest = true ∧
-        hm ∈ Generated.emit_move_promotions pos pos.turn src k dest shouldReturnCheck := by
-  dsimp only [toIterList_bitboard]
-  cases hEmp : goldish_bb.isEmpty
-  · simp only [Bool.not_false, ↓reduceIte, List.mem_flatMap, BitBoard.mem_toList,
-      BitBoard.contains_and, Bool.and_eq_true, hGoldBB]
-    constructor
-    · rintro ⟨src, ⟨hAtk, k, hCell, hkG⟩, hIn⟩
-      split at hIn <;> try (simp at hIn; done)
-      next hPin =>
-      have hMust : pos.must_get_kind src = k := by simp [PositionAux.must_get_kind, hCell, Cell.kind?]
-      rw [hMust] at hIn
-      have ⟨hNP, hMv, _⟩ := goldish_unpromotable_props hkG pos.turn dest
-      rw [emit_unpromotable_eq_emit_move_promotions pos pos.turn src k dest shouldReturnCheck hNP hMv] at hIn
-      exact ⟨src, k, hCell, hkG, hAtk, hPin, hIn⟩
-    · rintro ⟨src, k, hCell, hkG, hAtk, hPin, hEm⟩
-      have hMust : pos.must_get_kind src = k := by simp [PositionAux.must_get_kind, hCell, Cell.kind?]
-      have ⟨hNP, hMv, _⟩ := goldish_unpromotable_props hkG pos.turn dest
-      refine ⟨src, ⟨hAtk, k, hCell, hkG⟩, ?_⟩
-      simp only [hPin, ↓reduceIte, hMust]
-      rwa [emit_unpromotable_eq_emit_move_promotions pos pos.turn src k dest shouldReturnCheck hNP hMv]
-  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, List.not_mem_nil, false_iff]
-    rintro ⟨src, k, hCell, hkG, _⟩
-    have hIn := (hGoldBB src).mpr ⟨k, hCell, hkG⟩
-    rw [(BitBoard.isEmpty_eq_true_iff _).mp hEmp src] at hIn
-    contradiction
+private theorem rook_or_diag_src_eq_proRook (pos : PositionAux) (turn : Color) (src dst : Square) :
+    ((rook_reachable pos.occupied_bb src ||| diag_step_power src)).contains dst =
+      Spec.attacks pos.spec.board turn .proRook src dst := by
+  rw [BitBoard.contains_or]
+  unfold rook_reachable diag_step_power
+  rw [BitBoard.contains_buildFromPred, BitBoard.contains_andNot,
+      attacks_congr (occBoard_empty_eq pos), ← rook_attacks_color_indep pos.spec.board turn,
+      proRook_attacks_eq]
+  cases hr : Spec.attacks pos.spec.board turn .rook src dst
+  · simp only [Bool.false_or]
+    cases hk : (king_power src).contains dst
+    · simp
+    · simp only [Bool.true_and]
+      have hClear : Square.allSquares.all (fun m => !betweenPred src dst m || (pos.spec.board m == .empty)) = true := by
+        rw [List.all_eq_true]; intro m _; rw [king_power_no_between hk]; rfl
+      rw [rook_attacks_color_indep pos.spec.board turn, attacks_eq_power_and_clear, hClear, Bool.and_true] at hr
+      change (!((rook_power src).contains dst)) = true
+      unfold rook_power
+      rw [hr]
+      rfl
+  · simp
 
--- Source attack equivalences for `gen_move_evasions_to`
-private theorem ortho_or_bishop_iff_proBishop (board : Square → Cell) (turn : Color) (src dest : Square) :
-    ((ortho_step_power dest).contains src = true ∨ Spec.attacks board turn .bishop src dest = true) ↔
-      Spec.attacks board turn .proBishop src dest = true := by
-  have hBishPowSymm : (power turn src .bishop).contains dest = (bishop_power dest).contains src := by
-    rw [power_opposite_symm]
-    unfold bishop_power power
-    simp only [BitBoard.contains_buildFromPred, bishop_attacks_color_indep]
-  unfold ortho_step_power
-  rw [BitBoard.contains_andNot, Bool.and_eq_true, Bool.not_eq_true', proBishop_attacks_eq, Bool.or_eq_true]
-  constructor
-  · rintro (⟨hKP, _⟩ | hBS)
-    · exact Or.inr ((king_power_symm src dest).trans hKP)
-    · exact Or.inl hBS
-  · intro hOr
-    cases hb : Spec.attacks board turn .bishop src dest
-    · rw [hb] at hOr
-      rcases hOr with hF | hKPSrc
-      · cases hF
-      · left
-        have hKP : (king_power dest).contains src = true := (king_power_symm dest src).trans hKPSrc
-        have hClear : Square.allSquares.all (fun m => !betweenPred src dest m || (board m == .empty)) = true := by
-          rw [List.all_eq_true]; intro m _; rw [king_power_no_between hKPSrc]; rfl
-        rw [attacks_eq_power_and_clear, hClear, Bool.and_true, hBishPowSymm] at hb
-        exact ⟨hKP, hb⟩
-    · exact Or.inr rfl
-
-private theorem diag_or_rook_iff_proRook (board : Square → Cell) (turn : Color) (src dest : Square) :
-    ((diag_step_power dest).contains src = true ∨ Spec.attacks board turn .rook src dest = true) ↔
-      Spec.attacks board turn .proRook src dest = true := by
-  have hRookPowSymm : (power turn src .rook).contains dest = (rook_power dest).contains src := by
-    rw [power_opposite_symm]
-    unfold rook_power power
-    simp only [BitBoard.contains_buildFromPred, rook_attacks_color_indep]
-  unfold diag_step_power
-  rw [BitBoard.contains_andNot, Bool.and_eq_true, Bool.not_eq_true', proRook_attacks_eq, Bool.or_eq_true]
-  constructor
-  · rintro (⟨hKP, _⟩ | hRS)
-    · exact Or.inr ((king_power_symm src dest).trans hKP)
-    · exact Or.inl hRS
-  · intro hOr
-    cases hr : Spec.attacks board turn .rook src dest
-    · rw [hr] at hOr
-      rcases hOr with hF | hKPSrc
-      · cases hF
-      · left
-        have hKP : (king_power dest).contains src = true := (king_power_symm dest src).trans hKPSrc
-        have hClear : Square.allSquares.all (fun m => !betweenPred src dest m || (board m == .empty)) = true := by
-          rw [List.all_eq_true]; intro m _; rw [king_power_no_between hKPSrc]; rfl
-        rw [attacks_eq_power_and_clear, hClear, Bool.and_true, hRookPowSymm] at hr
-        exact ⟨hKP, hr⟩
-    · exact Or.inr rfl
-
-theorem mem_gen_move_evasions_to_iff (pos : PositionAux)
-    (dest : Square) (shouldReturnCheck : Bool) (hm : HintedMovement) :
-    hm ∈ callGenMoveEvasionsTo pos dest shouldReturnCheck ↔
-      ∃ src k promote fk,
-        hm = .move src k dest promote (pos.get_kind dest) ∧
+theorem mem_gen_move_evasions_bulk_iff (pos : PositionAux)
+    (hValid : Spec.ValidEvasionPos pos.spec)
+    (target_mask : BitBoard) (shouldReturnCheck : Bool) (hm : HintedMovement) :
+    hm ∈ callGenMoveEvasionsBulk pos target_mask shouldReturnCheck ↔
+      ∃ src k dst promote fk,
+        hm = .move src k dst promote (pos.get_kind dst) ∧
+        target_mask.contains dst = true ∧
         pos.spec.board src = .piece pos.turn k ∧
         k ≠ .king ∧
-        Spec.attacks pos.spec.board pos.turn k src dest = true ∧
+        Spec.attacks pos.spec.board pos.turn k src dst = true ∧
         Generated.is_pin_compatible pos.must_turn_king_pos
-          (Generated.compute_pinned_bb pos pos.turn pos.turn) src dest = true ∧
-        ((promote = false ∧ fk = k ∧ Spec.isMovableDest pos.turn dest k = true) ∨
+          (Generated.compute_pinned_bb pos pos.turn pos.turn) src dst = true ∧
+        ((promote = false ∧ fk = k ∧ Spec.isMovableDest pos.turn dst k = true) ∨
          (promote = true ∧ k.promote = some fk ∧
-          (Spec.isPromotableSq pos.turn src = true ∨ Spec.isPromotableSq pos.turn dest = true))) ∧
-        ((!shouldReturnCheck) || Generated.does_move_check_opponent pos pos.turn src fk dest) = true := by
+          (Spec.isPromotableSq pos.turn src = true ∨ Spec.isPromotableSq pos.turn dst = true))) ∧
+        ((!shouldReturnCheck) || Generated.does_move_check_opponent pos pos.turn src fk dst) = true := by
   let turn := pos.turn
   let kp := pos.must_turn_king_pos
+  let turn_bb := pos.color_bb turn
+  let non_king_turn := turn_bb.without kp
   let pbb := Generated.compute_pinned_bb pos turn turn
-  have hPBMov : Spec.isMovableDest turn dest .proBishop = true := by
-    cases turn <;> simp [Spec.isMovableDest, Spec.isBlackMovableDest, Color.isBlack]
-  have hPRMov : Spec.isMovableDest turn dest .proRook = true := by
-    cases turn <;> simp [Spec.isMovableDest, Spec.isBlackMovableDest, Color.isBlack]
-  have hPawnAtk : ∀ src, (pawn_power turn.opposite dest).contains src =
-      Spec.attacks pos.spec.board turn .pawn src dest := by
-    intro src
-    unfold pawn_power
-    rw [← power_opposite_symm turn .pawn src dest, ← attacks_non_line_eq_power pos.spec.board turn .pawn rfl]
-  have hSilverAtk : ∀ src, (silver_power turn.opposite dest).contains src =
-      Spec.attacks pos.spec.board turn .silver src dest := by
-    intro src
-    unfold silver_power
-    rw [← power_opposite_symm turn .silver src dest, ← attacks_non_line_eq_power pos.spec.board turn .silver rfl]
-  have hGoldAtk : ∀ src k, PositionAux.isGoldishKind k = true →
-      (gold_power turn.opposite dest).contains src =
-        Spec.attacks pos.spec.board turn k src dest := by
-    intro src k hkG
-    unfold gold_power
-    rw [← power_opposite_symm turn .gold src dest,
-        ← goldish_power_eq_gold turn k hkG src,
-        goldish_attacks_eq_gold pos.spec.board turn k hkG src dest,
-        attacks_non_line_eq_power pos.spec.board turn .gold rfl,
-        goldish_power_eq_gold turn k hkG src]
-  have hLanceAtk : ∀ src, (lance_reachable pos.occupied_bb turn.opposite dest).contains src =
-      Spec.attacks pos.spec.board turn .lance src dest := by
-    intro src
-    unfold lance_reachable
-    rw [BitBoard.contains_buildFromPred, attacks_congr (occBoard_empty_eq pos),
-        ← attacks_opposite_symm pos.spec.board turn .lance src dest]
-  have hKnightAtk : ∀ src, (knight_power turn.opposite dest).contains src =
-      Spec.attacks pos.spec.board turn .knight src dest := by
-    intro src
-    unfold knight_power
-    rw [← power_opposite_symm turn .knight src dest, ← attacks_non_line_eq_power pos.spec.board turn .knight rfl]
-  have hBishAtk : ∀ src, (bishop_reachable pos.occupied_bb dest).contains src =
-      Spec.attacks pos.spec.board turn .bishop src dest := by
-    intro src
-    unfold bishop_reachable
-    rw [BitBoard.contains_buildFromPred, attacks_congr (occBoard_empty_eq pos),
-        ← bishop_attacks_color_indep pos.spec.board turn.opposite,
-        ← attacks_opposite_symm pos.spec.board turn .bishop src dest]
-  have hRookAtk : ∀ src, (rook_reachable pos.occupied_bb dest).contains src =
-      Spec.attacks pos.spec.board turn .rook src dest := by
-    intro src
-    unfold rook_reachable
-    rw [BitBoard.contains_buildFromPred, attacks_congr (occBoard_empty_eq pos),
-        ← rook_attacks_color_indep pos.spec.board turn.opposite,
-        ← attacks_opposite_symm pos.spec.board turn .rook src dest]
-  unfold callGenMoveEvasionsTo Generated.gen_move_evasions_to
+  let occ := pos.occupied_bb
+  let step1_cands := king_step_bb target_mask &&& non_king_turn
+  have hPBMov : ∀ dst, Spec.isMovableDest turn dst .proBishop = true := by
+    intro dst; cases turn <;> simp [Spec.isMovableDest, Spec.isBlackMovableDest, Color.isBlack]
+  have hPRMov : ∀ dst, Spec.isMovableDest turn dst .proRook = true := by
+    intro dst; cases turn <;> simp [Spec.isMovableDest, Spec.isBlackMovableDest, Color.isBlack]
+  have hStep1OfPSG : ∀ {src dst : Square} {k : Kind},
+      pos.spec.board src = .piece turn k →
+      PositionAux.isPawnSilverGoldishKind k = true →
+      target_mask.contains dst = true →
+      (power turn src k).contains dst = true →
+      step1_cands.contains src = true := by
+    intro src dst k hCell hkPSG hTarg hPow
+    have hkNe : k ≠ .king := by intro rfl; simp [PositionAux.isPawnSilverGoldishKind] at hkPSG
+    have hNKT : non_king_turn.contains src = true := by
+      have h := (contains_non_king_turn_kind_bb hValid hkNe src).mpr hCell
+      rw [BitBoard.contains_and, Bool.and_eq_true] at h
+      exact h.1
+    have hKPSrc : (king_power src).contains dst = true := psg_power_sub_king_power turn k hkPSG src dst hPow
+    have hKPDst : (king_power dst).contains src = true := (king_power_symm dst src).trans hKPSrc
+    have hKS : (king_step_bb target_mask).contains src = true := by
+      rw [contains_king_step_bb, List.any_eq_true]
+      exact ⟨dst, (BitBoard.mem_toList _ dst).mpr hTarg, hKPDst⟩
+    dsimp only [step1_cands]
+    rw [BitBoard.contains_and, Bool.and_eq_true]
+    exact ⟨hKS, hNKT⟩
+  -- Helper for `if !gate.isEmpty then cands.toList.flatMap f else []` when `cands ⊆ gate`
+  have hGateFlatMap : ∀ (gate cands : BitBoard) (f : Square → List HintedMovement),
+      (∀ s, cands.contains s = true → gate.contains s = true) →
+      ((hm ∈ if !gate.isEmpty then (IntoList.toIterList cands).flatMap f else []) ↔
+        ∃ s, cands.contains s = true ∧ hm ∈ f s) := by
+    intro gate cands f hSub
+    dsimp only [toIterList_bitboard]
+    by_cases hg : !gate.isEmpty
+    · simp [hg, List.mem_flatMap, BitBoard.mem_toList]
+    · simp only [hg, Bool.false_eq_true, ↓reduceIte, List.not_mem_nil, false_iff]
+      rintro ⟨s, hs, _⟩
+      have hgT : gate.isEmpty = true := by cases he : gate.isEmpty <;> simp_all
+      have hInG := hSub s hs
+      rw [(BitBoard.isEmpty_eq_true_iff gate).mp hgT s] at hInG
+      contradiction
+  -- Characterize Step-1 section (Pawn ++ Silver ++ Goldish)
+  have hStep1Sec : (hm ∈ if !step1_cands.isEmpty then
+      (let pawn_zone := pawn_step_bb turn.opposite target_mask &&& step1_cands
+       if !pawn_zone.isEmpty then
+         (IntoList.toIterList (pawn_zone &&& pos.kind_bb .pawn)).flatMap (fun src =>
+           let dst := pawn_advance_sq turn src
+           if Generated.is_pin_compatible kp pbb src dst then
+             Generated.emit_move_promotions pos turn src .pawn dst shouldReturnCheck
+           else [])
+       else []) ++
+      ((let silver_zone := silver_step_bb turn.opposite target_mask &&& step1_cands
+        if !silver_zone.isEmpty then
+          (IntoList.toIterList (silver_zone &&& pos.kind_bb .silver)).flatMap (fun src =>
+            let dests := Generated.restrict_by_pin (some kp) pbb src (silver_power turn src &&& target_mask)
+            Generated.emit_promotable_dests pos turn src .silver .proSilver dests shouldReturnCheck)
+        else []) ++
+       (let gold_zone := gold_step_bb turn.opposite target_mask &&& step1_cands
+        if !gold_zone.isEmpty then
+          (IntoList.toIterList (gold_zone &&& pos.goldish)).flatMap (fun src =>
+            let dests := Generated.restrict_by_pin (some kp) pbb src (gold_power turn src &&& target_mask)
+            if !dests.isEmpty then
+              Generated.emit_unpromotable_dests pos turn src (pos.must_get_kind src) dests shouldReturnCheck
+            else [])
+        else []))
+    else []) ↔
+      ∃ src k dst,
+        PositionAux.isPawnSilverGoldishKind k = true ∧
+        target_mask.contains dst = true ∧
+        pos.spec.board src = .piece turn k ∧
+        Spec.attacks pos.spec.board turn k src dst = true ∧
+        Generated.is_pin_compatible kp pbb src dst = true ∧
+        hm ∈ Generated.emit_move_promotions pos turn src k dst shouldReturnCheck := by
+    by_cases hs1 : !step1_cands.isEmpty
+    · simp only [hs1, ↓reduceIte, List.mem_append]
+      rw [hGateFlatMap _ _ _ (fun s hs => by rw [BitBoard.contains_and, Bool.and_eq_true] at hs; exact hs.1),
+          hGateFlatMap _ _ _ (fun s hs => by rw [BitBoard.contains_and, Bool.and_eq_true] at hs; exact hs.1),
+          hGateFlatMap _ _ _ (fun s hs => by rw [BitBoard.contains_and, Bool.and_eq_true] at hs; exact hs.1)]
+      constructor
+      · rintro (⟨src, hC, hIn⟩ | ⟨src, hC, hIn⟩ | ⟨src, hC, hIn⟩)
+        · -- Pawn
+          have hBoard : pos.spec.board src = .piece turn .pawn := by
+            apply (contains_non_king_turn_kind_bb hValid (by decide) src).mp
+            simp only [step1_cands, BitBoard.contains_and, Bool.and_eq_true] at hC ⊢
+            exact ⟨hC.1.2.2, hC.2⟩
+          have hPZ : (pawn_step_bb turn.opposite target_mask).contains src = true := by
+            simp only [BitBoard.contains_and, Bool.and_eq_true] at hC; exact hC.1.1
+          rcases (pawn_step_bb_iff_pawn_advance turn target_mask src).mp hPZ with ⟨dst, hTarg, hPow, hAdv⟩
+          rw [hAdv] at hIn
+          split at hIn <;> try (simp at hIn; done)
+          next hPin =>
+          have hAtt : Spec.attacks pos.spec.board turn .pawn src dst = true := by
+            rw [attacks_non_line_eq_power _ turn .pawn rfl]; exact hPow
+          exact ⟨src, .pawn, dst, rfl, hTarg, hBoard, hAtt, hPin, hIn⟩
+        · -- Silver
+          have hBoard : pos.spec.board src = .piece turn .silver := by
+            apply (contains_non_king_turn_kind_bb hValid (by decide) src).mp
+            simp only [step1_cands, BitBoard.contains_and, Bool.and_eq_true] at hC ⊢
+            exact ⟨hC.1.2.2, hC.2⟩
+          rcases (mem_emit_promotable_dests_iff pos turn src .silver .proSilver _ shouldReturnCheck rfl hm).mp hIn with
+            ⟨dst, hDests, hEm⟩
+          rw [restrict_by_pin_some_contains, BitBoard.contains_and, Bool.and_eq_true, Bool.and_eq_true] at hDests
+          have hAtt : Spec.attacks pos.spec.board turn .silver src dst = true := by
+            rw [attacks_non_line_eq_power _ turn .silver rfl]; exact hDests.1.1
+          exact ⟨src, .silver, dst, rfl, hDests.1.2, hBoard, hAtt, hDests.2, hEm⟩
+        · -- Goldish
+          have hGoldSrc : ∃ k, pos.spec.board src = .piece turn k ∧ PositionAux.isGoldishKind k = true := by
+            apply (contains_non_king_turn_goldish hValid src).mp
+            simp only [step1_cands, BitBoard.contains_and, Bool.and_eq_true] at hC ⊢
+            exact ⟨hC.1.2.2, hC.2⟩
+          rcases hGoldSrc with ⟨k, hBoard, hkG⟩
+          split at hIn <;> try (simp at hIn; done)
+          have hMust : pos.must_get_kind src = k := by simp [PositionAux.must_get_kind, hBoard, Cell.kind?]
+          rw [hMust] at hIn
+          have ⟨hNP, _, _⟩ := goldish_unpromotable_props hkG turn kp
+          have hMovAll : ∀ d, Spec.isMovableDest turn d k = true :=
+            fun d => (goldish_unpromotable_props hkG turn d).2.1
+          rcases (mem_emit_unpromotable_dests_iff pos turn src k _ shouldReturnCheck hNP hMovAll hm).mp hIn with
+            ⟨dst, hDests, hEm⟩
+          rw [restrict_by_pin_some_contains, BitBoard.contains_and, Bool.and_eq_true, Bool.and_eq_true] at hDests
+          have hAtt : Spec.attacks pos.spec.board turn k src dst = true := by
+            rw [goldish_attacks_eq_gold _ turn k hkG, attacks_non_line_eq_power _ turn .gold rfl]
+            exact hDests.1.1
+          have hkPSG : PositionAux.isPawnSilverGoldishKind k = true := by
+            cases k <;> simp [PositionAux.isGoldishKind, PositionAux.isPawnSilverGoldishKind] at hkG ⊢
+          exact ⟨src, k, dst, hkPSG, hDests.1.2, hBoard, hAtt, hDests.2, hEm⟩
+      · rintro ⟨src, k, dst, hkPSG, hTarg, hBoard, hAtt, hPin, hEm⟩
+        have hnl : k.isLinePiece = false := by
+          cases k <;> simp [PositionAux.isPawnSilverGoldishKind, Kind.isLinePiece] at hkPSG ⊢
+        have hPow : (power turn src k).contains dst = true := by
+          rwa [← attacks_non_line_eq_power _ turn k hnl]
+        have hS1 : step1_cands.contains src = true := hStep1OfPSG hBoard hkPSG hTarg hPow
+        have hkSplit : k = .pawn ∨ k = .silver ∨ PositionAux.isGoldishKind k = true := by
+          cases k <;> simp [PositionAux.isPawnSilverGoldishKind, PositionAux.isGoldishKind] at hkPSG ⊢
+        rcases hkSplit with rfl | rfl | hkG
+        · left
+          have hAdv := ((pawn_advance_sq_spec turn src dst).mp hPow).2
+          have hPZ : (pawn_step_bb turn.opposite target_mask).contains src = true :=
+            (pawn_step_bb_iff_pawn_advance turn target_mask src).mpr ⟨dst, hTarg, hPow, hAdv⟩
+          refine ⟨src, ?_, ?_⟩
+          · simp [hPZ, hS1, PositionAux.kind_bb, hBoard, Cell.kind?]
+          · simp [hAdv, hPin, hEm]
+        · right; left
+          have hSZ : (silver_step_bb turn.opposite target_mask).contains src = true := by
+            rw [contains_silver_step_bb, List.any_eq_true]
+            refine ⟨dst, (BitBoard.mem_toList _ dst).mpr hTarg, ?_⟩
+            unfold silver_power; rwa [← power_opposite_symm turn .silver src dst]
+          refine ⟨src, ?_, ?_⟩
+          · simp [hSZ, hS1, PositionAux.kind_bb, hBoard, Cell.kind?]
+          · rw [mem_emit_promotable_dests_iff _ _ _ _ _ _ _ rfl]
+            refine ⟨dst, ?_, hEm⟩
+            rw [restrict_by_pin_some_contains, BitBoard.contains_and, Bool.and_eq_true, Bool.and_eq_true]
+            exact ⟨⟨hPow, hTarg⟩, hPin⟩
+        · right; right
+          have hPowG : (gold_power turn src).contains dst = true := by
+            unfold gold_power; rwa [← goldish_power_eq_gold turn k hkG]
+          have hGZ : (gold_step_bb turn.opposite target_mask).contains src = true := by
+            rw [contains_gold_step_bb, List.any_eq_true]
+            refine ⟨dst, (BitBoard.mem_toList _ dst).mpr hTarg, ?_⟩
+            unfold gold_power at hPowG ⊢; rwa [← power_opposite_symm turn .gold src dst]
+          refine ⟨src, ?_, ?_⟩
+          · simp [hGZ, hS1, PositionAux.goldish, hBoard, Cell.kind?, hkG]
+          · let dests := Generated.restrict_by_pin (some kp) pbb src (gold_power turn src &&& target_mask)
+            have hInD : dests.contains dst = true := by
+              dsimp only [dests]
+              rw [restrict_by_pin_some_contains, BitBoard.contains_and, Bool.and_eq_true, Bool.and_eq_true]
+              exact ⟨⟨hPowG, hTarg⟩, hPin⟩
+            have hdNE : (!dests.isEmpty) = true := by
+              rw [Bool.not_eq_true', BitBoard.isEmpty_eq_false_iff]; exact ⟨dst, hInD⟩
+            have hMust : pos.must_get_kind src = k := by simp [PositionAux.must_get_kind, hBoard, Cell.kind?]
+            dsimp only [dests] at hdNE
+            simp only [hdNE, ↓reduceIte, hMust]
+            have ⟨hNP, _, _⟩ := goldish_unpromotable_props hkG turn kp
+            rw [mem_emit_unpromotable_dests_iff _ _ _ _ _ _ hNP (fun d => (goldish_unpromotable_props hkG turn d).2.1)]
+            exact ⟨dst, hInD, hEm⟩
+    · simp only [hs1, Bool.false_eq_true, ↓reduceIte, List.not_mem_nil, false_iff]
+      rintro ⟨src, k, dst, hkPSG, hTarg, hBoard, hAtt, _, _⟩
+      have hnl : k.isLinePiece = false := by
+        cases k <;> simp [PositionAux.isPawnSilverGoldishKind, Kind.isLinePiece] at hkPSG ⊢
+      have hPow : (power turn src k).contains dst = true := by
+        rwa [← attacks_non_line_eq_power _ turn k hnl]
+      have hS1 := hStep1OfPSG hBoard hkPSG hTarg hPow
+      have hE : step1_cands.isEmpty = true := by cases he : step1_cands.isEmpty <;> simp_all
+      rw [(BitBoard.isEmpty_eq_true_iff _).mp hE src] at hS1; contradiction
+  -- Knight section
+  have hKnightSec : (hm ∈ (let knight_zone := knight_step_bb turn.opposite target_mask &&& non_king_turn
+      if !knight_zone.isEmpty then
+        (IntoList.toIterList (knight_zone &&& pos.kind_bb .knight)).flatMap (fun src =>
+          let dests := Generated.restrict_by_pin (some kp) pbb src (knight_power turn src &&& target_mask)
+          Generated.emit_promotable_dests pos turn src .knight .proKnight dests shouldReturnCheck)
+      else [])) ↔
+      ∃ src dst,
+        target_mask.contains dst = true ∧
+        pos.spec.board src = .piece turn .knight ∧
+        Spec.attacks pos.spec.board turn .knight src dst = true ∧
+        Generated.is_pin_compatible kp pbb src dst = true ∧
+        hm ∈ Generated.emit_move_promotions pos turn src .knight dst shouldReturnCheck := by
+    rw [hGateFlatMap _ _ _ (fun s hs => by rw [BitBoard.contains_and, Bool.and_eq_true] at hs; exact hs.1)]
+    constructor
+    · rintro ⟨src, hC, hIn⟩
+      have hBoard : pos.spec.board src = .piece turn .knight := by
+        apply (contains_non_king_turn_kind_bb hValid (by decide) src).mp
+        simp only [BitBoard.contains_and, Bool.and_eq_true] at hC ⊢
+        exact ⟨hC.1.2, hC.2⟩
+      rcases (mem_emit_promotable_dests_iff pos turn src .knight .proKnight _ shouldReturnCheck rfl hm).mp hIn with
+        ⟨dst, hDests, hEm⟩
+      rw [restrict_by_pin_some_contains, BitBoard.contains_and, Bool.and_eq_true, Bool.and_eq_true] at hDests
+      have hAtt : Spec.attacks pos.spec.board turn .knight src dst = true := by
+        rw [attacks_non_line_eq_power _ turn .knight rfl]; exact hDests.1.1
+      exact ⟨src, dst, hDests.1.2, hBoard, hAtt, hDests.2, hEm⟩
+    · rintro ⟨src, dst, hTarg, hBoard, hAtt, hPin, hEm⟩
+      have hPow : (knight_power turn src).contains dst = true := by
+        unfold knight_power; rwa [← attacks_non_line_eq_power _ turn .knight rfl]
+      have hKZ : (knight_step_bb turn.opposite target_mask).contains src = true := by
+        rw [contains_knight_step_bb, List.any_eq_true]
+        refine ⟨dst, (BitBoard.mem_toList _ dst).mpr hTarg, ?_⟩
+        unfold knight_power at hPow ⊢; rwa [← power_opposite_symm turn .knight src dst]
+      have hNK : (non_king_turn &&& pos.kind_bb .knight).contains src = true :=
+        (contains_non_king_turn_kind_bb hValid (by decide) src).mpr hBoard
+      rw [BitBoard.contains_and, Bool.and_eq_true] at hNK
+      refine ⟨src, by simp [hKZ, hNK.1, hNK.2], ?_⟩
+      rw [mem_emit_promotable_dests_iff _ _ _ _ _ _ _ rfl]
+      refine ⟨dst, ?_, hEm⟩
+      rw [restrict_by_pin_some_contains, BitBoard.contains_and, Bool.and_eq_true, Bool.and_eq_true]
+      exact ⟨⟨hPow, hTarg⟩, hPin⟩
+  -- Lance section
+  have hLanceSec : (hm ∈ (let lance_turn := pos.kind_bb .lance &&& non_king_turn
+      if !lance_turn.isEmpty then
+        (IntoList.toIterList (lance_turn &&& target_mask.colMaskBb)).flatMap (fun src =>
+          let dests := Generated.restrict_by_pin (some kp) pbb src (lance_reachable occ turn src &&& target_mask)
+          Generated.emit_promotable_dests pos turn src .lance .proLance dests shouldReturnCheck)
+      else [])) ↔
+      ∃ src dst,
+        target_mask.contains dst = true ∧
+        pos.spec.board src = .piece turn .lance ∧
+        Spec.attacks pos.spec.board turn .lance src dst = true ∧
+        Generated.is_pin_compatible kp pbb src dst = true ∧
+        hm ∈ Generated.emit_move_promotions pos turn src .lance dst shouldReturnCheck := by
+    rw [hGateFlatMap _ _ _ (fun s hs => by rw [BitBoard.contains_and, Bool.and_eq_true] at hs; exact hs.1)]
+    constructor
+    · rintro ⟨src, hC, hIn⟩
+      have hBoard : pos.spec.board src = .piece turn .lance := by
+        apply (contains_non_king_turn_kind_bb hValid (by decide) src).mp
+        simp only [BitBoard.contains_and, Bool.and_eq_true] at hC ⊢
+        exact ⟨hC.1.2, hC.1.1⟩
+      rcases (mem_emit_promotable_dests_iff pos turn src .lance .proLance _ shouldReturnCheck rfl hm).mp hIn with
+        ⟨dst, hDests, hEm⟩
+      rw [restrict_by_pin_some_contains, BitBoard.contains_and, Bool.and_eq_true, Bool.and_eq_true] at hDests
+      have hAtt : Spec.attacks pos.spec.board turn .lance src dst = true := by
+        have hLR := hDests.1.1
+        unfold lance_reachable at hLR
+        rwa [BitBoard.contains_buildFromPred, attacks_congr (occBoard_empty_eq pos)] at hLR
+      exact ⟨src, dst, hDests.1.2, hBoard, hAtt, hDests.2, hEm⟩
+    · rintro ⟨src, dst, hTarg, hBoard, hAtt, hPin, hEm⟩
+      have hLR : (lance_reachable occ turn src).contains dst = true := by
+        unfold lance_reachable
+        rw [BitBoard.contains_buildFromPred, attacks_congr (occBoard_empty_eq pos)]
+        exact hAtt
+      have hColEq := lance_reachable_same_col occ turn src dst hLR
+      have hColMask : target_mask.colMaskBb.contains src = true := by
+        rw [contains_colMaskBb, List.any_eq_true]
+        exact ⟨dst, (BitBoard.mem_toList _ dst).mpr hTarg, beq_iff_eq.mpr hColEq⟩
+      have hNK : (non_king_turn &&& pos.kind_bb .lance).contains src = true :=
+        (contains_non_king_turn_kind_bb hValid (by decide) src).mpr hBoard
+      rw [BitBoard.contains_and, Bool.and_eq_true] at hNK
+      refine ⟨src, by simp [hNK.2, hNK.1, hColMask], ?_⟩
+      rw [mem_emit_promotable_dests_iff _ _ _ _ _ _ _ rfl]
+      refine ⟨dst, ?_, hEm⟩
+      rw [restrict_by_pin_some_contains, BitBoard.contains_and, Bool.and_eq_true, Bool.and_eq_true]
+      exact ⟨⟨hLR, hTarg⟩, hPin⟩
+  -- Bishopish section
+  have hBishopSec : (hm ∈ (let promote_layer := pos.kind_bb_promote_layer
+      let bishopish_turn := pos.bishopish &&& turn_bb
+      if !bishopish_turn.isEmpty then
+        let bishop_bb := bishopish_turn.andNot promote_layer
+        let pro_bishop_bb := bishopish_turn &&& promote_layer
+        (IntoList.toIterList bishop_bb).flatMap (fun src =>
+          let dests := Generated.restrict_by_pin (some kp) pbb src (bishop_reachable occ src &&& target_mask)
+          Generated.emit_promotable_dests pos turn src .bishop .proBishop dests shouldReturnCheck) ++
+        (IntoList.toIterList pro_bishop_bb).flatMap (fun src =>
+          let dests := Generated.restrict_by_pin (some kp) pbb src ((bishop_reachable occ src ||| ortho_step_power src) &&& target_mask)
+          Generated.emit_unpromotable_dests pos turn src .proBishop dests shouldReturnCheck)
+      else [])) ↔
+      ∃ src k dst,
+        (k = .bishop ∨ k = .proBishop) ∧
+        target_mask.contains dst = true ∧
+        pos.spec.board src = .piece turn k ∧
+        Spec.attacks pos.spec.board turn k src dst = true ∧
+        Generated.is_pin_compatible kp pbb src dst = true ∧
+        hm ∈ Generated.emit_move_promotions pos turn src k dst shouldReturnCheck := by
+    dsimp only [toIterList_bitboard]
+    let bishopish_turn := pos.bishopish &&& turn_bb
+    by_cases hBT : !bishopish_turn.isEmpty
+    · simp only [bishopish_turn, hBT, ↓reduceIte, List.mem_append, List.mem_flatMap, BitBoard.mem_toList]
+      constructor
+      · rintro (⟨src, hB, hIn⟩ | ⟨src, hPB, hIn⟩)
+        · have hBoard := (contains_turn_bishop_bb pos turn src).mp hB
+          rcases (mem_emit_promotable_dests_iff pos turn src .bishop .proBishop _ shouldReturnCheck rfl hm).mp hIn with
+            ⟨dst, hDests, hEm⟩
+          rw [restrict_by_pin_some_contains, BitBoard.contains_and, Bool.and_eq_true, Bool.and_eq_true] at hDests
+          have hAtt : Spec.attacks pos.spec.board turn .bishop src dst = true := by
+            have hBR := hDests.1.1
+            unfold bishop_reachable at hBR
+            rwa [BitBoard.contains_buildFromPred, attacks_congr (occBoard_empty_eq pos),
+                 ← bishop_attacks_color_indep pos.spec.board turn] at hBR
+          exact ⟨src, .bishop, dst, Or.inl rfl, hDests.1.2, hBoard, hAtt, hDests.2, hEm⟩
+        · have hBoard := (contains_turn_pro_bishop_bb pos turn src).mp hPB
+          rcases (mem_emit_unpromotable_dests_iff pos turn src .proBishop _ shouldReturnCheck rfl hPBMov hm).mp hIn with
+            ⟨dst, hDests, hEm⟩
+          rw [restrict_by_pin_some_contains, BitBoard.contains_and, bishop_or_ortho_src_eq_proBishop,
+              Bool.and_eq_true, Bool.and_eq_true] at hDests
+          exact ⟨src, .proBishop, dst, Or.inr rfl, hDests.1.2, hBoard, hDests.1.1, hDests.2, hEm⟩
+      · rintro ⟨src, k, dst, rfl | rfl, hTarg, hBoard, hAtt, hPin, hEm⟩
+        · left
+          refine ⟨src, (contains_turn_bishop_bb pos turn src).mpr hBoard, ?_⟩
+          rw [mem_emit_promotable_dests_iff _ _ _ _ _ _ _ rfl]
+          refine ⟨dst, ?_, hEm⟩
+          rw [restrict_by_pin_some_contains, BitBoard.contains_and, Bool.and_eq_true, Bool.and_eq_true]
+          refine ⟨⟨?_, hTarg⟩, hPin⟩
+          unfold bishop_reachable
+          rw [BitBoard.contains_buildFromPred, attacks_congr (occBoard_empty_eq pos),
+              ← bishop_attacks_color_indep pos.spec.board turn]
+          exact hAtt
+        · right
+          refine ⟨src, (contains_turn_pro_bishop_bb pos turn src).mpr hBoard, ?_⟩
+          rw [mem_emit_unpromotable_dests_iff _ _ _ _ _ _ rfl hPBMov]
+          refine ⟨dst, ?_, hEm⟩
+          rw [restrict_by_pin_some_contains, BitBoard.contains_and, bishop_or_ortho_src_eq_proBishop,
+              Bool.and_eq_true, Bool.and_eq_true]
+          exact ⟨⟨hAtt, hTarg⟩, hPin⟩
+    · simp only [bishopish_turn, hBT, Bool.false_eq_true, ↓reduceIte, List.not_mem_nil, false_iff]
+      rintro ⟨src, k, _, rfl | rfl, _, hBoard, _, _, _⟩ <;>
+      · have hE : bishopish_turn.isEmpty = true := by cases he : bishopish_turn.isEmpty <;> simp_all
+        have hIn : bishopish_turn.contains src = true := by
+          rw [BitBoard.contains_and, Bool.and_eq_true]
+          exact ⟨by simp [PositionAux.bishopish, hBoard, Cell.kind?, PositionAux.isBishopishKind],
+                 (contains_color_bb_iff_piece pos turn src).mpr ⟨_, hBoard⟩⟩
+        rw [(BitBoard.isEmpty_eq_true_iff _).mp hE src] at hIn; contradiction
+  -- Rookish section
+  have hRookSec : (hm ∈ (let promote_layer := pos.kind_bb_promote_layer
+      let rookish_turn := pos.rookish &&& turn_bb
+      if !rookish_turn.isEmpty then
+        let rook_bb := rookish_turn.andNot promote_layer
+        let pro_rook_bb := rookish_turn &&& promote_layer
+        (IntoList.toIterList rook_bb).flatMap (fun src =>
+          let dests := Generated.restrict_by_pin (some kp) pbb src (rook_reachable occ src &&& target_mask)
+          Generated.emit_promotable_dests pos turn src .rook .proRook dests shouldReturnCheck) ++
+        (IntoList.toIterList pro_rook_bb).flatMap (fun src =>
+          let dests := Generated.restrict_by_pin (some kp) pbb src ((rook_reachable occ src ||| diag_step_power src) &&& target_mask)
+          Generated.emit_unpromotable_dests pos turn src .proRook dests shouldReturnCheck)
+      else [])) ↔
+      ∃ src k dst,
+        (k = .rook ∨ k = .proRook) ∧
+        target_mask.contains dst = true ∧
+        pos.spec.board src = .piece turn k ∧
+        Spec.attacks pos.spec.board turn k src dst = true ∧
+        Generated.is_pin_compatible kp pbb src dst = true ∧
+        hm ∈ Generated.emit_move_promotions pos turn src k dst shouldReturnCheck := by
+    dsimp only [toIterList_bitboard]
+    let rookish_turn := pos.rookish &&& turn_bb
+    by_cases hRT : !rookish_turn.isEmpty
+    · simp only [rookish_turn, hRT, ↓reduceIte, List.mem_append, List.mem_flatMap, BitBoard.mem_toList]
+      constructor
+      · rintro (⟨src, hR, hIn⟩ | ⟨src, hPR, hIn⟩)
+        · have hBoard := (contains_turn_rook_bb pos turn src).mp hR
+          rcases (mem_emit_promotable_dests_iff pos turn src .rook .proRook _ shouldReturnCheck rfl hm).mp hIn with
+            ⟨dst, hDests, hEm⟩
+          rw [restrict_by_pin_some_contains, BitBoard.contains_and, Bool.and_eq_true, Bool.and_eq_true] at hDests
+          have hAtt : Spec.attacks pos.spec.board turn .rook src dst = true := by
+            have hRR := hDests.1.1
+            unfold rook_reachable at hRR
+            rwa [BitBoard.contains_buildFromPred, attacks_congr (occBoard_empty_eq pos),
+                 ← rook_attacks_color_indep pos.spec.board turn] at hRR
+          exact ⟨src, .rook, dst, Or.inl rfl, hDests.1.2, hBoard, hAtt, hDests.2, hEm⟩
+        · have hBoard := (contains_turn_pro_rook_bb pos turn src).mp hPR
+          rcases (mem_emit_unpromotable_dests_iff pos turn src .proRook _ shouldReturnCheck rfl hPRMov hm).mp hIn with
+            ⟨dst, hDests, hEm⟩
+          rw [restrict_by_pin_some_contains, BitBoard.contains_and, rook_or_diag_src_eq_proRook,
+              Bool.and_eq_true, Bool.and_eq_true] at hDests
+          exact ⟨src, .proRook, dst, Or.inr rfl, hDests.1.2, hBoard, hDests.1.1, hDests.2, hEm⟩
+      · rintro ⟨src, k, dst, rfl | rfl, hTarg, hBoard, hAtt, hPin, hEm⟩
+        · left
+          refine ⟨src, (contains_turn_rook_bb pos turn src).mpr hBoard, ?_⟩
+          rw [mem_emit_promotable_dests_iff _ _ _ _ _ _ _ rfl]
+          refine ⟨dst, ?_, hEm⟩
+          rw [restrict_by_pin_some_contains, BitBoard.contains_and, Bool.and_eq_true, Bool.and_eq_true]
+          refine ⟨⟨?_, hTarg⟩, hPin⟩
+          unfold rook_reachable
+          rw [BitBoard.contains_buildFromPred, attacks_congr (occBoard_empty_eq pos),
+              ← rook_attacks_color_indep pos.spec.board turn]
+          exact hAtt
+        · right
+          refine ⟨src, (contains_turn_pro_rook_bb pos turn src).mpr hBoard, ?_⟩
+          rw [mem_emit_unpromotable_dests_iff _ _ _ _ _ _ rfl hPRMov]
+          refine ⟨dst, ?_, hEm⟩
+          rw [restrict_by_pin_some_contains, BitBoard.contains_and, rook_or_diag_src_eq_proRook,
+              Bool.and_eq_true, Bool.and_eq_true]
+          exact ⟨⟨hAtt, hTarg⟩, hPin⟩
+    · simp only [rookish_turn, hRT, Bool.false_eq_true, ↓reduceIte, List.not_mem_nil, false_iff]
+      rintro ⟨src, k, _, rfl | rfl, _, hBoard, _, _, _⟩ <;>
+      · have hE : rookish_turn.isEmpty = true := by cases he : rookish_turn.isEmpty <;> simp_all
+        have hIn : rookish_turn.contains src = true := by
+          rw [BitBoard.contains_and, Bool.and_eq_true]
+          exact ⟨by simp [PositionAux.rookish, hBoard, Cell.kind?, PositionAux.isRookishKind],
+                 (contains_color_bb_iff_piece pos turn src).mpr ⟨_, hBoard⟩⟩
+        rw [(BitBoard.isEmpty_eq_true_iff _).mp hE src] at hIn; contradiction
+  unfold callGenMoveEvasionsBulk Generated.gen_move_evasions_bulk
   dsimp only
   simp only [List.mem_append]
-  rw [mem_single_prom_block pos kp pbb (pawn_power turn.opposite dest) _ .pawn dest shouldReturnCheck hm (contains_turn_kind_bb pos turn .pawn),
-      mem_single_prom_block pos kp pbb (silver_power turn.opposite dest) _ .silver dest shouldReturnCheck hm (contains_turn_kind_bb pos turn .silver),
-      mem_goldish_block pos kp pbb (gold_power turn.opposite dest) _ dest shouldReturnCheck hm (contains_turn_goldish_bb pos turn),
-      mem_single_unprom_block pos kp pbb (ortho_step_power dest) _ .proBishop dest shouldReturnCheck hm rfl hPBMov (contains_turn_pro_bishop_bb pos turn),
-      mem_single_unprom_block pos kp pbb (diag_step_power dest) _ .proRook dest shouldReturnCheck hm rfl hPRMov (contains_turn_pro_rook_bb pos turn),
-      mem_single_prom_block pos kp pbb (lance_reachable pos.occupied_bb turn.opposite dest) _ .lance dest shouldReturnCheck hm (contains_turn_kind_bb pos turn .lance),
-      mem_single_prom_block pos kp pbb (knight_power turn.opposite dest) _ .knight dest shouldReturnCheck hm (contains_turn_kind_bb pos turn .knight),
-      mem_single_prom_block pos kp pbb (bishop_reachable pos.occupied_bb dest) _ .bishop dest shouldReturnCheck hm (contains_turn_bishop_bb pos turn),
-      mem_single_unprom_block pos kp pbb (bishop_reachable pos.occupied_bb dest) _ .proBishop dest shouldReturnCheck hm rfl hPBMov (contains_turn_pro_bishop_bb pos turn),
-      mem_single_prom_block pos kp pbb (rook_reachable pos.occupied_bb dest) _ .rook dest shouldReturnCheck hm (contains_turn_rook_bb pos turn),
-      mem_single_unprom_block pos kp pbb (rook_reachable pos.occupied_bb dest) _ .proRook dest shouldReturnCheck hm rfl hPRMov (contains_turn_pro_rook_bb pos turn)]
+  dsimp only at hStep1Sec hKnightSec hLanceSec hBishopSec hRookSec
+  rw [hStep1Sec, hKnightSec, hLanceSec, hBishopSec, hRookSec]
   suffices hMid :
-      ((∃ src, pos.spec.board src = .piece turn .pawn ∧ (pawn_power turn.opposite dest).contains src = true ∧
-          Generated.is_pin_compatible kp pbb src dest = true ∧ hm ∈ Generated.emit_move_promotions pos turn src .pawn dest shouldReturnCheck) ∨
-       (∃ src, pos.spec.board src = .piece turn .silver ∧ (silver_power turn.opposite dest).contains src = true ∧
-          Generated.is_pin_compatible kp pbb src dest = true ∧ hm ∈ Generated.emit_move_promotions pos turn src .silver dest shouldReturnCheck) ∨
-       (∃ src k, pos.spec.board src = .piece turn k ∧ PositionAux.isGoldishKind k = true ∧
-          (gold_power turn.opposite dest).contains src = true ∧
-          Generated.is_pin_compatible kp pbb src dest = true ∧ hm ∈ Generated.emit_move_promotions pos turn src k dest shouldReturnCheck) ∨
-       (∃ src, pos.spec.board src = .piece turn .proBishop ∧ (ortho_step_power dest).contains src = true ∧
-          Generated.is_pin_compatible kp pbb src dest = true ∧ hm ∈ Generated.emit_move_promotions pos turn src .proBishop dest shouldReturnCheck) ∨
-       (∃ src, pos.spec.board src = .piece turn .proRook ∧ (diag_step_power dest).contains src = true ∧
-          Generated.is_pin_compatible kp pbb src dest = true ∧ hm ∈ Generated.emit_move_promotions pos turn src .proRook dest shouldReturnCheck) ∨
-       (∃ src, pos.spec.board src = .piece turn .lance ∧ (lance_reachable pos.occupied_bb turn.opposite dest).contains src = true ∧
-          Generated.is_pin_compatible kp pbb src dest = true ∧ hm ∈ Generated.emit_move_promotions pos turn src .lance dest shouldReturnCheck) ∨
-       (∃ src, pos.spec.board src = .piece turn .knight ∧ (knight_power turn.opposite dest).contains src = true ∧
-          Generated.is_pin_compatible kp pbb src dest = true ∧ hm ∈ Generated.emit_move_promotions pos turn src .knight dest shouldReturnCheck) ∨
-       (∃ src, pos.spec.board src = .piece turn .bishop ∧ (bishop_reachable pos.occupied_bb dest).contains src = true ∧
-          Generated.is_pin_compatible kp pbb src dest = true ∧ hm ∈ Generated.emit_move_promotions pos turn src .bishop dest shouldReturnCheck) ∨
-       (∃ src, pos.spec.board src = .piece turn .proBishop ∧ (bishop_reachable pos.occupied_bb dest).contains src = true ∧
-          Generated.is_pin_compatible kp pbb src dest = true ∧ hm ∈ Generated.emit_move_promotions pos turn src .proBishop dest shouldReturnCheck) ∨
-       (∃ src, pos.spec.board src = .piece turn .rook ∧ (rook_reachable pos.occupied_bb dest).contains src = true ∧
-          Generated.is_pin_compatible kp pbb src dest = true ∧ hm ∈ Generated.emit_move_promotions pos turn src .rook dest shouldReturnCheck) ∨
-       (∃ src, pos.spec.board src = .piece turn .proRook ∧ (rook_reachable pos.occupied_bb dest).contains src = true ∧
-          Generated.is_pin_compatible kp pbb src dest = true ∧ hm ∈ Generated.emit_move_promotions pos turn src .proRook dest shouldReturnCheck)) ↔
-      (∃ src k, pos.spec.board src = .piece turn k ∧ k ≠ .king ∧
-        Spec.attacks pos.spec.board turn k src dest = true ∧
-        Generated.is_pin_compatible kp pbb src dest = true ∧
-        hm ∈ Generated.emit_move_promotions pos turn src k dest shouldReturnCheck) by
+      ((∃ src k dst, PositionAux.isPawnSilverGoldishKind k = true ∧ target_mask.contains dst = true ∧
+          pos.spec.board src = .piece turn k ∧ Spec.attacks pos.spec.board turn k src dst = true ∧
+          Generated.is_pin_compatible kp pbb src dst = true ∧ hm ∈ Generated.emit_move_promotions pos turn src k dst shouldReturnCheck) ∨
+       (∃ src dst, target_mask.contains dst = true ∧ pos.spec.board src = .piece turn .knight ∧
+          Spec.attacks pos.spec.board turn .knight src dst = true ∧
+          Generated.is_pin_compatible kp pbb src dst = true ∧ hm ∈ Generated.emit_move_promotions pos turn src .knight dst shouldReturnCheck) ∨
+       (∃ src dst, target_mask.contains dst = true ∧ pos.spec.board src = .piece turn .lance ∧
+          Spec.attacks pos.spec.board turn .lance src dst = true ∧
+          Generated.is_pin_compatible kp pbb src dst = true ∧ hm ∈ Generated.emit_move_promotions pos turn src .lance dst shouldReturnCheck) ∨
+       (∃ src k dst, (k = .bishop ∨ k = .proBishop) ∧ target_mask.contains dst = true ∧
+          pos.spec.board src = .piece turn k ∧ Spec.attacks pos.spec.board turn k src dst = true ∧
+          Generated.is_pin_compatible kp pbb src dst = true ∧ hm ∈ Generated.emit_move_promotions pos turn src k dst shouldReturnCheck) ∨
+       (∃ src k dst, (k = .rook ∨ k = .proRook) ∧ target_mask.contains dst = true ∧
+          pos.spec.board src = .piece turn k ∧ Spec.attacks pos.spec.board turn k src dst = true ∧
+          Generated.is_pin_compatible kp pbb src dst = true ∧ hm ∈ Generated.emit_move_promotions pos turn src k dst shouldReturnCheck)) ↔
+      (∃ src k dst, target_mask.contains dst = true ∧ pos.spec.board src = .piece turn k ∧ k ≠ .king ∧
+        Spec.attacks pos.spec.board turn k src dst = true ∧
+        Generated.is_pin_compatible kp pbb src dst = true ∧
+        hm ∈ Generated.emit_move_promotions pos turn src k dst shouldReturnCheck) by
     rw [hMid]
     constructor
-    · rintro ⟨src, k, hCell, hkNe, hAtt, hPin, hEm⟩
-      rcases (mem_emit_move_promotions_iff pos turn src k dest shouldReturnCheck hm).mp hEm with
+    · rintro ⟨src, k, dst, hTarg, hBoard, hkNe, hAtt, hPin, hEm⟩
+      rcases (mem_emit_move_promotions_iff pos turn src k dst shouldReturnCheck hm).mp hEm with
         ⟨promote, fk, rfl, hProm, hChk⟩
-      exact ⟨src, k, promote, fk, rfl, hCell, hkNe, hAtt, hPin, hProm, hChk⟩
-    · rintro ⟨src, k, promote, fk, rfl, hCell, hkNe, hAtt, hPin, hProm, hChk⟩
-      exact ⟨src, k, hCell, hkNe, hAtt, hPin,
-        (mem_emit_move_promotions_iff pos turn src k dest shouldReturnCheck _).mpr ⟨promote, fk, rfl, hProm, hChk⟩⟩
+      exact ⟨src, k, dst, promote, fk, rfl, hTarg, hBoard, hkNe, hAtt, hPin, hProm, hChk⟩
+    · rintro ⟨src, k, dst, promote, fk, rfl, hTarg, hBoard, hkNe, hAtt, hPin, hProm, hChk⟩
+      exact ⟨src, k, dst, hTarg, hBoard, hkNe, hAtt, hPin,
+        (mem_emit_move_promotions_iff pos turn src k dst shouldReturnCheck _).mpr ⟨promote, fk, rfl, hProm, hChk⟩⟩
   constructor
-  · rintro (⟨s, hc, ha, hp, he⟩ | ⟨s, hc, ha, hp, he⟩ | ⟨s, k, hc, hkG, ha, hp, he⟩ |
-            ⟨s, hc, ha, hp, he⟩ | ⟨s, hc, ha, hp, he⟩ | ⟨s, hc, ha, hp, he⟩ |
-            ⟨s, hc, ha, hp, he⟩ | ⟨s, hc, ha, hp, he⟩ | ⟨s, hc, ha, hp, he⟩ |
-            ⟨s, hc, ha, hp, he⟩ | ⟨s, hc, ha, hp, he⟩)
-    · exact ⟨s, .pawn, hc, by decide, (hPawnAtk s).symm.trans ha, hp, he⟩
-    · exact ⟨s, .silver, hc, by decide, (hSilverAtk s).symm.trans ha, hp, he⟩
-    · exact ⟨s, k, hc, (goldish_unpromotable_props hkG turn dest).2.2, (hGoldAtk s k hkG).symm.trans ha, hp, he⟩
-    · exact ⟨s, .proBishop, hc, by decide, (ortho_or_bishop_iff_proBishop _ _ s dest).mp (Or.inl ha), hp, he⟩
-    · exact ⟨s, .proRook, hc, by decide, (diag_or_rook_iff_proRook _ _ s dest).mp (Or.inl ha), hp, he⟩
-    · exact ⟨s, .lance, hc, by decide, (hLanceAtk s).symm.trans ha, hp, he⟩
-    · exact ⟨s, .knight, hc, by decide, (hKnightAtk s).symm.trans ha, hp, he⟩
-    · exact ⟨s, .bishop, hc, by decide, (hBishAtk s).symm.trans ha, hp, he⟩
-    · exact ⟨s, .proBishop, hc, by decide, (ortho_or_bishop_iff_proBishop _ _ s dest).mp (Or.inr ((hBishAtk s).symm.trans ha)), hp, he⟩
-    · exact ⟨s, .rook, hc, by decide, (hRookAtk s).symm.trans ha, hp, he⟩
-    · exact ⟨s, .proRook, hc, by decide, (diag_or_rook_iff_proRook _ _ s dest).mp (Or.inr ((hRookAtk s).symm.trans ha)), hp, he⟩
-  · rintro ⟨s, k, hc, hkNe, hAtt, hp, he⟩
+  · rintro (⟨s, k, d, hPSG, hT, hB, hA, hP, hE⟩ |
+            ⟨s, d, hT, hB, hA, hP, hE⟩ |
+            ⟨s, d, hT, hB, hA, hP, hE⟩ |
+            ⟨s, k, d, hBP, hT, hB, hA, hP, hE⟩ |
+            ⟨s, k, d, hRP, hT, hB, hA, hP, hE⟩)
+    · refine ⟨s, k, d, hT, hB, ?_, hA, hP, hE⟩
+      intro rfl; simp [PositionAux.isPawnSilverGoldishKind] at hPSG
+    · exact ⟨s, .knight, d, hT, hB, by decide, hA, hP, hE⟩
+    · exact ⟨s, .lance, d, hT, hB, by decide, hA, hP, hE⟩
+    · refine ⟨s, k, d, hT, hB, ?_, hA, hP, hE⟩; rcases hBP with rfl | rfl <;> decide
+    · refine ⟨s, k, d, hT, hB, ?_, hA, hP, hE⟩; rcases hRP with rfl | rfl <;> decide
+  · rintro ⟨s, k, d, hT, hB, hkNe, hA, hP, hE⟩
     cases k with
     | king => exact absurd rfl hkNe
-    | pawn => exact Or.inl ⟨s, hc, (hPawnAtk s).trans hAtt, hp, he⟩
-    | silver => exact Or.inr (Or.inl ⟨s, hc, (hSilverAtk s).trans hAtt, hp, he⟩)
-    | gold | proPawn | proLance | proKnight | proSilver =>
-        exact Or.inr (Or.inr (Or.inl ⟨s, _, hc, rfl, (hGoldAtk s _ rfl).trans hAtt, hp, he⟩))
-    | lance =>
-        exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨s, hc, (hLanceAtk s).trans hAtt, hp, he⟩)))))
+    | pawn | silver | gold | proPawn | proLance | proKnight | proSilver =>
+        exact Or.inl ⟨s, _, d, rfl, hT, hB, hA, hP, hE⟩
     | knight =>
-        exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨s, hc, (hKnightAtk s).trans hAtt, hp, he⟩))))))
+        exact Or.inr (Or.inl ⟨s, d, hT, hB, hA, hP, hE⟩)
+    | lance =>
+        exact Or.inr (Or.inr (Or.inl ⟨s, d, hT, hB, hA, hP, hE⟩))
     | bishop =>
-        exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨s, hc, (hBishAtk s).trans hAtt, hp, he⟩)))))))
+        exact Or.inr (Or.inr (Or.inr (Or.inl ⟨s, .bishop, d, Or.inl rfl, hT, hB, hA, hP, hE⟩)))
     | proBishop =>
-        rcases (ortho_or_bishop_iff_proBishop _ _ s dest).mpr hAtt with hOrtho | hSlide
-        · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨s, hc, hOrtho, hp, he⟩)))
-        · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨s, hc, (hBishAtk s).trans hSlide, hp, he⟩))))))))
+        exact Or.inr (Or.inr (Or.inr (Or.inl ⟨s, .proBishop, d, Or.inr rfl, hT, hB, hA, hP, hE⟩)))
     | rook =>
-        exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨s, hc, (hRookAtk s).trans hAtt, hp, he⟩)))))))))
+        exact Or.inr (Or.inr (Or.inr (Or.inr ⟨s, .rook, d, Or.inl rfl, hT, hB, hA, hP, hE⟩)))
     | proRook =>
-        rcases (diag_or_rook_iff_proRook _ _ s dest).mpr hAtt with hDiag | hSlide
-        · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨s, hc, hDiag, hp, he⟩))))
-        · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨s, hc, (hRookAtk s).trans hSlide, hp, he⟩)))))))))
+        exact Or.inr (Or.inr (Or.inr (Or.inr ⟨s, .proRook, d, Or.inr rfl, hT, hB, hA, hP, hE⟩)))
 
--- Tag-based linear-time `Nodup` across the 11 disjoint blocks of `gen_move_evasions_to`
-private def srcBlockTag (pos : PositionAux) (dest src : Square) : Option Nat :=
+-- Tag-based linear-time `Nodup` across the 9 piece-kind blocks of `gen_move_evasions_bulk`
+private def bulkSrcTag (pos : PositionAux) (src : Square) : Option Nat :=
   match pos.spec.board src with
   | .piece c k =>
       if c == pos.turn then
@@ -1406,249 +2070,218 @@ private def srcBlockTag (pos : PositionAux) (dest src : Square) : Option Nat :=
         | .pawn => some 0
         | .silver => some 1
         | .gold | .proPawn | .proLance | .proKnight | .proSilver => some 2
-        | .proBishop => if (bishop_power dest).contains src then some 8 else some 3
-        | .proRook => if (rook_power dest).contains src then some 10 else some 4
-        | .lance => some 5
-        | .knight => some 6
-        | .bishop => some 7
-        | .rook => some 9
+        | .knight => some 3
+        | .lance => some 4
+        | .bishop => some 5
+        | .proBishop => some 6
+        | .rook => some 7
+        | .proRook => some 8
         | .king => none
       else none
   | _ => none
 
-private def moveBlockTag (pos : PositionAux) (dest : Square) : Movement → Option Nat
-  | .move src _ _ => srcBlockTag pos dest src
+private def bulkMoveTag (pos : PositionAux) : Movement → Option Nat
+  | .move src _ _ => bulkSrcTag pos src
   | .drop _ _ => none
 
-private theorem nodup_tag_last {α : Type} (tagFn : α → Option Nat)
-    {i : Nat} {l : List α}
-    (hl : l.Nodup) (hTagL : ∀ z ∈ l, tagFn z = some i) :
-    l.Nodup ∧ ∀ z ∈ l, ∃ j, i ≤ j ∧ tagFn z = some j :=
-  ⟨hl, fun z hz => ⟨i, Nat.le_refl i, hTagL z hz⟩⟩
+private def CoreTaggedRange (pos : PositionAux) (lo hi : Nat) (l : List HintedMovement) : Prop :=
+  (l.map HintedMovement.core).Nodup ∧
+  ∀ z ∈ l.map HintedMovement.core, ∃ j, lo ≤ j ∧ j ≤ hi ∧ bulkMoveTag pos z = some j
 
-private theorem nodup_tag_chain {α : Type} (tagFn : α → Option Nat)
-    {i : Nat} {l rest : List α}
-    (hl : l.Nodup)
-    (hTagL : ∀ z ∈ l, tagFn z = some i)
-    (hRest : rest.Nodup ∧ ∀ z ∈ rest, ∃ j, i + 1 ≤ j ∧ tagFn z = some j) :
-    (l ++ rest).Nodup ∧ ∀ z ∈ l ++ rest, ∃ j, i ≤ j ∧ tagFn z = some j := by
-  refine ⟨nodup_append_disjoint hl hRest.1 ?_, ?_⟩
-  · intro z hzl hzr
-    rcases hRest.2 z hzr with ⟨j, hij, hzj⟩
-    rw [hTagL z hzl] at hzj
-    cases hzj
+private theorem coreTaggedRange_if {pos : PositionAux} {lo hi : Nat} {cond : Bool}
+    {l : List HintedMovement} (h : CoreTaggedRange pos lo hi l) :
+    CoreTaggedRange pos lo hi (if cond then l else []) := by
+  cases cond
+  · exact ⟨by simp, by intro z hz; simp at hz⟩
+  · simpa using h
+
+private theorem coreTaggedRange_append {pos : PositionAux} {lo1 hi1 lo2 hi2 : Nat}
+    {l1 l2 : List HintedMovement} (hLt : lo1 ≤ hi1 ∧ hi1 < lo2 ∧ lo2 ≤ hi2)
+    (h1 : CoreTaggedRange pos lo1 hi1 l1)
+    (h2 : CoreTaggedRange pos lo2 hi2 l2) :
+    CoreTaggedRange pos lo1 hi2 (l1 ++ l2) := by
+  unfold CoreTaggedRange at h1 h2 ⊢
+  rw [List.map_append]
+  refine ⟨nodup_append_disjoint h1.1 h2.1 ?_, ?_⟩
+  · intro z hz1 hz2
+    rcases h1.2 z hz1 with ⟨j1, _, hj1Hi, htz1⟩
+    rcases h2.2 z hz2 with ⟨j2, hj2Lo, _, htz2⟩
+    rw [htz1] at htz2
+    cases htz2
     omega
   · intro z hz
     rw [List.mem_append] at hz
-    rcases hz with hzl | hzr
-    · exact ⟨i, Nat.le_refl i, hTagL z hzl⟩
-    · rcases hRest.2 z hzr with ⟨j, hij, hzj⟩
-      exact ⟨j, by omega, hzj⟩
+    rcases hz with hz1 | hz2
+    · rcases h1.2 z hz1 with ⟨j, hlo, hhi, htz⟩
+      exact ⟨j, hlo, by omega, htz⟩
+    · rcases h2.2 z hz2 with ⟨j, hlo, hhi, htz⟩
+      exact ⟨j, by omega, hhi, htz⟩
 
-private theorem nodup_tagged_prom_block (pos : PositionAux) (king_pos : Square)
-    (pinned_bb atk_bb kind_bb : BitBoard) (k : Kind) (dest : Square)
-    (shouldReturnCheck : Bool) (tag : Nat)
-    (hKindBB : ∀ src, kind_bb.contains src = true → pos.spec.board src = .piece pos.turn k)
-    (hTag : ∀ src, pos.spec.board src = .piece pos.turn k →
-      atk_bb.contains src = true → srcBlockTag pos dest src = some tag) :
-    let blk := (if !kind_bb.isEmpty then
-      (IntoList.toIterList (atk_bb &&& kind_bb)).flatMap (fun src =>
-        if Generated.is_pin_compatible king_pos pinned_bb src dest then
-          Generated.emit_move_promotions pos pos.turn src k dest shouldReturnCheck
-        else [])
-    else []).map HintedMovement.core
-    blk.Nodup ∧ (∀ z ∈ blk, moveBlockTag pos dest z = some tag) := by
+private theorem nodup_bulk_cands_loop (pos : PositionAux) (cands : BitBoard)
+    (body : Square → List HintedMovement) (tag : Nat)
+    (hBodyNd : ∀ s, ((body s).map HintedMovement.core).Nodup)
+    (hBodySrc : ∀ s z, z ∈ (body s).map HintedMovement.core → ∃ d p, z = .move s d p)
+    (hTag : ∀ s, cands.contains s = true → bulkSrcTag pos s = some tag) :
+    CoreTaggedRange pos tag tag ((IntoList.toIterList cands).flatMap body) := by
+  unfold CoreTaggedRange
   dsimp only [toIterList_bitboard]
   constructor
-  · split
-    · rw [List.map_flatMap]
-      apply nodup_flatMap_disjoint (BitBoard.nodup_toList _)
-      · intro s _
-        split
-        · exact nodup_emit_move_promotions_core pos pos.turn s k dest shouldReturnCheck
-        · simp
-      · intro s1 _ s2 _ hsne z hz1 hz2
-        split at hz1 <;> try (simp at hz1; done)
-        split at hz2 <;> try (simp at hz2; done)
-        rcases core_of_mem_emit_move_promotions hz1 with ⟨p1, rfl⟩
-        rcases core_of_mem_emit_move_promotions hz2 with ⟨p2, heq⟩
-        cases heq; exact hsne rfl
-    · simp
+  · rw [List.map_flatMap]
+    apply nodup_flatMap_disjoint (BitBoard.nodup_toList cands)
+    · intro s _; exact hBodyNd s
+    · intro s1 _ s2 _ hsne z hz1 hz2
+      rcases hBodySrc s1 z hz1 with ⟨_, _, rfl⟩
+      rcases hBodySrc s2 _ hz2 with ⟨_, _, heq⟩
+      cases heq; exact hsne rfl
   · intro z hz
-    split at hz <;> try (simp at hz; done)
-    simp only [List.mem_map, List.mem_flatMap, BitBoard.mem_toList,
-      BitBoard.contains_and, Bool.and_eq_true] at hz
-    rcases hz with ⟨hm, ⟨src, ⟨hAtk, hKind⟩, hIn⟩, rfl⟩
-    split at hIn <;> try (simp at hIn; done)
-    rcases core_of_mem_emit_move_promotions (List.mem_map_of_mem (f := HintedMovement.core) hIn) with ⟨p, hCore⟩
-    rw [hCore]
-    exact hTag src (hKindBB src hKind) hAtk
+    rw [List.map_flatMap, List.mem_flatMap] at hz
+    rcases hz with ⟨s, hs, hzs⟩
+    rcases hBodySrc s z hzs with ⟨d, p, rfl⟩
+    exact ⟨tag, Nat.le_refl tag, Nat.le_refl tag, hTag s ((BitBoard.mem_toList cands s).mp hs)⟩
 
-private theorem nodup_tagged_unprom_block (pos : PositionAux) (king_pos : Square)
-    (pinned_bb atk_bb kind_bb : BitBoard) (k : Kind) (dest : Square)
-    (shouldReturnCheck : Bool) (tag : Nat)
-    (hKindBB : ∀ src, kind_bb.contains src = true → pos.spec.board src = .piece pos.turn k)
-    (hTag : ∀ src, pos.spec.board src = .piece pos.turn k →
-      atk_bb.contains src = true → srcBlockTag pos dest src = some tag) :
-    let blk := (if !kind_bb.isEmpty then
-      (IntoList.toIterList (atk_bb &&& kind_bb)).flatMap (fun src =>
-        if Generated.is_pin_compatible king_pos pinned_bb src dest then
-          Generated.emit_unpromotable_move pos pos.turn src k dest shouldReturnCheck
-        else [])
-    else []).map HintedMovement.core
-    blk.Nodup ∧ (∀ z ∈ blk, moveBlockTag pos dest z = some tag) := by
-  dsimp only [toIterList_bitboard]
-  constructor
-  · split
-    · rw [List.map_flatMap]
-      apply nodup_flatMap_disjoint (BitBoard.nodup_toList _)
-      · intro s _
-        split
-        · exact nodup_emit_unpromotable_move_core pos pos.turn s k dest shouldReturnCheck
-        · simp
-      · intro s1 _ s2 _ hsne z hz1 hz2
-        split at hz1 <;> try (simp at hz1; done)
-        split at hz2 <;> try (simp at hz2; done)
-        have h1 := core_of_mem_emit_unpromotable_move hz1
-        have h2 := core_of_mem_emit_unpromotable_move hz2
-        rw [h1] at h2; cases h2; exact hsne rfl
-    · simp
-  · intro z hz
-    split at hz <;> try (simp at hz; done)
-    simp only [List.mem_map, List.mem_flatMap, BitBoard.mem_toList,
-      BitBoard.contains_and, Bool.and_eq_true] at hz
-    rcases hz with ⟨hm, ⟨src, ⟨hAtk, hKind⟩, hIn⟩, rfl⟩
-    split at hIn <;> try (simp at hIn; done)
-    have hCore := core_of_mem_emit_unpromotable_move (List.mem_map_of_mem (f := HintedMovement.core) hIn)
-    rw [hCore]
-    exact hTag src (hKindBB src hKind) hAtk
-
-private theorem nodup_tagged_goldish_block (pos : PositionAux) (king_pos : Square)
-    (pinned_bb atk_bb goldish_bb : BitBoard) (dest : Square)
-    (shouldReturnCheck : Bool)
-    (hGoldBB : ∀ src, goldish_bb.contains src = true →
-      ∃ k, pos.spec.board src = .piece pos.turn k ∧ PositionAux.isGoldishKind k = true) :
-    let blk := (if !goldish_bb.isEmpty then
-      (IntoList.toIterList (atk_bb &&& goldish_bb)).flatMap (fun src =>
-        if Generated.is_pin_compatible king_pos pinned_bb src dest then
-          let sk := pos.must_get_kind src
-          Generated.emit_unpromotable_move pos pos.turn src sk dest shouldReturnCheck
-        else [])
-    else []).map HintedMovement.core
-    blk.Nodup ∧ (∀ z ∈ blk, moveBlockTag pos dest z = some 2) := by
-  dsimp only [toIterList_bitboard]
-  constructor
-  · split
-    · rw [List.map_flatMap]
-      apply nodup_flatMap_disjoint (BitBoard.nodup_toList _)
-      · intro s _
-        split
-        · exact nodup_emit_unpromotable_move_core pos pos.turn s (pos.must_get_kind s) dest shouldReturnCheck
-        · simp
-      · intro s1 _ s2 _ hsne z hz1 hz2
-        split at hz1 <;> try (simp at hz1; done)
-        split at hz2 <;> try (simp at hz2; done)
-        have h1 := core_of_mem_emit_unpromotable_move hz1
-        have h2 := core_of_mem_emit_unpromotable_move hz2
-        rw [h1] at h2; cases h2; exact hsne rfl
-    · simp
-  · intro z hz
-    split at hz <;> try (simp at hz; done)
-    simp only [List.mem_map, List.mem_flatMap, BitBoard.mem_toList,
-      BitBoard.contains_and, Bool.and_eq_true] at hz
-    rcases hz with ⟨hm, ⟨src, ⟨_, hGold⟩, hIn⟩, rfl⟩
-    split at hIn <;> try (simp at hIn; done)
-    have hCore := core_of_mem_emit_unpromotable_move (List.mem_map_of_mem (f := HintedMovement.core) hIn)
-    rw [hCore]
-    rcases hGoldBB src hGold with ⟨k, hCell, hkG⟩
-    dsimp only [moveBlockTag, srcBlockTag]
-    rw [hCell]
-    cases k <;> simp [PositionAux.isGoldishKind] at hkG ⊢
-
-theorem nodup_gen_move_evasions_to_core (pos : PositionAux)
-    (dest : Square) (shouldReturnCheck : Bool) :
-    ((callGenMoveEvasionsTo pos dest shouldReturnCheck).map HintedMovement.core).Nodup := by
+theorem nodup_gen_move_evasions_bulk_core {pos : PositionAux}
+    (hValid : Spec.ValidEvasionPos pos.spec)
+    (target_mask : BitBoard) (shouldReturnCheck : Bool) :
+    ((callGenMoveEvasionsBulk pos target_mask shouldReturnCheck).map HintedMovement.core).Nodup := by
   let turn := pos.turn
   let kp := pos.must_turn_king_pos
+  let turn_bb := pos.color_bb turn
+  let non_king_turn := turn_bb.without kp
   let pbb := Generated.compute_pinned_bb pos turn turn
-  unfold callGenMoveEvasionsTo Generated.gen_move_evasions_to
-  dsimp only
-  simp only [List.map_append]
-  have b0 := nodup_tagged_prom_block pos kp pbb (pawn_power turn.opposite dest)
-    (pos.kind_bb .pawn &&& pos.color_bb turn) .pawn dest shouldReturnCheck 0
-    (fun s h => (contains_turn_kind_bb pos turn .pawn s).mp h)
-    (fun s hc _ => by simp [srcBlockTag, hc])
-  have b1 := nodup_tagged_prom_block pos kp pbb (silver_power turn.opposite dest)
-    (pos.kind_bb .silver &&& pos.color_bb turn) .silver dest shouldReturnCheck 1
-    (fun s h => (contains_turn_kind_bb pos turn .silver s).mp h)
-    (fun s hc _ => by simp [srcBlockTag, hc])
-  have b2 := nodup_tagged_goldish_block pos kp pbb (gold_power turn.opposite dest)
-    (pos.goldish &&& pos.color_bb turn) dest shouldReturnCheck
-    (fun s h => (contains_turn_goldish_bb pos turn s).mp h)
-  have b3 := nodup_tagged_unprom_block pos kp pbb (ortho_step_power dest)
-    ((pos.bishopish &&& pos.color_bb turn) &&& pos.kind_bb_promote_layer)
-    .proBishop dest shouldReturnCheck 3
-    (fun s h => (contains_turn_pro_bishop_bb pos turn s).mp h)
-    (fun s hc ha => by
-      unfold ortho_step_power at ha
-      rw [BitBoard.contains_andNot, Bool.and_eq_true, Bool.not_eq_true'] at ha
-      simp [srcBlockTag, hc, ha.2])
-  have b4 := nodup_tagged_unprom_block pos kp pbb (diag_step_power dest)
-    ((pos.rookish &&& pos.color_bb turn) &&& pos.kind_bb_promote_layer)
-    .proRook dest shouldReturnCheck 4
-    (fun s h => (contains_turn_pro_rook_bb pos turn s).mp h)
-    (fun s hc ha => by
-      unfold diag_step_power at ha
-      rw [BitBoard.contains_andNot, Bool.and_eq_true, Bool.not_eq_true'] at ha
-      simp [srcBlockTag, hc, ha.2])
-  have b5 := nodup_tagged_prom_block pos kp pbb (lance_reachable pos.occupied_bb turn.opposite dest)
-    (pos.kind_bb .lance &&& pos.color_bb turn) .lance dest shouldReturnCheck 5
-    (fun s h => (contains_turn_kind_bb pos turn .lance s).mp h)
-    (fun s hc _ => by simp [srcBlockTag, hc])
-  have b6 := nodup_tagged_prom_block pos kp pbb (knight_power turn.opposite dest)
-    (pos.kind_bb .knight &&& pos.color_bb turn) .knight dest shouldReturnCheck 6
-    (fun s h => (contains_turn_kind_bb pos turn .knight s).mp h)
-    (fun s hc _ => by simp [srcBlockTag, hc])
-  have b7 := nodup_tagged_prom_block pos kp pbb (bishop_reachable pos.occupied_bb dest)
-    ((pos.bishopish &&& pos.color_bb turn).andNot pos.kind_bb_promote_layer)
-    .bishop dest shouldReturnCheck 7
-    (fun s h => (contains_turn_bishop_bb pos turn s).mp h)
-    (fun s hc _ => by simp [srcBlockTag, hc])
-  have b8 := nodup_tagged_unprom_block pos kp pbb (bishop_reachable pos.occupied_bb dest)
-    ((pos.bishopish &&& pos.color_bb turn) &&& pos.kind_bb_promote_layer)
-    .proBishop dest shouldReturnCheck 8
-    (fun s h => (contains_turn_pro_bishop_bb pos turn s).mp h)
-    (fun s hc ha => by
-      unfold bishop_reachable at ha
-      rw [BitBoard.contains_buildFromPred, attacks_eq_power_and_clear, Bool.and_eq_true] at ha
-      have hBP : (bishop_power dest).contains s = true := ha.1
-      simp [srcBlockTag, hc, hBP])
-  have b9 := nodup_tagged_prom_block pos kp pbb (rook_reachable pos.occupied_bb dest)
-    ((pos.rookish &&& pos.color_bb turn).andNot pos.kind_bb_promote_layer)
-    .rook dest shouldReturnCheck 9
-    (fun s h => (contains_turn_rook_bb pos turn s).mp h)
-    (fun s hc _ => by simp [srcBlockTag, hc])
-  have b10 := nodup_tagged_unprom_block pos kp pbb (rook_reachable pos.occupied_bb dest)
-    ((pos.rookish &&& pos.color_bb turn) &&& pos.kind_bb_promote_layer)
-    .proRook dest shouldReturnCheck 10
-    (fun s h => (contains_turn_pro_rook_bb pos turn s).mp h)
-    (fun s hc ha => by
-      unfold rook_reachable at ha
-      rw [BitBoard.contains_buildFromPred, attacks_eq_power_and_clear, Bool.and_eq_true] at ha
-      have hRP : (rook_power dest).contains s = true := ha.1
-      simp [srcBlockTag, hc, hRP])
-  let tagFn := moveBlockTag pos dest
-  exact (nodup_tag_chain tagFn b0.1 b0.2
-    (nodup_tag_chain tagFn b1.1 b1.2
-    (nodup_tag_chain tagFn b2.1 b2.2
-    (nodup_tag_chain tagFn b3.1 b3.2
-    (nodup_tag_chain tagFn b4.1 b4.2
-    (nodup_tag_chain tagFn b5.1 b5.2
-    (nodup_tag_chain tagFn b6.1 b6.2
-    (nodup_tag_chain tagFn b7.1 b7.2
-    (nodup_tag_chain tagFn b8.1 b8.2
-    (nodup_tag_chain tagFn b9.1 b9.2
-    (nodup_tag_last tagFn b10.1 b10.2))))))))))).1
+  let occ := pos.occupied_bb
+  let step1_cands := king_step_bb target_mask &&& non_king_turn
+  -- Step 1 blocks (tags 0, 1, 2)
+  have b0 := coreTaggedRange_if (cond := !(pawn_step_bb turn.opposite target_mask &&& step1_cands).isEmpty) <|
+    nodup_bulk_cands_loop pos ((pawn_step_bb turn.opposite target_mask &&& step1_cands) &&& pos.kind_bb .pawn)
+      (fun src =>
+        let dst := pawn_advance_sq turn src
+        if Generated.is_pin_compatible kp pbb src dst then
+          Generated.emit_move_promotions pos turn src .pawn dst shouldReturnCheck
+        else []) 0
+      (fun s => by dsimp; split; exact nodup_emit_move_promotions_core pos turn s .pawn _ shouldReturnCheck; simp)
+      (fun s z hz => by
+        change z ∈ (if Generated.is_pin_compatible kp pbb s (pawn_advance_sq turn s) then
+            Generated.emit_move_promotions pos turn s .pawn (pawn_advance_sq turn s) shouldReturnCheck
+          else []).map HintedMovement.core at hz
+        split at hz <;> try (simp at hz; done)
+        exact core_of_mem_emit_move_promotions hz)
+      (fun s hs => by
+        have hb : pos.spec.board s = .piece pos.turn .pawn := by
+          apply (contains_non_king_turn_kind_bb hValid (by decide) s).mp
+          simp only [step1_cands, non_king_turn, turn_bb, turn, kp, BitBoard.contains_and, Bool.and_eq_true] at hs ⊢
+          exact ⟨hs.1.2.2, hs.2⟩
+        simp [bulkSrcTag, hb])
+  have b1 := coreTaggedRange_if (cond := !(silver_step_bb turn.opposite target_mask &&& step1_cands).isEmpty) <|
+    nodup_bulk_cands_loop pos ((silver_step_bb turn.opposite target_mask &&& step1_cands) &&& pos.kind_bb .silver)
+      (fun src =>
+        let dests := Generated.restrict_by_pin (some kp) pbb src (silver_power turn src &&& target_mask)
+        Generated.emit_promotable_dests pos turn src .silver .proSilver dests shouldReturnCheck) 1
+      (fun s => nodup_emit_promotable_dests_core pos turn s .silver .proSilver _ shouldReturnCheck)
+      (fun s z hz => core_of_mem_emit_promotable_dests hz)
+      (fun s hs => by
+        have hb : pos.spec.board s = .piece pos.turn .silver := by
+          apply (contains_non_king_turn_kind_bb hValid (by decide) s).mp
+          simp only [step1_cands, non_king_turn, turn_bb, turn, kp, BitBoard.contains_and, Bool.and_eq_true] at hs ⊢
+          exact ⟨hs.1.2.2, hs.2⟩
+        simp [bulkSrcTag, hb])
+  have b2 := coreTaggedRange_if (cond := !(gold_step_bb turn.opposite target_mask &&& step1_cands).isEmpty) <|
+    nodup_bulk_cands_loop pos ((gold_step_bb turn.opposite target_mask &&& step1_cands) &&& pos.goldish)
+      (fun src =>
+        let dests := Generated.restrict_by_pin (some kp) pbb src (gold_power turn src &&& target_mask)
+        if !dests.isEmpty then
+          Generated.emit_unpromotable_dests pos turn src (pos.must_get_kind src) dests shouldReturnCheck
+        else []) 2
+      (fun s => by dsimp; split; exact nodup_emit_unpromotable_dests_core pos turn s _ _ shouldReturnCheck; simp)
+      (fun s z hz => by
+        let dests := Generated.restrict_by_pin (some kp) pbb s (gold_power turn s &&& target_mask)
+        change z ∈ (if !dests.isEmpty then
+            Generated.emit_unpromotable_dests pos turn s (pos.must_get_kind s) dests shouldReturnCheck
+          else []).map HintedMovement.core at hz
+        split at hz <;> try (simp at hz; done)
+        exact core_of_mem_emit_unpromotable_dests hz)
+      (fun s hs => by
+        have hg : ∃ k, pos.spec.board s = .piece pos.turn k ∧ PositionAux.isGoldishKind k = true := by
+          apply (contains_non_king_turn_goldish hValid s).mp
+          simp only [step1_cands, non_king_turn, turn_bb, turn, kp, BitBoard.contains_and, Bool.and_eq_true] at hs ⊢
+          exact ⟨hs.1.2.2, hs.2⟩
+        rcases hg with ⟨k, hb, hkG⟩
+        cases k <;> simp [PositionAux.isGoldishKind] at hkG <;> simp [bulkSrcTag, hb])
+  -- Knight (tag 3)
+  have b3 := coreTaggedRange_if (cond := !(knight_step_bb turn.opposite target_mask &&& non_king_turn).isEmpty) <|
+    nodup_bulk_cands_loop pos ((knight_step_bb turn.opposite target_mask &&& non_king_turn) &&& pos.kind_bb .knight)
+      (fun src =>
+        let dests := Generated.restrict_by_pin (some kp) pbb src (knight_power turn src &&& target_mask)
+        Generated.emit_promotable_dests pos turn src .knight .proKnight dests shouldReturnCheck) 3
+      (fun s => nodup_emit_promotable_dests_core pos turn s .knight .proKnight _ shouldReturnCheck)
+      (fun s z hz => core_of_mem_emit_promotable_dests hz)
+      (fun s hs => by
+        have hb : pos.spec.board s = .piece pos.turn .knight := by
+          apply (contains_non_king_turn_kind_bb hValid (by decide) s).mp
+          simp only [non_king_turn, turn_bb, turn, kp, BitBoard.contains_and, Bool.and_eq_true] at hs ⊢
+          exact ⟨hs.1.2, hs.2⟩
+        simp [bulkSrcTag, hb])
+  -- Lance (tag 4)
+  have b4 := coreTaggedRange_if (cond := !(pos.kind_bb .lance &&& non_king_turn).isEmpty) <|
+    nodup_bulk_cands_loop pos ((pos.kind_bb .lance &&& non_king_turn) &&& target_mask.colMaskBb)
+      (fun src =>
+        let dests := Generated.restrict_by_pin (some kp) pbb src (lance_reachable occ turn src &&& target_mask)
+        Generated.emit_promotable_dests pos turn src .lance .proLance dests shouldReturnCheck) 4
+      (fun s => nodup_emit_promotable_dests_core pos turn s .lance .proLance _ shouldReturnCheck)
+      (fun s z hz => core_of_mem_emit_promotable_dests hz)
+      (fun s hs => by
+        have hb : pos.spec.board s = .piece pos.turn .lance := by
+          apply (contains_non_king_turn_kind_bb hValid (by decide) s).mp
+          simp only [non_king_turn, turn_bb, turn, kp, BitBoard.contains_and, Bool.and_eq_true] at hs ⊢
+          exact ⟨hs.1.2, hs.1.1⟩
+        simp [bulkSrcTag, hb])
+  -- Bishop & ProBishop (tags 5, 6)
+  have b5 := nodup_bulk_cands_loop pos ((pos.bishopish &&& turn_bb).andNot pos.kind_bb_promote_layer)
+    (fun src =>
+      let dests := Generated.restrict_by_pin (some kp) pbb src (bishop_reachable occ src &&& target_mask)
+      Generated.emit_promotable_dests pos turn src .bishop .proBishop dests shouldReturnCheck) 5
+    (fun s => nodup_emit_promotable_dests_core pos turn s .bishop .proBishop _ shouldReturnCheck)
+    (fun s z hz => core_of_mem_emit_promotable_dests hz)
+    (fun s hs => by
+      have hb := (contains_turn_bishop_bb pos pos.turn s).mp hs
+      simp [bulkSrcTag, hb])
+  have b6 := nodup_bulk_cands_loop pos ((pos.bishopish &&& turn_bb) &&& pos.kind_bb_promote_layer)
+    (fun src =>
+      let dests := Generated.restrict_by_pin (some kp) pbb src ((bishop_reachable occ src ||| ortho_step_power src) &&& target_mask)
+      Generated.emit_unpromotable_dests pos turn src .proBishop dests shouldReturnCheck) 6
+    (fun s => nodup_emit_unpromotable_dests_core pos turn s .proBishop _ shouldReturnCheck)
+    (fun s z hz => core_of_mem_emit_unpromotable_dests hz)
+    (fun s hs => by
+      have hb := (contains_turn_pro_bishop_bb pos pos.turn s).mp hs
+      simp [bulkSrcTag, hb])
+  -- Rook & ProRook (tags 7, 8)
+  have b7 := nodup_bulk_cands_loop pos ((pos.rookish &&& turn_bb).andNot pos.kind_bb_promote_layer)
+    (fun src =>
+      let dests := Generated.restrict_by_pin (some kp) pbb src (rook_reachable occ src &&& target_mask)
+      Generated.emit_promotable_dests pos turn src .rook .proRook dests shouldReturnCheck) 7
+    (fun s => nodup_emit_promotable_dests_core pos turn s .rook .proRook _ shouldReturnCheck)
+    (fun s z hz => core_of_mem_emit_promotable_dests hz)
+    (fun s hs => by
+      have hb := (contains_turn_rook_bb pos pos.turn s).mp hs
+      simp [bulkSrcTag, hb])
+  have b8 := nodup_bulk_cands_loop pos ((pos.rookish &&& turn_bb) &&& pos.kind_bb_promote_layer)
+    (fun src =>
+      let dests := Generated.restrict_by_pin (some kp) pbb src ((rook_reachable occ src ||| diag_step_power src) &&& target_mask)
+      Generated.emit_unpromotable_dests pos turn src .proRook dests shouldReturnCheck) 8
+    (fun s => nodup_emit_unpromotable_dests_core pos turn s .proRook _ shouldReturnCheck)
+    (fun s z hz => core_of_mem_emit_unpromotable_dests hz)
+    (fun s hs => by
+      have hb := (contains_turn_pro_rook_bb pos pos.turn s).mp hs
+      simp [bulkSrcTag, hb])
+  have c012 := coreTaggedRange_if (cond := !step1_cands.isEmpty)
+    (coreTaggedRange_append (by decide) b0 (coreTaggedRange_append (by decide) b1 b2))
+  have c56 := coreTaggedRange_if (cond := !(pos.bishopish &&& turn_bb).isEmpty)
+    (coreTaggedRange_append (by decide) b5 b6)
+  have c78 := coreTaggedRange_if (cond := !(pos.rookish &&& turn_bb).isEmpty)
+    (coreTaggedRange_append (by decide) b7 b8)
+  exact (coreTaggedRange_append (by decide) c012
+    (coreTaggedRange_append (by decide) b3
+      (coreTaggedRange_append (by decide) b4
+        (coreTaggedRange_append (by decide) c56 c78)))).1
 
 -- ============================================================================
 -- 5. `non_king_turn` & `gen_evasions` Top-Level `Nodup`
@@ -1672,17 +2305,17 @@ theorem non_king_turn_not_isEmpty_of_piece {pos : PositionAux}
   · rw [(BitBoard.isEmpty_eq_true_iff _).mp hEmp src] at hIn
     contradiction
 
-private theorem core_of_mem_gen_move_evasions_to {pos : PositionAux}
+private theorem core_of_mem_gen_move_evasions_bulk {pos : PositionAux}
     (hValid : Spec.ValidEvasionPos pos.spec)
-    {dest : Square} {shouldReturnCheck : Bool} {z : Movement}
-    (hz : z ∈ (callGenMoveEvasionsTo pos dest shouldReturnCheck).map HintedMovement.core) :
-    ∃ src p, z = .move src dest p ∧ src ≠ pos.must_turn_king_pos := by
+    {target_mask : BitBoard} {shouldReturnCheck : Bool} {z : Movement}
+    (hz : z ∈ (callGenMoveEvasionsBulk pos target_mask shouldReturnCheck).map HintedMovement.core) :
+    ∃ src dst p, z = .move src dst p ∧ src ≠ pos.must_turn_king_pos := by
   have ⟨htkAt, _, _⟩ := must_turn_king_pos_spec hValid
   rw [List.mem_map] at hz
   rcases hz with ⟨hm, hMem, rfl⟩
-  rcases (mem_gen_move_evasions_to_iff pos dest shouldReturnCheck hm).mp hMem with
-    ⟨src, k, promote, _, rfl, hCell, hkNeKing, _⟩
-  refine ⟨src, promote, rfl, ?_⟩
+  rcases (mem_gen_move_evasions_bulk_iff pos hValid target_mask shouldReturnCheck hm).mp hMem with
+    ⟨src, k, dst, promote, _, rfl, _, hCell, hkNeKing, _⟩
+  refine ⟨src, dst, promote, rfl, ?_⟩
   intro heq
   rw [heq, htkAt] at hCell
   cases hCell
@@ -1692,17 +2325,17 @@ private theorem core_of_mem_gen_king_evasions {pos : PositionAux}
     {shouldReturnCheck : Bool} {z : Movement}
     (hz : z ∈ (Generated.gen_king_evasions pos shouldReturnCheck).map HintedMovement.core) :
     ∃ dst, z = .move pos.must_turn_king_pos dst false := by
-  unfold Generated.gen_king_evasions emit_move at hz
-  dsimp only [toIterList_bitboard] at hz
+  rcases gen_king_evasions_shape pos shouldReturnCheck with ⟨safe_dests, hEq⟩
+  rw [hEq] at hz
+  unfold emit_moves_from emit_move at hz
   split at hz
-  · simp at hz
-  · split at hz
-    · simp at hz
-    · simp only [List.mem_map, List.mem_flatMap] at hz
-      rcases hz with ⟨hm, ⟨dst, _, hIn⟩, rfl⟩
-      split at hIn <;> simp at hIn
-      subst hIn
-      exact ⟨dst, rfl⟩
+  · rw [List.map_flatMap, List.mem_flatMap] at hz
+    rcases hz with ⟨dst, _, hIn⟩
+    simp [HintedMovement.core] at hIn; exact ⟨dst, hIn⟩
+  · rw [List.map_flatMap, List.mem_flatMap] at hz
+    rcases hz with ⟨dst, _, hIn⟩
+    split at hIn <;> simp [HintedMovement.core] at hIn
+    exact ⟨dst, hIn⟩
 
 theorem nodup_gen_evasions_core {pos : PositionAux}
     (hValid : Spec.ValidEvasionPos pos.spec)
@@ -1711,43 +2344,20 @@ theorem nodup_gen_evasions_core {pos : PositionAux}
   let turn := pos.turn
   let king_pos := pos.must_turn_king_pos
   let non_king_turn := (pos.color_bb turn).without king_pos
-  let between_bb := Generated.checker_between king_pos att.first_pos att.first_kind
-  have hLineMovesNodup :
-      (((callGenMoveEvasionsTo pos att.first_pos shouldReturnCheck) ++
-        (between_bb.toList.flatMap (fun bsq => callGenMoveEvasionsTo pos bsq shouldReturnCheck))).map
-          HintedMovement.core).Nodup := by
-    rw [List.map_append]
-    apply nodup_append_disjoint (nodup_gen_move_evasions_to_core pos att.first_pos shouldReturnCheck)
-    · rw [List.map_flatMap]
-      apply nodup_flatMap_disjoint (BitBoard.nodup_toList between_bb)
-      · intro bsq _
-        exact nodup_gen_move_evasions_to_core pos bsq shouldReturnCheck
-      · intro b1 _ b2 _ hbne z hz1 hz2
-        rcases core_of_mem_gen_move_evasions_to hValid hz1 with ⟨_, _, rfl, _⟩
-        rcases core_of_mem_gen_move_evasions_to hValid hz2 with ⟨_, _, heq, _⟩
-        cases heq; exact hbne rfl
-    · intro z hzCap hzBlk
-      rw [List.map_flatMap, List.mem_flatMap] at hzBlk
-      rcases hzBlk with ⟨bsq, hMemBet, hzBsq⟩
-      have hBet := checker_between_imp_betweenPred king_pos att.first_pos att.first_kind bsq
-        ((BitBoard.mem_toList between_bb bsq).mp hMemBet)
-      have hBsqNeAtt : bsq ≠ att.first_pos := (ne_endpoints_of_betweenPred hBet).2
-      rcases core_of_mem_gen_move_evasions_to hValid hzCap with ⟨_, _, rfl, _⟩
-      rcases core_of_mem_gen_move_evasions_to hValid hzBsq with ⟨_, _, heq, _⟩
-      cases heq; exact hBsqNeAtt rfl
   unfold Generated.gen_evasions
-  dsimp only [toIterList_bitboard]
+  dsimp only
   change (((Generated.gen_king_evasions pos shouldReturnCheck) ++
     (if !att.has_double_check then
       if att.first_kind.isLinePiece then
         Generated.gen_interposition_drops pos turn king_pos att.first_pos shouldReturnCheck ++
           (if !non_king_turn.isEmpty then
-            callGenMoveEvasionsTo pos att.first_pos shouldReturnCheck ++
-              between_bb.toList.flatMap (fun bsq => callGenMoveEvasionsTo pos bsq shouldReturnCheck)
+            callGenMoveEvasionsBulk pos
+              ((Generated.checker_between king_pos att.first_pos att.first_kind).withSq att.first_pos)
+              shouldReturnCheck
           else [])
       else
         if !non_king_turn.isEmpty then
-          callGenMoveEvasionsTo pos att.first_pos shouldReturnCheck
+          callGenMoveEvasionsBulk pos (BitBoard.EMPTY.withSq att.first_pos) shouldReturnCheck
         else []
     else [])).map HintedMovement.core).Nodup
   rw [List.map_append]
@@ -1758,19 +2368,15 @@ theorem nodup_gen_evasions_core {pos : PositionAux}
         apply nodup_append_disjoint
           (nodup_gen_interposition_drops_core pos turn king_pos att.first_pos shouldReturnCheck)
         · split
-          · exact hLineMovesNodup
+          · exact nodup_gen_move_evasions_bulk_core hValid _ shouldReturnCheck
           · simp
         · intro z hzDrop hzMoves
           rcases core_of_mem_gen_interposition_drops hzDrop with ⟨_, _, rfl, _⟩
           split at hzMoves <;> try (simp at hzMoves; done)
-          rw [List.map_append, List.mem_append] at hzMoves
-          rcases hzMoves with hzCap | hzBlk
-          · rcases core_of_mem_gen_move_evasions_to hValid hzCap with ⟨_, _, heq, _⟩; cases heq
-          · rw [List.map_flatMap, List.mem_flatMap] at hzBlk
-            rcases hzBlk with ⟨_, _, hzBsq⟩
-            rcases core_of_mem_gen_move_evasions_to hValid hzBsq with ⟨_, _, heq, _⟩; cases heq
+          rcases core_of_mem_gen_move_evasions_bulk hValid hzMoves with ⟨_, _, _, heq, _⟩
+          cases heq
       · split
-        · exact nodup_gen_move_evasions_to_core pos att.first_pos shouldReturnCheck
+        · exact nodup_gen_move_evasions_bulk_core hValid _ shouldReturnCheck
         · simp
     · simp
   · intro z hzKing hzNonKing
@@ -1781,16 +2387,10 @@ theorem nodup_gen_evasions_core {pos : PositionAux}
       rcases hzNonKing with hzDrop | hzMoves
       · rcases core_of_mem_gen_interposition_drops hzDrop with ⟨_, _, heq, _⟩; cases heq
       · split at hzMoves <;> try (simp at hzMoves; done)
-        rw [List.map_append, List.mem_append] at hzMoves
-        rcases hzMoves with hzCap | hzBlk
-        · rcases core_of_mem_gen_move_evasions_to hValid hzCap with ⟨_, _, heq, hne⟩
-          cases heq; exact hne rfl
-        · rw [List.map_flatMap, List.mem_flatMap] at hzBlk
-          rcases hzBlk with ⟨_, _, hzBsq⟩
-          rcases core_of_mem_gen_move_evasions_to hValid hzBsq with ⟨_, _, heq, hne⟩
-          cases heq; exact hne rfl
+        rcases core_of_mem_gen_move_evasions_bulk hValid hzMoves with ⟨_, _, _, heq, hne⟩
+        cases heq; exact hne rfl
     · split at hzNonKing <;> try (simp at hzNonKing; done)
-      rcases core_of_mem_gen_move_evasions_to hValid hzNonKing with ⟨_, _, heq, hne⟩
+      rcases core_of_mem_gen_move_evasions_bulk hValid hzNonKing with ⟨_, _, _, heq, hne⟩
       cases heq; exact hne rfl
 
 end Fmrs.Proofs

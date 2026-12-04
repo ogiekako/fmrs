@@ -7,6 +7,11 @@ import Fmrs.Generated.BlackKernel
 
 namespace Fmrs.Generated
 
+def step_attackers_on (pos : PositionAux) (king_color : Color) (king_pos : Square) (opponent_bb : BitBoard) : BitBoard :=
+  let pro_layer := (pos).kind_bb_promote_layer
+  let step_union := ((((((((pawn_power (king_color) (king_pos) &&& (pos).kind_bb (Kind.pawn))) ||| ((knight_power (king_color) (king_pos) &&& (pos).kind_bb (Kind.knight)))) ||| ((silver_power (king_color) (king_pos) &&& (pos).kind_bb (Kind.silver)))) ||| ((gold_power (king_color) (king_pos) &&& (pos).goldish))) ||| ((king_power (king_pos) &&& (pos).kind_bb (Kind.king)))) ||| (((ortho_step_power (king_pos) &&& (pos).bishopish) &&& pro_layer))) ||| (((diag_step_power (king_pos) &&& (pos).rookish) &&& pro_layer)))
+  (step_union &&& opponent_bb)
+
 def is_double_check_opt (acc : Option Attacker) : Bool :=
   match acc with
     | some a =>
@@ -24,57 +29,74 @@ def record_attacker (acc : Option Attacker) (pos : Square) (kind : Kind) : Optio
       else
         some ((first).with_second (pos) (kind))
 
+def merge_attackers_bb (pos : PositionAux) (acc : Option Attacker) (att_bb : BitBoard) (early_return : Bool) : Option Attacker :=
+  if (((att_bb).isEmpty || ((early_return && (acc).isSome))) || is_double_check_opt (acc)) then
+    acc
+  else
+    match (att_bb).firstSq with
+      | none =>
+        acc
+      | some sq1 =>
+        let acc1 := record_attacker (acc) (sq1) ((pos).must_get_kind (sq1))
+        if (early_return || is_double_check_opt (acc1)) then
+          acc1
+        else
+          match ((att_bb).without (sq1)).firstSq with
+            | none =>
+              acc1
+            | some sq2 =>
+              record_attacker (acc1) (sq2) ((pos).must_get_kind (sq2))
+
 def find_attacker (pos : PositionAux) (king_color : Color) (early_return : Bool) : Option Attacker :=
   match (pos).king_pos (king_color) with
     | none =>
       none
     | some king_pos =>
       let opponent_bb := (pos).capturable_by (king_color)
-      let king_power_area := (((king_power (king_pos) ||| knight_power (king_color) (king_pos))) &&& opponent_bb)
-      let acc := (king_power_area).foldSquares (none) (fun acc sq => 
-        if (((early_return && (acc).isSome)) || is_double_check_opt (acc)) then
-          acc
-        else
-          let kind := (pos).must_get_kind (sq)
-          if (power (king_color) (king_pos) (kind)).contains (sq) then
-            record_attacker (acc) (sq) (kind)
-          else
-            acc)
-      let rem_opp := (opponent_bb).andNot (king_power_area)
-      if (((rem_opp).isEmpty || ((early_return && (acc).isSome))) || is_double_check_opt (acc)) then
-        acc
+      if (opponent_bb).isEmpty then
+        none
       else
-        let occupied := (pos).occupied_bb
-        let lance_cands := (((pos).kind_bb (Kind.lance) &&& rem_opp) &&& lance_power (king_color) (king_pos))
-        let acc := if (!((lance_cands).isEmpty)) then
-          let attacking_lances := (lance_reachable (occupied) (king_color) (king_pos) &&& lance_cands)
-          (attacking_lances).foldSquares (acc) (fun acc sq => record_attacker (acc) (sq) (Kind.lance))
+        let near_opp := (((king_power (king_pos) ||| knight_power (king_color) (king_pos))) &&& opponent_bb)
+        let step_att := if (!((near_opp).isEmpty)) then
+          step_attackers_on (pos) (king_color) (king_pos) (near_opp)
         else
-          acc
+          BitBoard.EMPTY
+        let acc := merge_attackers_bb (pos) (none) (step_att) (early_return)
         if (((early_return && (acc).isSome)) || is_double_check_opt (acc)) then
           acc
         else
-          let rook_cands := (((pos).rookish &&& rem_opp) &&& rook_power (king_pos))
-          let acc := if (!((rook_cands).isEmpty)) then
-            let attacking_rooks := (rook_cands &&& rook_reachable (occupied) (king_pos))
-            (attacking_rooks).foldSquares (acc) (fun acc sq => 
-              if (((early_return && (acc).isSome)) || is_double_check_opt (acc)) then
-                acc
+          let occupied := (pos).occupied_bb
+          let ortho_opp := (opponent_bb &&& rook_power (king_pos))
+          let acc := if (!((ortho_opp).isEmpty)) then
+            let lance_ray_opp := (ortho_opp &&& lance_power (king_color) (king_pos))
+            let acc_l := if (!((lance_ray_opp).isEmpty)) then
+              let lance_cands := ((pos).kind_bb (Kind.lance) &&& lance_ray_opp)
+              if (!((lance_cands).isEmpty)) then
+                merge_attackers_bb (pos) (acc) ((lance_reachable (occupied) (king_color) (king_pos) &&& lance_cands)) (early_return)
               else
-                record_attacker (acc) (sq) ((pos).must_get_kind (sq)))
+                acc
+            else
+              acc
+            if (((early_return && (acc_l).isSome)) || is_double_check_opt (acc_l)) then
+              acc_l
+            else
+              let rook_cands := ((pos).rookish &&& ortho_opp)
+              if (!((rook_cands).isEmpty)) then
+                merge_attackers_bb (pos) (acc_l) ((rook_reachable (occupied) (king_pos) &&& rook_cands)) (early_return)
+              else
+                acc_l
           else
             acc
           if (((early_return && (acc).isSome)) || is_double_check_opt (acc)) then
             acc
           else
-            let bishop_cands := (((pos).bishopish &&& rem_opp) &&& bishop_power (king_pos))
-            if (!((bishop_cands).isEmpty)) then
-              let attacking_bishops := (bishop_cands &&& bishop_reachable (occupied) (king_pos))
-              (attacking_bishops).foldSquares (acc) (fun acc sq => 
-                if (((early_return && (acc).isSome)) || is_double_check_opt (acc)) then
-                  acc
-                else
-                  record_attacker (acc) (sq) ((pos).must_get_kind (sq)))
+            let diag_opp := (opponent_bb &&& bishop_power (king_pos))
+            if (!((diag_opp).isEmpty)) then
+              let bishop_cands := ((pos).bishopish &&& diag_opp)
+              if (!((bishop_cands).isEmpty)) then
+                merge_attackers_bb (pos) (acc) ((bishop_reachable (occupied) (king_pos) &&& bishop_cands)) (early_return)
+              else
+                acc
             else
               acc
 
@@ -106,11 +128,47 @@ def does_move_check_opponent (pos : PositionAux) (turn : Color) (src : Square) (
         let turn_other := (((pos).color_bb (turn)).without (src)).without (dst)
         (((!(((((lance_reachable (occ_after) (opp) (opp_king) &&& (pos).kind_bb (Kind.lance)) &&& turn_other))).isEmpty)) || (!(((((bishop_reachable (occ_after) (opp_king) &&& (pos).bishopish) &&& turn_other))).isEmpty))) || (!(((((rook_reachable (occ_after) (opp_king) &&& (pos).rookish) &&& turn_other))).isEmpty)))
 
-def emit_unpromotable_move (pos : PositionAux) (turn : Color) (src : Square) (source_kind : Kind) (dst : Square) (should_return_check : Bool) : List HintedMovement :=
-  if ((!(should_return_check)) || does_move_check_opponent (pos) (turn) (src) (source_kind) (dst)) then
-    emit_move pos (src) (source_kind) (dst) (false)
+def emit_unpromotable_dests (pos : PositionAux) (turn : Color) (src : Square) (source_kind : Kind) (dests : BitBoard) (should_return_check : Bool) : List HintedMovement :=
+  if (!(should_return_check)) then
+    emit_moves_from pos (src) (source_kind) (dests) (false)
   else
+    (IntoList.toIterList (dests)).flatMap (fun dst =>
+      if does_move_check_opponent (pos) (turn) (src) (source_kind) (dst) then
+        emit_move pos (src) (source_kind) (dst) (false)
+      else
+        [])
+
+def emit_promotable_dests (pos : PositionAux) (turn : Color) (src : Square) (source_kind : Kind) (promoted_kind : Kind) (dests : BitBoard) (should_return_check : Bool) : List HintedMovement :=
+  if (dests).isEmpty then
     []
+  else
+    let promo_dests := if promotable (src) (turn) then
+      dests
+    else
+      (dests &&& promotable_mask (turn))
+    let unpromo_dests := (dests &&& movable_dest_mask (turn) (source_kind))
+    if (!(should_return_check)) then
+      (
+      emit_moves_from pos (src) (source_kind) (promo_dests) (true)
+      ) ++
+(
+      emit_moves_from pos (src) (source_kind) (unpromo_dests) (false)
+      )
+    else
+      (
+      (IntoList.toIterList (promo_dests)).flatMap (fun dst =>
+        if does_move_check_opponent (pos) (turn) (src) (promoted_kind) (dst) then
+          emit_move pos (src) (source_kind) (dst) (true)
+        else
+          [])
+      ) ++
+(
+      (IntoList.toIterList (unpromo_dests)).flatMap (fun dst =>
+        if does_move_check_opponent (pos) (turn) (src) (source_kind) (dst) then
+          emit_move pos (src) (source_kind) (dst) (false)
+        else
+          [])
+      )
 
 def emit_move_promotions (pos : PositionAux) (turn : Color) (src : Square) (source_kind : Kind) (dst : Square) (should_return_check : Bool) : List HintedMovement :=
   (
@@ -145,23 +203,37 @@ def gen_king_evasions (pos : PositionAux) (should_return_check : Bool) : List Hi
   if (king_reachable_init).isEmpty then
     []
   else
-    let non_line_cands := (king_then_king_or_night_power (king_color) (king_pos) &&& attacker_color_bb)
-    let king_reachable := (non_line_cands).foldSquares (king_reachable_init) (fun kr attacker_pos => 
-      let attacker_kind := (pos).must_get_kind (attacker_pos)
-      match attacker_kind with
-        | Kind.lance | Kind.bishop | Kind.rook =>
-          kr
-        | Kind.proBishop | Kind.proRook =>
-          (kr).andNot (king_power (attacker_pos))
-        | _ =>
-          (kr).andNot (power (attacker_color) (attacker_pos) (attacker_kind)))
+    let near_att := (king_then_king_or_night_power (king_color) (king_pos) &&& attacker_color_bb)
+    let king_reachable := if (near_att).isEmpty then
+      king_reachable_init
+    else
+      let pro_layer := (pos).kind_bb_promote_layer
+      let enemy_pawns := ((pos).kind_bb (Kind.pawn) &&& near_att)
+      let enemy_knights := ((pos).kind_bb (Kind.knight) &&& near_att)
+      let enemy_silvers := ((pos).kind_bb (Kind.silver) &&& near_att)
+      let enemy_goldish := ((pos).goldish &&& near_att)
+      let enemy_king_steps := ((((pos).kind_bb (Kind.king) ||| (((((pos).bishopish ||| (pos).rookish)) &&& pro_layer)))) &&& near_att)
+      let step_attacked := ((((pawn_step_bb (attacker_color) (enemy_pawns) ||| knight_step_bb (attacker_color) (enemy_knights)) ||| silver_step_bb (attacker_color) (enemy_silvers)) ||| gold_step_bb (attacker_color) (enemy_goldish)) ||| king_step_bb (enemy_king_steps))
+      (king_reachable_init).andNot (step_attacked)
     if (king_reachable).isEmpty then
       []
     else
       let occ_no_king := ((pos).occupied_bb).without (king_pos)
-      let lances := ((pos).bitboard (attacker_color) (Kind.lance) &&& king_zone_lance_power (king_color) (king_pos))
-      let bishopish := (((pos).bishopish &&& attacker_color_bb) &&& king_zone_bishop_power (king_pos))
-      let rookish := (((pos).rookish &&& attacker_color_bb) &&& king_zone_rook_power (king_pos))
+      let lance_zone_att := (attacker_color_bb &&& king_zone_lance_power (king_color) (king_pos))
+      let lances := if (!((lance_zone_att).isEmpty)) then
+        ((pos).kind_bb (Kind.lance) &&& lance_zone_att)
+      else
+        BitBoard.EMPTY
+      let bishop_zone_att := (attacker_color_bb &&& king_zone_bishop_power (king_pos))
+      let bishopish := if (!((bishop_zone_att).isEmpty)) then
+        ((pos).bishopish &&& bishop_zone_att)
+      else
+        BitBoard.EMPTY
+      let rook_zone_att := (attacker_color_bb &&& king_zone_rook_power (king_pos))
+      let rookish := if (!((rook_zone_att).isEmpty)) then
+        ((pos).rookish &&& rook_zone_att)
+      else
+        BitBoard.EMPTY
       let attacked_by_line := (lances).foldSquares (BitBoard.EMPTY) (fun acc lance_pos => 
         (acc ||| lance_reachable (occ_no_king) (attacker_color) (lance_pos)))
       let attacked_by_line := (bishopish).foldSquares (attacked_by_line) (fun acc bishop_pos => 
@@ -169,166 +241,143 @@ def gen_king_evasions (pos : PositionAux) (should_return_check : Bool) : List Hi
       let attacked_by_line := (rookish).foldSquares (attacked_by_line) (fun acc rook_pos => 
         (acc ||| rook_reachable (occ_no_king) (rook_pos)))
       let safe_dests := (king_reachable).andNot (attacked_by_line)
-      (IntoList.toIterList (safe_dests)).flatMap (fun dest =>
-        if ((!(should_return_check)) || does_move_check_opponent (pos) (king_color) (king_pos) (Kind.king) (dest)) then
-          emit_move pos (king_pos) (Kind.king) (dest) (false)
-        else
-          [])
+      if (!(should_return_check)) then
+        emit_moves_from pos (king_pos) (Kind.king) (safe_dests) (false)
+      else
+        (IntoList.toIterList (safe_dests)).flatMap (fun dest =>
+          if does_move_check_opponent (pos) (king_color) (king_pos) (Kind.king) (dest) then
+            emit_move pos (king_pos) (Kind.king) (dest) (false)
+          else
+            [])
 
 def gen_interposition_drops (pos : PositionAux) (turn : Color) (king_pos : Square) (att_pos : Square) (should_return_check : Bool) : List HintedMovement :=
   let hand := (pos).hand_kinds (turn)
   if (!((hand).isEmpty)) then
     let no_pawn_cols := (pos).no_pawn_cols_mask (turn)
-    (IntoList.toIterList (ordered_between (king_pos) (att_pos))).flatMap (fun dst =>
-      let allow_pawn := (no_pawn_cols).contains (dst)
-      (IntoList.toIterList (hand)).flatMap (fun kind =>
-        if (((((!(((kind == Kind.pawn)))) || allow_pawn)) && is_movable (turn) (dst) (kind)) && (((!(should_return_check)) || (drop_check_mask (pos) (turn) (kind)).contains (dst)))) then
-          emit_drop pos (dst) (kind)
-        else
-          []))
+    if (!(should_return_check)) then
+      (IntoList.toIterList (ordered_between (king_pos) (att_pos))).flatMap (fun dst =>
+        let allow_pawn := (no_pawn_cols).contains (dst)
+        emit_drops_at pos (dst) (filter_drop_kinds (hand) (turn) (dst) (allow_pawn)))
+    else
+      (IntoList.toIterList (ordered_between (king_pos) (att_pos))).flatMap (fun dst =>
+        let allow_pawn := (no_pawn_cols).contains (dst)
+        (IntoList.toIterList (filter_drop_kinds (hand) (turn) (dst) (allow_pawn))).flatMap (fun kind =>
+          if (drop_check_mask (pos) (turn) (kind)).contains (dst) then
+            emit_drop pos (dst) (kind)
+          else
+            []))
   else
     []
 
-def gen_move_evasions_to (pos : PositionAux) (king_pos : Square) (pinned_bb : BitBoard) (pawn_bb : BitBoard) (lance_bb : BitBoard) (knight_bb : BitBoard) (silver_bb : BitBoard) (goldish_bb : BitBoard) (bishop_bb : BitBoard) (pro_bishop_bb : BitBoard) (rook_bb : BitBoard) (pro_rook_bb : BitBoard) (dest : Square) (should_return_check : Bool) : List HintedMovement :=
-  let turn := (pos).turn
+def gen_move_evasions_bulk (pos : PositionAux) (turn : Color) (king_pos : Square) (turn_bb : BitBoard) (non_king_turn : BitBoard) (target_mask : BitBoard) (should_return_check : Bool) : List HintedMovement :=
   let opposite := (turn).opposite
+  let king_opt := some (king_pos)
+  let pinned_bb := compute_pinned_bb (pos) (turn) (turn)
+  let step1_cands := (king_step_bb (target_mask) &&& non_king_turn)
   (
-  if (!((pawn_bb).isEmpty)) then
-    let sources := (pawn_power (opposite) (dest) &&& pawn_bb)
-    (IntoList.toIterList (sources)).flatMap (fun source_pos =>
-      if is_pin_compatible (king_pos) (pinned_bb) (source_pos) (dest) then
-        emit_move_promotions (pos) (turn) (source_pos) (Kind.pawn) (dest) (should_return_check)
-      else
-        [])
+  if (!((step1_cands).isEmpty)) then
+    let pawn_zone := (pawn_step_bb (opposite) (target_mask) &&& step1_cands)
+    (
+    if (!((pawn_zone).isEmpty)) then
+      let pawn_cands := (pawn_zone &&& (pos).kind_bb (Kind.pawn))
+      (IntoList.toIterList (pawn_cands)).flatMap (fun src =>
+        let dst := pawn_advance_sq (turn) (src)
+        if is_pin_compatible (king_pos) (pinned_bb) (src) (dst) then
+          emit_move_promotions (pos) (turn) (src) (Kind.pawn) (dst) (should_return_check)
+        else
+          [])
+    else
+      []
+    ) ++
+(
+    let silver_zone := (silver_step_bb (opposite) (target_mask) &&& step1_cands)
+    (
+    if (!((silver_zone).isEmpty)) then
+      let silver_cands := (silver_zone &&& (pos).kind_bb (Kind.silver))
+      (IntoList.toIterList (silver_cands)).flatMap (fun src =>
+        let dests := restrict_by_pin (king_opt) (pinned_bb) (src) ((silver_power (turn) (src) &&& target_mask))
+        emit_promotable_dests (pos) (turn) (src) (Kind.silver) (Kind.proSilver) (dests) (should_return_check))
+    else
+      []
+    ) ++
+(
+    let gold_zone := (gold_step_bb (opposite) (target_mask) &&& step1_cands)
+    if (!((gold_zone).isEmpty)) then
+      let gold_cands := (gold_zone &&& (pos).goldish)
+      (IntoList.toIterList (gold_cands)).flatMap (fun src =>
+        let dests := restrict_by_pin (king_opt) (pinned_bb) (src) ((gold_power (turn) (src) &&& target_mask))
+        if (!((dests).isEmpty)) then
+          let source_kind := (pos).must_get_kind (src)
+          emit_unpromotable_dests (pos) (turn) (src) (source_kind) (dests) (should_return_check)
+        else
+          [])
+    else
+      []
+    )
+    )
   else
     []
   ) ++
 (
+  let knight_zone := (knight_step_bb (opposite) (target_mask) &&& non_king_turn)
   (
-  if (!((silver_bb).isEmpty)) then
-    let sources := (silver_power (opposite) (dest) &&& silver_bb)
-    (IntoList.toIterList (sources)).flatMap (fun source_pos =>
-      if is_pin_compatible (king_pos) (pinned_bb) (source_pos) (dest) then
-        emit_move_promotions (pos) (turn) (source_pos) (Kind.silver) (dest) (should_return_check)
-      else
-        [])
-  else
-    []
-  ) ++
-(
-  (
-  if (!((goldish_bb).isEmpty)) then
-    let sources := (gold_power (opposite) (dest) &&& goldish_bb)
-    (IntoList.toIterList (sources)).flatMap (fun source_pos =>
-      if is_pin_compatible (king_pos) (pinned_bb) (source_pos) (dest) then
-        let source_kind := (pos).must_get_kind (source_pos)
-        emit_unpromotable_move (pos) (turn) (source_pos) (source_kind) (dest) (should_return_check)
-      else
-        [])
-  else
-    []
-  ) ++
-(
-  (
-  if (!((pro_bishop_bb).isEmpty)) then
-    let sources := (ortho_step_power (dest) &&& pro_bishop_bb)
-    (IntoList.toIterList (sources)).flatMap (fun source_pos =>
-      if is_pin_compatible (king_pos) (pinned_bb) (source_pos) (dest) then
-        emit_unpromotable_move (pos) (turn) (source_pos) (Kind.proBishop) (dest) (should_return_check)
-      else
-        [])
-  else
-    []
-  ) ++
-(
-  (
-  if (!((pro_rook_bb).isEmpty)) then
-    let sources := (diag_step_power (dest) &&& pro_rook_bb)
-    (IntoList.toIterList (sources)).flatMap (fun source_pos =>
-      if is_pin_compatible (king_pos) (pinned_bb) (source_pos) (dest) then
-        emit_unpromotable_move (pos) (turn) (source_pos) (Kind.proRook) (dest) (should_return_check)
-      else
-        [])
+  if (!((knight_zone).isEmpty)) then
+    let knight_cands := (knight_zone &&& (pos).kind_bb (Kind.knight))
+    (IntoList.toIterList (knight_cands)).flatMap (fun src =>
+      let dests := restrict_by_pin (king_opt) (pinned_bb) (src) ((knight_power (turn) (src) &&& target_mask))
+      emit_promotable_dests (pos) (turn) (src) (Kind.knight) (Kind.proKnight) (dests) (should_return_check))
   else
     []
   ) ++
 (
   let occ := (pos).occupied_bb
+  let lance_turn := ((pos).kind_bb (Kind.lance) &&& non_king_turn)
   (
-  if (!((lance_bb).isEmpty)) then
-    let sources := (lance_reachable (occ) (opposite) (dest) &&& lance_bb)
-    (IntoList.toIterList (sources)).flatMap (fun source_pos =>
-      if is_pin_compatible (king_pos) (pinned_bb) (source_pos) (dest) then
-        emit_move_promotions (pos) (turn) (source_pos) (Kind.lance) (dest) (should_return_check)
-      else
-        [])
+  if (!((lance_turn).isEmpty)) then
+    let lance_cands := (lance_turn &&& (target_mask).colMaskBb)
+    (IntoList.toIterList (lance_cands)).flatMap (fun src =>
+      let dests := restrict_by_pin (king_opt) (pinned_bb) (src) ((lance_reachable (occ) (turn) (src) &&& target_mask))
+      emit_promotable_dests (pos) (turn) (src) (Kind.lance) (Kind.proLance) (dests) (should_return_check))
   else
     []
   ) ++
 (
+  let promote_layer := (pos).kind_bb_promote_layer
+  let bishopish_turn := ((pos).bishopish &&& turn_bb)
   (
-  if (!((knight_bb).isEmpty)) then
-    let sources := (knight_power (opposite) (dest) &&& knight_bb)
-    (IntoList.toIterList (sources)).flatMap (fun source_pos =>
-      if is_pin_compatible (king_pos) (pinned_bb) (source_pos) (dest) then
-        emit_move_promotions (pos) (turn) (source_pos) (Kind.knight) (dest) (should_return_check)
-      else
-        [])
+  if (!((bishopish_turn).isEmpty)) then
+    let bishop_bb := (bishopish_turn).andNot (promote_layer)
+    let pro_bishop_bb := (bishopish_turn &&& promote_layer)
+    (
+    (IntoList.toIterList (bishop_bb)).flatMap (fun src =>
+      let dests := restrict_by_pin (king_opt) (pinned_bb) (src) ((bishop_reachable (occ) (src) &&& target_mask))
+      emit_promotable_dests (pos) (turn) (src) (Kind.bishop) (Kind.proBishop) (dests) (should_return_check))
+    ) ++
+(
+    (IntoList.toIterList (pro_bishop_bb)).flatMap (fun src =>
+      let dests := restrict_by_pin (king_opt) (pinned_bb) (src) ((((bishop_reachable (occ) (src) ||| ortho_step_power (src))) &&& target_mask))
+      emit_unpromotable_dests (pos) (turn) (src) (Kind.proBishop) (dests) (should_return_check))
+    )
   else
     []
   ) ++
 (
-  (
-  if (!((bishop_bb).isEmpty)) then
-    let sources := (bishop_reachable (occ) (dest) &&& bishop_bb)
-    (IntoList.toIterList (sources)).flatMap (fun source_pos =>
-      if is_pin_compatible (king_pos) (pinned_bb) (source_pos) (dest) then
-        emit_move_promotions (pos) (turn) (source_pos) (Kind.bishop) (dest) (should_return_check)
-      else
-        [])
-  else
-    []
-  ) ++
+  let rookish_turn := ((pos).rookish &&& turn_bb)
+  if (!((rookish_turn).isEmpty)) then
+    let rook_bb := (rookish_turn).andNot (promote_layer)
+    let pro_rook_bb := (rookish_turn &&& promote_layer)
+    (
+    (IntoList.toIterList (rook_bb)).flatMap (fun src =>
+      let dests := restrict_by_pin (king_opt) (pinned_bb) (src) ((rook_reachable (occ) (src) &&& target_mask))
+      emit_promotable_dests (pos) (turn) (src) (Kind.rook) (Kind.proRook) (dests) (should_return_check))
+    ) ++
 (
-  (
-  if (!((pro_bishop_bb).isEmpty)) then
-    let sources := (bishop_reachable (occ) (dest) &&& pro_bishop_bb)
-    (IntoList.toIterList (sources)).flatMap (fun source_pos =>
-      if is_pin_compatible (king_pos) (pinned_bb) (source_pos) (dest) then
-        emit_unpromotable_move (pos) (turn) (source_pos) (Kind.proBishop) (dest) (should_return_check)
-      else
-        [])
+    (IntoList.toIterList (pro_rook_bb)).flatMap (fun src =>
+      let dests := restrict_by_pin (king_opt) (pinned_bb) (src) ((((rook_reachable (occ) (src) ||| diag_step_power (src))) &&& target_mask))
+      emit_unpromotable_dests (pos) (turn) (src) (Kind.proRook) (dests) (should_return_check))
+    )
   else
     []
-  ) ++
-(
-  (
-  if (!((rook_bb).isEmpty)) then
-    let sources := (rook_reachable (occ) (dest) &&& rook_bb)
-    (IntoList.toIterList (sources)).flatMap (fun source_pos =>
-      if is_pin_compatible (king_pos) (pinned_bb) (source_pos) (dest) then
-        emit_move_promotions (pos) (turn) (source_pos) (Kind.rook) (dest) (should_return_check)
-      else
-        [])
-  else
-    []
-  ) ++
-(
-  if (!((pro_rook_bb).isEmpty)) then
-    let sources := (rook_reachable (occ) (dest) &&& pro_rook_bb)
-    (IntoList.toIterList (sources)).flatMap (fun source_pos =>
-      if is_pin_compatible (king_pos) (pinned_bb) (source_pos) (dest) then
-        emit_unpromotable_move (pos) (turn) (source_pos) (Kind.proRook) (dest) (should_return_check)
-      else
-        [])
-  else
-    []
-  )
-  )
-  )
-  )
-  )
-  )
   )
   )
   )
@@ -357,46 +406,15 @@ def gen_evasions (pos : PositionAux) (att : Attacker) (should_return_check : Boo
       ) ++
 (
       if (!((non_king_turn).isEmpty)) then
-        let between_bb := checker_between (king_pos) ((att).first_pos) ((att).first_kind)
-        let pinned_bb := compute_pinned_bb (pos) (turn) (turn)
-        let promote_layer := (pos).kind_bb_promote_layer
-        let pawn_bb := ((pos).kind_bb (Kind.pawn) &&& turn_bb)
-        let lance_bb := ((pos).kind_bb (Kind.lance) &&& turn_bb)
-        let knight_bb := ((pos).kind_bb (Kind.knight) &&& turn_bb)
-        let silver_bb := ((pos).kind_bb (Kind.silver) &&& turn_bb)
-        let goldish_bb := ((pos).goldish &&& turn_bb)
-        let bishopish_turn := ((pos).bishopish &&& turn_bb)
-        let bishop_bb := (bishopish_turn).andNot (promote_layer)
-        let pro_bishop_bb := (bishopish_turn &&& promote_layer)
-        let rookish_turn := ((pos).rookish &&& turn_bb)
-        let rook_bb := (rookish_turn).andNot (promote_layer)
-        let pro_rook_bb := (rookish_turn &&& promote_layer)
-        (
-        gen_move_evasions_to (pos) (king_pos) (pinned_bb) (pawn_bb) (lance_bb) (knight_bb) (silver_bb) (goldish_bb) (bishop_bb) (pro_bishop_bb) (rook_bb) (pro_rook_bb) ((att).first_pos) (should_return_check)
-        ) ++
-(
-        (IntoList.toIterList (between_bb)).flatMap (fun block_sq =>
-          gen_move_evasions_to (pos) (king_pos) (pinned_bb) (pawn_bb) (lance_bb) (knight_bb) (silver_bb) (goldish_bb) (bishop_bb) (pro_bishop_bb) (rook_bb) (pro_rook_bb) (block_sq) (should_return_check))
-        )
+        let target_mask := (checker_between (king_pos) ((att).first_pos) ((att).first_kind)).withSq ((att).first_pos)
+        gen_move_evasions_bulk (pos) (turn) (king_pos) (turn_bb) (non_king_turn) (target_mask) (should_return_check)
       else
         []
       )
     else
       if (!((non_king_turn).isEmpty)) then
-        let pinned_bb := compute_pinned_bb (pos) (turn) (turn)
-        let promote_layer := (pos).kind_bb_promote_layer
-        let pawn_bb := ((pos).kind_bb (Kind.pawn) &&& turn_bb)
-        let lance_bb := ((pos).kind_bb (Kind.lance) &&& turn_bb)
-        let knight_bb := ((pos).kind_bb (Kind.knight) &&& turn_bb)
-        let silver_bb := ((pos).kind_bb (Kind.silver) &&& turn_bb)
-        let goldish_bb := ((pos).goldish &&& turn_bb)
-        let bishopish_turn := ((pos).bishopish &&& turn_bb)
-        let bishop_bb := (bishopish_turn).andNot (promote_layer)
-        let pro_bishop_bb := (bishopish_turn &&& promote_layer)
-        let rookish_turn := ((pos).rookish &&& turn_bb)
-        let rook_bb := (rookish_turn).andNot (promote_layer)
-        let pro_rook_bb := (rookish_turn &&& promote_layer)
-        gen_move_evasions_to (pos) (king_pos) (pinned_bb) (pawn_bb) (lance_bb) (knight_bb) (silver_bb) (goldish_bb) (bishop_bb) (pro_bishop_bb) (rook_bb) (pro_rook_bb) ((att).first_pos) (should_return_check)
+        let target_mask := (BitBoard.EMPTY).withSq ((att).first_pos)
+        gen_move_evasions_bulk (pos) (turn) (king_pos) (turn_bb) (non_king_turn) (target_mask) (should_return_check)
       else
         []
   else

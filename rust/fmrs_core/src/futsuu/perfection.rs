@@ -18,9 +18,9 @@
 //!   4. Shorter defender-blunder sidelines (`変化余詰` inside `< rem_sh` defender variations)
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicU64, AtomicUsize};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Mutex;
@@ -33,7 +33,7 @@ use crate::futsuu::{
     move_to_movement, FmrsPos, Move, PositionBackend, SearchConfig, SearchResult, Solver,
 };
 use crate::piece::{Color, Kind};
-use crate::position::{position::PositionAux, Movement};
+use crate::position::position::PositionAux;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FlawKind {
@@ -361,8 +361,7 @@ impl BoundedDfPn {
             let mid = lo + (hi - lo) / 2;
             self.work_tt.clear();
             self.active_and.clear();
-            let ((mpn, _), _) =
-                self.search_or(root_or, mid, init_sq, init_kt, 0, BPN_INF, BPN_INF);
+            let ((mpn, _), _) = self.search_or(root_or, mid, init_sq, init_kt, 0, BPN_INF, BPN_INF);
             if self.suspended {
                 break;
             }
@@ -502,18 +501,13 @@ impl BoundedDfPn {
                 if out.len() >= 2_048 {
                     return;
                 }
-                let is_recap_suteai =
-                    was_free_recap && !emv.is_drop() && emv.dest() == mv.dest();
+                let is_recap_suteai = was_free_recap && !emv.is_drop() && emv.dest() == mv.dest();
                 let next_rem = if is_recap_suteai {
                     c_rem.saturating_sub(1)
                 } else {
                     c_rem
                 };
-                let undef_kt = if emv.is_drop() {
-                    emv.hand_ktype()
-                } else {
-                    0
-                };
+                let undef_kt = if emv.is_drop() { emv.hand_ktype() } else { 0 };
                 let eff_sq = if undef_kt != 0 { emv.dest() as u8 } else { 255 };
                 let next_or = and_pos.move_forward(emv);
                 self.extract_witness_or_rec(
@@ -927,17 +921,16 @@ impl BoundedDfPn {
                             let mut allowed = cs;
                             if c.mv.is_drop() {
                                 let kt = c.mv.hand_ktype();
-                                allowed = mkey_with(
-                                    allowed,
-                                    kt,
-                                    (cs.get(kt) + 1).min(max_for_ktype(kt)),
-                                );
+                                allowed =
+                                    mkey_with(allowed, kt, (cs.get(kt) + 1).min(max_for_ktype(kt)));
                             } else if c.cap_koma != 0 && c.strip_kt == 0 {
                                 let cap_kt = c.cap_koma & 7;
-                                allowed = mkey_with(allowed, cap_kt, cs.get(cap_kt).saturating_sub(1));
+                                allowed =
+                                    mkey_with(allowed, cap_kt, cs.get(cap_kt).saturating_sub(1));
                             }
                             for kt in [HI, KA, KI, GI, KE, KY, FU] {
-                                or_max_s = mkey_with(or_max_s, kt, or_max_s.get(kt).min(allowed.get(kt)));
+                                or_max_s =
+                                    mkey_with(or_max_s, kt, or_max_s.get(kt).min(allowed.get(kt)));
                             }
                         }
                         let or_valid_rem = or_valid_rem.max(rem_checks);
@@ -946,7 +939,8 @@ impl BoundedDfPn {
                                 if s_mk.get(kt) == 0 && pos.drop_check(kt) {
                                     or_max_s = mkey_with(or_max_s, kt, 0);
                                 } else {
-                                    or_max_s = mkey_with(or_max_s, kt, or_max_s.get(kt).max(s_mk.get(kt)));
+                                    or_max_s =
+                                        mkey_with(or_max_s, kt, or_max_s.get(kt).max(s_mk.get(kt)));
                                 }
                             }
                         }
@@ -992,8 +986,15 @@ impl BoundedDfPn {
             let cdest = c.mv.dest();
             let c_rem = c.c_rem;
             let free_recap = c.strip_kt != 0;
-            let (pndn, c_cyc) =
-                self.search_and(c_pos_ref, cdest, c_rem, free_recap, depth + 1, c_th_pn, c_th_dn);
+            let (pndn, c_cyc) = self.search_and(
+                c_pos_ref,
+                cdest,
+                c_rem,
+                free_recap,
+                depth + 1,
+                c_th_pn,
+                c_th_dn,
+            );
             child_pndn[best_i] = pndn;
             if pndn.1 == 0 {
                 min_cyc = min_cyc.min(c_cyc);
@@ -1152,7 +1153,11 @@ impl BoundedDfPn {
                     let isq = emv.dest() as u8;
                     let defended = and_pos.self_effect_contains(emv.dest());
                     let init_dn = if !emv.is_drop() {
-                        if defended { 2 } else { 32 }
+                        if defended {
+                            2
+                        } else {
+                            32
+                        }
                     } else if defended {
                         match emv.hand_ktype() {
                             KI => 2,
@@ -1183,11 +1188,7 @@ impl BoundedDfPn {
                             });
                         }
                         BoundedMode::ProveTsume { .. } => {
-                            let undef_drop_kt = if emv.is_drop() {
-                                emv.hand_ktype()
-                            } else {
-                                0
-                            };
+                            let undef_drop_kt = if emv.is_drop() { emv.hand_ktype() } else { 0 };
                             if child_rem == 0 && undef_drop_kt == 0 {
                                 self.store_tt(key, s_mk, g_mk, 0, BPN_INF, 0, true);
                                 return ((BPN_INF, 0), u16::MAX);
@@ -1223,14 +1224,7 @@ impl BoundedDfPn {
                 if c.c_rem == 0 && c.eff_sq == 255 {
                     (BPN_INF, 0)
                 } else {
-                    self.lookup_child(
-                        &c.c_key,
-                        c.c_s_mk,
-                        c.c_g_mk,
-                        c.c_rem,
-                        c.init_pn,
-                        c.init_dn,
-                    )
+                    self.lookup_child(&c.c_key, c.c_s_mk, c.c_g_mk, c.c_rem, c.init_pn, c.init_dn)
                 }
             })
             .collect();
@@ -1471,7 +1465,9 @@ fn all_evasions_constructively_futile(and_pos: &FmrsPos, scratch: &mut TBase) ->
             {
                 return false;
             }
-            if !rep_evs.iter().any(|x| x.is_drop() == em.is_drop() && x.dest() == em.dest() && x.prev_pos == em.prev_pos) {
+            if !rep_evs.iter().any(|x| {
+                x.is_drop() == em.is_drop() && x.dest() == em.dest() && x.prev_pos == em.prev_pos
+            }) {
                 if em.is_drop() && rep_evs.iter().any(|x| x.is_drop() && x.dest() == em.dest()) {
                     continue;
                 }
@@ -1597,7 +1593,11 @@ fn backend_to_sfen<P: PositionBackend>(pos: &P) -> String {
             s.push((b'0' + empty) as char);
         }
     }
-    s.push_str(if pos.turn() == Turn::Sente { " b " } else { " w " });
+    s.push_str(if pos.turn() == Turn::Sente {
+        " b "
+    } else {
+        " w "
+    });
     let sm = pos.mkey(Turn::Sente);
     let gm = pos.mkey(Turn::Gote);
     if sm.is_empty() && gm.is_empty() {
@@ -1676,9 +1676,14 @@ pub(crate) fn refine_short_tsume_pv_if_needed<P: PositionBackend>(
         if let Some(csh) = clean_opt {
             let mut witnesses = HashMap::new();
             bnd.extract_witness_map(&froot, csh, None, root_tn, &mut witnesses);
-            if let Some(w_pv) =
-                extract_witness_line(&froot, root_tn, csh as usize, &witnesses, true, &mut scratch)
-            {
+            if let Some(w_pv) = extract_witness_line(
+                &froot,
+                root_tn,
+                csh as usize,
+                &witnesses,
+                true,
+                &mut scratch,
+            ) {
                 if let Some((clean_pv, c_eff)) =
                     validate_and_measure_mate_line(&froot, &w_pv, &mut scratch)
                 {
@@ -1749,7 +1754,12 @@ pub(crate) fn refine_short_tsume_pv_if_needed<P: PositionBackend>(
                     let mut witnesses = HashMap::new();
                     bnd.extract_witness_map(&froot, steps, None, root_tn, &mut witnesses);
                     let Some(line) = extract_witness_line(
-                        &froot, root_tn, steps as usize, &witnesses, false, &mut scratch,
+                        &froot,
+                        root_tn,
+                        steps as usize,
+                        &witnesses,
+                        false,
+                        &mut scratch,
                     ) else {
                         continue;
                     };
@@ -2003,244 +2013,177 @@ pub fn resolve_alt_check_sound(
                     continue;
                 }
 
-            // Fast exact PV-convergence check (`0`-ply at `rem_sh - 2` or `2`-ply at `rem_sh - 4`):
-            // Avoids re-solving the entire remaining main line from scratch on convergent drops (`e.g. R*6b -> R*3b -> 6b3b+`)
-            // while still verifying via `BoundedDfPn` that NO shorter `< rem_sh - 2` mate exists!
-            let def_tn = root_tn.flip();
-            let mut conv_pv_pair: Option<Vec<Move>> = None;
-            if pv_or_states.contains(&(
-                slot.next_or.zkey(),
-                slot.next_or.mkey(root_tn),
-                slot.next_or.mkey(def_tn),
-                rem_sh - 2,
-            )) {
-                conv_pv_pair = Some(Vec::new());
-            } else if rem_sh >= 5 {
-                scratch_tb.clear();
-                let c0_list = slot.next_or.generate_check(scratch_tb);
-                'find_conv: for it0 in &c0_list {
-                    for m0 in it0.all_moves() {
-                        let after_m0 = slot.next_or.move_forward(m0);
-                        scratch_tb.clear();
-                        let (evs2, _, _) = after_m0.generate_evasion(scratch_tb);
-                        if !evs2.is_empty() {
-                            let mut first_e2 = None;
-                            let mut all_in_pv = true;
-                            for ev2 in &evs2 {
-                                for emv2 in ev2.all_moves() {
-                                    if first_e2.is_none() {
-                                        first_e2 = Some(emv2);
+                // Fast exact PV-convergence check (`0`-ply at `rem_sh - 2` or `2`-ply at `rem_sh - 4`):
+                // Avoids re-solving the entire remaining main line from scratch on convergent drops (`e.g. R*6b -> R*3b -> 6b3b+`)
+                // while still verifying via `BoundedDfPn` that NO shorter `< rem_sh - 2` mate exists!
+                let def_tn = root_tn.flip();
+                let mut conv_pv_pair: Option<Vec<Move>> = None;
+                if pv_or_states.contains(&(
+                    slot.next_or.zkey(),
+                    slot.next_or.mkey(root_tn),
+                    slot.next_or.mkey(def_tn),
+                    rem_sh - 2,
+                )) {
+                    conv_pv_pair = Some(Vec::new());
+                } else if rem_sh >= 5 {
+                    scratch_tb.clear();
+                    let c0_list = slot.next_or.generate_check(scratch_tb);
+                    'find_conv: for it0 in &c0_list {
+                        for m0 in it0.all_moves() {
+                            let after_m0 = slot.next_or.move_forward(m0);
+                            scratch_tb.clear();
+                            let (evs2, _, _) = after_m0.generate_evasion(scratch_tb);
+                            if !evs2.is_empty() {
+                                let mut first_e2 = None;
+                                let mut all_in_pv = true;
+                                for ev2 in &evs2 {
+                                    for emv2 in ev2.all_moves() {
+                                        if first_e2.is_none() {
+                                            first_e2 = Some(emv2);
+                                        }
+                                        let or4 = after_m0.move_forward(emv2);
+                                        if !pv_or_states.contains(&(
+                                            or4.zkey(),
+                                            or4.mkey(root_tn),
+                                            or4.mkey(def_tn),
+                                            rem_sh - 4,
+                                        )) {
+                                            all_in_pv = false;
+                                            break;
+                                        }
                                     }
-                                    let or4 = after_m0.move_forward(emv2);
-                                    if !pv_or_states.contains(&(
-                                        or4.zkey(),
-                                        or4.mkey(root_tn),
-                                        or4.mkey(def_tn),
-                                        rem_sh - 4,
-                                    )) {
-                                        all_in_pv = false;
+                                    if !all_in_pv {
                                         break;
                                     }
                                 }
-                                if !all_in_pv {
-                                    break;
+                                if all_in_pv {
+                                    conv_pv_pair = Some(vec![m0, first_e2.unwrap()]);
+                                    break 'find_conv;
                                 }
                             }
-                            if all_in_pv {
-                                conv_pv_pair = Some(vec![m0, first_e2.unwrap()]);
-                                break 'find_conv;
-                            }
                         }
                     }
                 }
-            }
-            if let Some(cpv) = conv_pv_pair {
-                if rem_sh < 5 {
-                    slot.solved = Some(EvSolved {
-                        emv: slot.emv,
-                        is_king_or_cap: slot.is_king_or_cap,
-                        std_br_sh: rem_sh - 2,
-                        std_red: false,
-                        min_any_sh: rem_sh - 2,
-                        nouse2: 0,
-                        pv: cpv,
-                        extra_witnesses: HashMap::new(),
-                    });
-                    continue;
-                }
-                let (any4_opt, a_nodes) = bounded.prove_tsume_mate_within(
-                    &slot.next_or,
-                    rem_sh - 4,
-                    slot.init_undef_drop,
-                    false,
-                    eff_max_b.min(8_192),
-                );
-                *nodes_acc += a_nodes;
-                if let Some(ash) = any4_opt {
-                    let mut extra_witnesses = HashMap::new();
-                    bounded.extract_witness_map(
-                        &slot.next_or,
-                        ash,
-                        slot.init_undef_drop,
-                        root_tn,
-                        &mut extra_witnesses,
-                    );
-                    slot.solved = Some(EvSolved {
-                        emv: slot.emv,
-                        is_king_or_cap: slot.is_king_or_cap,
-                        std_br_sh: rem_sh - 2,
-                        std_red: false,
-                        min_any_sh: ash,
-                        nouse2: 0,
-                        pv: cpv,
-                        extra_witnesses,
-                    });
-                    continue;
-                }
-                let ok_conv = if require_exact_disproof {
-                    let (dis4, b_nodes) = bounded.disprove_within(
+                if let Some(cpv) = conv_pv_pair {
+                    if rem_sh < 5 {
+                        slot.solved = Some(EvSolved {
+                            emv: slot.emv,
+                            is_king_or_cap: slot.is_king_or_cap,
+                            std_br_sh: rem_sh - 2,
+                            std_red: false,
+                            min_any_sh: rem_sh - 2,
+                            nouse2: 0,
+                            pv: cpv,
+                            extra_witnesses: HashMap::new(),
+                        });
+                        continue;
+                    }
+                    let (any4_opt, a_nodes) = bounded.prove_tsume_mate_within(
                         &slot.next_or,
                         rem_sh - 4,
-                        slot.init_inter_sq,
-                        eff_max_b,
+                        slot.init_undef_drop,
+                        false,
+                        eff_max_b.min(8_192),
                     );
-                    *nodes_acc += b_nodes;
-                    dis4 == Some(true)
-                } else {
-                    true
-                };
-                if ok_conv {
-                    slot.solved = Some(EvSolved {
-                        emv: slot.emv,
-                        is_king_or_cap: slot.is_king_or_cap,
-                        std_br_sh: rem_sh - 2,
-                        std_red: false,
-                        min_any_sh: rem_sh - 2,
-                        nouse2: 0,
-                        pv: cpv,
-                        extra_witnesses: HashMap::new(),
-                    });
-                    continue;
-                }
-            }
-
-            // Fast depth-bounded disproof on King moves / checker captures (`never 無駄合`) at small/medium `rem_sh`!
-            if slot.is_king_or_cap && rem_sh <= 15 {
-                let (dis_opt, b_nodes) = bounded.disprove_within(
-                    &slot.next_or,
-                    rem_sh - 2,
-                    255,
-                    b.min(4_096),
-                );
-                *nodes_acc += b_nodes;
-                if dis_opt == Some(true) {
-                    return Ok(AltResolved::Refuted {
-                        escaping_ev: Some(slot.emv),
-                        used_hint: slot.from_hint,
-                    });
-                }
-            }
-
-            sub_solver.set_node_limit(Some(b));
-            let mut sub_res = sub_solver.solve_unbounded_pn(&slot.next_or);
-            *nodes_acc += sub_res.nodes;
-            // Never discard an already-proven `pn == 0` mate just because `make_tree` / `bns_plus`
-            // hit `node_limit` right after `bn_search_or` proved mate at the final tier:
-            if is_final_tier && sub_res.mate == Some(true) && sub_solver.is_suspended() && !sub_res.error {
-                sub_solver.set_node_limit(Some(b.saturating_add((b / 2).max(65_536))));
-                sub_res = sub_solver.solve_unbounded_pn(&slot.next_or);
-                *nodes_acc += sub_res.nodes;
-            }
-
-            match sub_res.mate {
-                Some(false) if !sub_solver.is_suspended() && !sub_res.error => {
-                    return Ok(AltResolved::Refuted {
-                        escaping_ev: Some(slot.emv),
-                        used_hint: slot.from_hint,
-                    });
-                }
-                Some(true) if !sub_solver.is_suspended() && !sub_res.error => {
-                    let mut std_br_sh = sub_res.mate_steps;
-                    let mut std_red = sub_res.redundant;
-                    let mut min_any_sh = sub_res.mate_steps;
-                    let mut extra_witnesses: HashMap<(u64, MKey), Move> = HashMap::new();
-                    if std_br_sh < rem_sh.saturating_sub(2) {
-                        if let (Some(ash), a_nodes) = bounded.prove_tsume_mate_within(
+                    *nodes_acc += a_nodes;
+                    if let Some(ash) = any4_opt {
+                        let mut extra_witnesses = HashMap::new();
+                        bounded.extract_witness_map(
+                            &slot.next_or,
+                            ash,
+                            slot.init_undef_drop,
+                            root_tn,
+                            &mut extra_witnesses,
+                        );
+                        slot.solved = Some(EvSolved {
+                            emv: slot.emv,
+                            is_king_or_cap: slot.is_king_or_cap,
+                            std_br_sh: rem_sh - 2,
+                            std_red: false,
+                            min_any_sh: ash,
+                            nouse2: 0,
+                            pv: cpv,
+                            extra_witnesses,
+                        });
+                        continue;
+                    }
+                    let ok_conv = if require_exact_disproof {
+                        let (dis4, b_nodes) = bounded.disprove_within(
                             &slot.next_or,
                             rem_sh - 4,
-                            slot.init_undef_drop,
-                            false,
-                            eff_max_b.min(4_096),
-                        ) {
-                            *nodes_acc += a_nodes;
-                            min_any_sh = min_any_sh.min(ash);
-                            bounded.extract_witness_map(
-                                &slot.next_or,
-                                ash,
-                                slot.init_undef_drop,
-                                root_tn,
-                                &mut extra_witnesses,
-                            );
-                        } else {
-                            let mut vis = HashSet::new();
-                            extract_mate_witness_from_tb(
-                                sub_solver.tbase_mut(),
-                                &slot.next_or,
-                                root_tn,
-                                &mut extra_witnesses,
-                                &mut vis,
-                            );
-                        }
-                    }
-                    let nouse2 = if std_red {
-                        unused_atk_pieces_effective(&slot.next_or, &sub_res.pv, root_tn).max(1)
+                            slot.init_inter_sq,
+                            eff_max_b,
+                        );
+                        *nodes_acc += b_nodes;
+                        dis4 == Some(true)
                     } else {
-                        0
+                        true
                     };
+                    if ok_conv {
+                        slot.solved = Some(EvSolved {
+                            emv: slot.emv,
+                            is_king_or_cap: slot.is_king_or_cap,
+                            std_br_sh: rem_sh - 2,
+                            std_red: false,
+                            min_any_sh: rem_sh - 2,
+                            nouse2: 0,
+                            pv: cpv,
+                            extra_witnesses: HashMap::new(),
+                        });
+                        continue;
+                    }
+                }
 
-                    if std_br_sh >= rem_sh - 2 {
-                        let shadow_probe_b = eff_max_b.min(8_192);
-                        // 1. Check for any shadowed `< rem_sh - 2` (`<= rem_sh - 4`) EarlyShortcut (clean or redundant)!
-                        if rem_sh >= 5 {
-                            let (mut any4_opt, a_nodes) = bounded.prove_tsume_mate_within(
+                // Fast depth-bounded disproof on King moves / checker captures (`never 無駄合`) at small/medium `rem_sh`!
+                if slot.is_king_or_cap && rem_sh <= 15 {
+                    let (dis_opt, b_nodes) =
+                        bounded.disprove_within(&slot.next_or, rem_sh - 2, 255, b.min(4_096));
+                    *nodes_acc += b_nodes;
+                    if dis_opt == Some(true) {
+                        return Ok(AltResolved::Refuted {
+                            escaping_ev: Some(slot.emv),
+                            used_hint: slot.from_hint,
+                        });
+                    }
+                }
+
+                sub_solver.set_node_limit(Some(b));
+                let mut sub_res = sub_solver.solve_unbounded_pn(&slot.next_or);
+                *nodes_acc += sub_res.nodes;
+                // Never discard an already-proven `pn == 0` mate just because `make_tree` / `bns_plus`
+                // hit `node_limit` right after `bn_search_or` proved mate at the final tier:
+                if is_final_tier
+                    && sub_res.mate == Some(true)
+                    && sub_solver.is_suspended()
+                    && !sub_res.error
+                {
+                    sub_solver.set_node_limit(Some(b.saturating_add((b / 2).max(65_536))));
+                    sub_res = sub_solver.solve_unbounded_pn(&slot.next_or);
+                    *nodes_acc += sub_res.nodes;
+                }
+
+                match sub_res.mate {
+                    Some(false) if !sub_solver.is_suspended() && !sub_res.error => {
+                        return Ok(AltResolved::Refuted {
+                            escaping_ev: Some(slot.emv),
+                            used_hint: slot.from_hint,
+                        });
+                    }
+                    Some(true) if !sub_solver.is_suspended() && !sub_res.error => {
+                        let mut std_br_sh = sub_res.mate_steps;
+                        let mut std_red = sub_res.redundant;
+                        let mut min_any_sh = sub_res.mate_steps;
+                        let mut extra_witnesses: HashMap<(u64, MKey), Move> = HashMap::new();
+                        if std_br_sh < rem_sh.saturating_sub(2) {
+                            if let (Some(ash), a_nodes) = bounded.prove_tsume_mate_within(
                                 &slot.next_or,
                                 rem_sh - 4,
                                 slot.init_undef_drop,
                                 false,
-                                shadow_probe_b,
-                            );
-                            *nodes_acc += a_nodes;
-                            if any4_opt.is_none() && require_exact_disproof {
-                                let (dis4, d4_nodes) = bounded.disprove_within(
-                                    &slot.next_or,
-                                    rem_sh - 4,
-                                    slot.init_inter_sq,
-                                    eff_max_b,
-                                );
-                                *nodes_acc += d4_nodes;
-                                if dis4 == Some(false) && eff_max_b > shadow_probe_b {
-                                    // `DisproveNoStall` found a `<= rem_sh - 4` no-stall mate path;
-                                    // retry constructive Tsume mate proof with full `eff_max_b` budget.
-                                    let (full_any4, fa_nodes) = bounded.prove_tsume_mate_within(
-                                        &slot.next_or,
-                                        rem_sh - 4,
-                                        slot.init_undef_drop,
-                                        false,
-                                        eff_max_b,
-                                    );
-                                    *nodes_acc += fa_nodes;
-                                    any4_opt = full_any4;
-                                }
-                                if any4_opt.is_none() && dis4 != Some(true) {
-                                    if is_final_tier {
-                                        return Err(());
-                                    }
-                                    phase_all_solved = false;
-                                    continue;
-                                }
-                            }
-                            if let Some(ash) = any4_opt {
-                                min_any_sh = ash;
+                                eff_max_b.min(4_096),
+                            ) {
+                                *nodes_acc += a_nodes;
+                                min_any_sh = min_any_sh.min(ash);
                                 bounded.extract_witness_map(
                                     &slot.next_or,
                                     ash,
@@ -2248,179 +2191,252 @@ pub fn resolve_alt_check_sound(
                                     root_tn,
                                     &mut extra_witnesses,
                                 );
+                            } else {
+                                let mut vis = HashSet::new();
+                                extract_mate_witness_from_tb(
+                                    sub_solver.tbase_mut(),
+                                    &slot.next_or,
+                                    root_tn,
+                                    &mut extra_witnesses,
+                                    &mut vis,
+                                );
+                            }
+                        }
+                        let nouse2 = if std_red {
+                            unused_atk_pieces_effective(&slot.next_or, &sub_res.pv, root_tn).max(1)
+                        } else {
+                            0
+                        };
+
+                        if std_br_sh >= rem_sh - 2 {
+                            let shadow_probe_b = eff_max_b.min(8_192);
+                            // 1. Check for any shadowed `< rem_sh - 2` (`<= rem_sh - 4`) EarlyShortcut (clean or redundant)!
+                            if rem_sh >= 5 {
+                                let (mut any4_opt, a_nodes) = bounded.prove_tsume_mate_within(
+                                    &slot.next_or,
+                                    rem_sh - 4,
+                                    slot.init_undef_drop,
+                                    false,
+                                    shadow_probe_b,
+                                );
+                                *nodes_acc += a_nodes;
+                                if any4_opt.is_none() && require_exact_disproof {
+                                    let (dis4, d4_nodes) = bounded.disprove_within(
+                                        &slot.next_or,
+                                        rem_sh - 4,
+                                        slot.init_inter_sq,
+                                        eff_max_b,
+                                    );
+                                    *nodes_acc += d4_nodes;
+                                    if dis4 == Some(false) && eff_max_b > shadow_probe_b {
+                                        // `DisproveNoStall` found a `<= rem_sh - 4` no-stall mate path;
+                                        // retry constructive Tsume mate proof with full `eff_max_b` budget.
+                                        let (full_any4, fa_nodes) = bounded
+                                            .prove_tsume_mate_within(
+                                                &slot.next_or,
+                                                rem_sh - 4,
+                                                slot.init_undef_drop,
+                                                false,
+                                                eff_max_b,
+                                            );
+                                        *nodes_acc += fa_nodes;
+                                        any4_opt = full_any4;
+                                    }
+                                    if any4_opt.is_none() && dis4 != Some(true) {
+                                        if is_final_tier {
+                                            return Err(());
+                                        }
+                                        phase_all_solved = false;
+                                        continue;
+                                    }
+                                }
+                                if let Some(ash) = any4_opt {
+                                    min_any_sh = ash;
+                                    bounded.extract_witness_map(
+                                        &slot.next_or,
+                                        ash,
+                                        slot.init_undef_drop,
+                                        root_tn,
+                                        &mut extra_witnesses,
+                                    );
+                                }
+                            }
+
+                            // 2. If `std_red` OR `std_br_sh >= rem_sh`, check if a shadowed CLEAN mate `<= rem_sh - 2` exists!
+                            if (std_red || std_br_sh >= rem_sh) && min_any_sh >= rem_sh - 2 {
+                                let (mut clean2_opt, c2_nodes) = bounded.prove_tsume_mate_within(
+                                    &slot.next_or,
+                                    rem_sh - 2,
+                                    slot.init_undef_drop,
+                                    true,
+                                    shadow_probe_b,
+                                );
+                                *nodes_acc += c2_nodes;
+                                let clean2_suspended = bounded.suspended;
+                                if clean2_opt.is_none()
+                                    && std_br_sh >= rem_sh
+                                    && slot.is_king_or_cap
+                                {
+                                    if !require_exact_disproof {
+                                        return Ok(AltResolved::Refuted {
+                                            escaping_ev: None,
+                                            used_hint: slot.from_hint,
+                                        });
+                                    }
+                                    let (dis2, b2_nodes) = bounded.disprove_within(
+                                        &slot.next_or,
+                                        rem_sh - 2,
+                                        255,
+                                        eff_max_b,
+                                    );
+                                    *nodes_acc += b2_nodes;
+                                    if dis2 == Some(true) {
+                                        return Ok(AltResolved::Refuted {
+                                            escaping_ev: Some(slot.emv),
+                                            used_hint: slot.from_hint,
+                                        });
+                                    }
+                                    if dis2 == Some(false) && eff_max_b > shadow_probe_b {
+                                        let (full_clean2, fc_nodes) = bounded
+                                            .prove_tsume_mate_within(
+                                                &slot.next_or,
+                                                rem_sh - 2,
+                                                slot.init_undef_drop,
+                                                true,
+                                                eff_max_b,
+                                            );
+                                        *nodes_acc += fc_nodes;
+                                        clean2_opt = full_clean2;
+                                    }
+                                    if clean2_opt.is_none() {
+                                        if is_final_tier {
+                                            return Err(());
+                                        }
+                                        phase_all_solved = false;
+                                        continue;
+                                    }
+                                } else if clean2_opt.is_none()
+                                    && std_red
+                                    && require_exact_disproof
+                                    && clean2_suspended
+                                {
+                                    if eff_max_b > shadow_probe_b {
+                                        let (full_clean2, fc_nodes) = bounded
+                                            .prove_tsume_mate_within(
+                                                &slot.next_or,
+                                                rem_sh - 2,
+                                                slot.init_undef_drop,
+                                                true,
+                                                eff_max_b,
+                                            );
+                                        *nodes_acc += fc_nodes;
+                                        clean2_opt = full_clean2;
+                                    }
+                                    if clean2_opt.is_none() && bounded.suspended {
+                                        if is_final_tier {
+                                            return Err(());
+                                        }
+                                        phase_all_solved = false;
+                                        continue;
+                                    }
+                                }
+                                if let Some(csh) = clean2_opt {
+                                    std_br_sh = csh;
+                                    std_red = false;
+                                    min_any_sh = min_any_sh.min(csh);
+                                    bounded.extract_witness_map(
+                                        &slot.next_or,
+                                        csh,
+                                        slot.init_undef_drop,
+                                        root_tn,
+                                        &mut extra_witnesses,
+                                    );
+                                }
                             }
                         }
 
-                        // 2. If `std_red` OR `std_br_sh >= rem_sh`, check if a shadowed CLEAN mate `<= rem_sh - 2` exists!
-                        if (std_red || std_br_sh >= rem_sh) && min_any_sh >= rem_sh - 2 {
-                            let (mut clean2_opt, c2_nodes) = bounded.prove_tsume_mate_within(
+                        slot.solved = Some(EvSolved {
+                            emv: slot.emv,
+                            is_king_or_cap: slot.is_king_or_cap,
+                            std_br_sh,
+                            std_red,
+                            min_any_sh,
+                            nouse2,
+                            pv: sub_res.pv,
+                            extra_witnesses,
+                        });
+                    }
+                    _ => {
+                        // `sub_solver` suspended at `b` (or errored): attempt exact depth-bounded disproof
+                        // when `rem_sh <= 15` or when `require_exact_disproof` is enabled.
+                        if rem_sh <= 15 || require_exact_disproof {
+                            let dis_b = if require_exact_disproof {
+                                b
+                            } else {
+                                b.min(4_096)
+                            };
+                            let (dis_opt, b_nodes) = bounded.disprove_within(
                                 &slot.next_or,
                                 rem_sh - 2,
-                                slot.init_undef_drop,
-                                true,
-                                shadow_probe_b,
+                                slot.init_inter_sq,
+                                dis_b,
                             );
-                            *nodes_acc += c2_nodes;
-                            let clean2_suspended = bounded.suspended;
-                            if clean2_opt.is_none() && std_br_sh >= rem_sh && slot.is_king_or_cap {
-                                if !require_exact_disproof {
-                                    return Ok(AltResolved::Refuted {
-                                        escaping_ev: None,
-                                        used_hint: slot.from_hint,
-                                    });
-                                }
-                                let (dis2, b2_nodes) = bounded.disprove_within(
-                                    &slot.next_or,
-                                    rem_sh - 2,
-                                    255,
-                                    eff_max_b,
-                                );
-                                *nodes_acc += b2_nodes;
-                                if dis2 == Some(true) {
-                                    return Ok(AltResolved::Refuted {
-                                        escaping_ev: Some(slot.emv),
-                                        used_hint: slot.from_hint,
-                                    });
-                                }
-                                if dis2 == Some(false) && eff_max_b > shadow_probe_b {
-                                    let (full_clean2, fc_nodes) = bounded.prove_tsume_mate_within(
-                                        &slot.next_or,
-                                        rem_sh - 2,
-                                        slot.init_undef_drop,
-                                        true,
-                                        eff_max_b,
-                                    );
-                                    *nodes_acc += fc_nodes;
-                                    clean2_opt = full_clean2;
-                                }
-                                if clean2_opt.is_none() {
-                                    if is_final_tier {
-                                        return Err(());
-                                    }
-                                    phase_all_solved = false;
-                                    continue;
-                                }
-                            } else if clean2_opt.is_none()
-                                && std_red
-                                && require_exact_disproof
-                                && clean2_suspended
-                            {
-                                if eff_max_b > shadow_probe_b {
-                                    let (full_clean2, fc_nodes) = bounded.prove_tsume_mate_within(
-                                        &slot.next_or,
-                                        rem_sh - 2,
-                                        slot.init_undef_drop,
-                                        true,
-                                        eff_max_b,
-                                    );
-                                    *nodes_acc += fc_nodes;
-                                    clean2_opt = full_clean2;
-                                }
-                                if clean2_opt.is_none() && bounded.suspended {
-                                    if is_final_tier {
-                                        return Err(());
-                                    }
-                                    phase_all_solved = false;
-                                    continue;
-                                }
+                            *nodes_acc += b_nodes;
+                            if dis_opt == Some(true) {
+                                return Ok(AltResolved::Refuted {
+                                    escaping_ev: Some(slot.emv),
+                                    used_hint: slot.from_hint,
+                                });
                             }
-                            if let Some(csh) = clean2_opt {
-                                std_br_sh = csh;
-                                std_red = false;
-                                min_any_sh = min_any_sh.min(csh);
+                        }
+                        if require_exact_disproof && is_final_tier && rem_sh >= 5 {
+                            let (any4, r_nodes) = bounded.prove_tsume_mate_within(
+                                &slot.next_or,
+                                rem_sh - 4,
+                                slot.init_undef_drop,
+                                false,
+                                b.min(32_768),
+                            );
+                            *nodes_acc += r_nodes;
+                            if let Some(rsh4) = any4 {
+                                let mut extra_witnesses = HashMap::new();
                                 bounded.extract_witness_map(
                                     &slot.next_or,
-                                    csh,
+                                    rsh4,
                                     slot.init_undef_drop,
                                     root_tn,
                                     &mut extra_witnesses,
                                 );
+                                slot.solved = Some(EvSolved {
+                                    emv: slot.emv,
+                                    is_king_or_cap: slot.is_king_or_cap,
+                                    std_br_sh: rsh4,
+                                    std_red: true,
+                                    min_any_sh: rsh4,
+                                    nouse2: 1,
+                                    pv: Vec::new(),
+                                    extra_witnesses,
+                                });
+                                continue;
                             }
                         }
-                    }
-
-                    slot.solved = Some(EvSolved {
-                        emv: slot.emv,
-                        is_king_or_cap: slot.is_king_or_cap,
-                        std_br_sh,
-                        std_red,
-                        min_any_sh,
-                        nouse2,
-                        pv: sub_res.pv,
-                        extra_witnesses,
-                    });
-                }
-                _ => {
-                    // `sub_solver` suspended at `b` (or errored): attempt exact depth-bounded disproof
-                    // when `rem_sh <= 15` or when `require_exact_disproof` is enabled.
-                    if rem_sh <= 15 || require_exact_disproof {
-                        let dis_b = if require_exact_disproof {
-                            b
-                        } else {
-                            b.min(4_096)
-                        };
-                        let (dis_opt, b_nodes) = bounded.disprove_within(
-                            &slot.next_or,
-                            rem_sh - 2,
-                            slot.init_inter_sq,
-                            dis_b,
-                        );
-                        *nodes_acc += b_nodes;
-                        if dis_opt == Some(true) {
+                        if is_final_tier {
+                            if require_exact_disproof
+                                || bounded
+                                    .abort_flag
+                                    .as_ref()
+                                    .is_some_and(|f| f.load(Ordering::Relaxed))
+                            {
+                                return Err(());
+                            }
                             return Ok(AltResolved::Refuted {
-                                escaping_ev: Some(slot.emv),
-                                used_hint: slot.from_hint,
+                                escaping_ev: None,
+                                used_hint: false,
                             });
                         }
+                        phase_all_solved = false;
                     }
-                    if require_exact_disproof && is_final_tier && rem_sh >= 5 {
-                        let (any4, r_nodes) = bounded.prove_tsume_mate_within(
-                            &slot.next_or,
-                            rem_sh - 4,
-                            slot.init_undef_drop,
-                            false,
-                            b.min(32_768),
-                        );
-                        *nodes_acc += r_nodes;
-                        if let Some(rsh4) = any4 {
-                            let mut extra_witnesses = HashMap::new();
-                            bounded.extract_witness_map(
-                                &slot.next_or,
-                                rsh4,
-                                slot.init_undef_drop,
-                                root_tn,
-                                &mut extra_witnesses,
-                            );
-                            slot.solved = Some(EvSolved {
-                                emv: slot.emv,
-                                is_king_or_cap: slot.is_king_or_cap,
-                                std_br_sh: rsh4,
-                                std_red: true,
-                                min_any_sh: rsh4,
-                                nouse2: 1,
-                                pv: Vec::new(),
-                                extra_witnesses,
-                            });
-                            continue;
-                        }
-                    }
-                    if is_final_tier {
-                        if require_exact_disproof
-                            || bounded
-                                .abort_flag
-                                .as_ref()
-                                .is_some_and(|f| f.load(Ordering::Relaxed))
-                        {
-                            return Err(());
-                        }
-                        return Ok(AltResolved::Refuted {
-                            escaping_ev: None,
-                            used_hint: false,
-                        });
-                    }
-                    phase_all_solved = false;
                 }
-            }
             }
 
             if phase_all_solved {
@@ -2852,13 +2868,12 @@ pub fn stabilize_main_line_pv(
                                             let or2 = st.move_forward(e3);
                                             let a2 = or2.mkey(root_tn);
                                             let d2 = or2.mkey(def_tn);
-                                            let dom = pv_or_dom.get(&or2.zkey()).is_some_and(
-                                                |ents| {
+                                            let dom =
+                                                pv_or_dom.get(&or2.zkey()).is_some_and(|ents| {
                                                     ents.iter().any(|&(pa, pd, _)| {
                                                         a2.ge_all(pa) && pd.ge_all(d2)
                                                     })
-                                                },
-                                            );
+                                                });
                                             if !dom {
                                                 all_dom = false;
                                                 break;
@@ -2983,9 +2998,8 @@ pub fn stabilize_main_line_pv(
                         let mut true_steps = r2.mate_steps;
                         if true_steps > rem_next && !cur_is_futile && rem_next <= 11 {
                             let bnd = lazy_bounded.get_or_insert_with(BoundedDfPn::new);
-                            let (any_le_rem, an) = bnd.prove_tsume_mate_within(
-                                &next_or, rem_next, init_ud, false, 4_096,
-                            );
+                            let (any_le_rem, an) = bnd
+                                .prove_tsume_mate_within(&next_or, rem_next, init_ud, false, 4_096);
                             *solve_nodes_acc += an;
                             if let Some(ash) = any_le_rem {
                                 if ash < rem_next || rem_next <= 3 || emv.is_drop() {
@@ -3020,9 +3034,8 @@ pub fn stabilize_main_line_pv(
                         }
                         let bnd = lazy_bounded.get_or_insert_with(BoundedDfPn::new);
                         if !cur_is_futile {
-                            let (any_le, an) = bnd.prove_tsume_mate_within(
-                                &next_or, rem_next, init_ud, false, 4_096,
-                            );
+                            let (any_le, an) = bnd
+                                .prove_tsume_mate_within(&next_or, rem_next, init_ud, false, 4_096);
                             *solve_nodes_acc += an;
                             if let Some(ash) = any_le {
                                 // By Tsume-Shogi Rules Art. 5:
@@ -3195,21 +3208,15 @@ pub fn stabilize_main_line_pv(
         let bnd = lazy_bounded.get_or_insert_with(BoundedDfPn::new);
         bnd.clear_for_root();
         let probe_cap = res.mate_steps.saturating_add(2).min(15);
-        let (clean_opt, b_nodes) =
-            bnd.prove_tsume_mate_within(root, probe_cap, None, true, 8_192);
+        let (clean_opt, b_nodes) = bnd.prove_tsume_mate_within(root, probe_cap, None, true, 8_192);
         *solve_nodes_acc += b_nodes;
         if let Some(csh) = clean_opt {
             if csh <= res.mate_steps {
                 let mut witnesses = HashMap::new();
                 bnd.extract_witness_map(root, csh, None, root_tn, &mut witnesses);
-                if let Some(w_pv) = extract_witness_line(
-                    root,
-                    root_tn,
-                    csh as usize,
-                    &witnesses,
-                    true,
-                    scratch_tb,
-                ) {
+                if let Some(w_pv) =
+                    extract_witness_line(root, root_tn, csh as usize, &witnesses, true, scratch_tb)
+                {
                     if let Some((clean_pv, c_eff)) =
                         validate_and_measure_mate_line(root, &w_pv, scratch_tb)
                     {
@@ -3646,7 +3653,10 @@ pub fn build_shortcut_pv(
     }
 
     // 4. Fallback `simple_mate` / standard solver on `next_or`:
-    for try_simple in [kind == FlawKind::EarlyShortcut, kind != FlawKind::EarlyShortcut] {
+    for try_simple in [
+        kind == FlawKind::EarlyShortcut,
+        kind != FlawKind::EarlyShortcut,
+    ] {
         let mut fb_solver = Solver::new(SearchConfig {
             hash_mb: 8,
             node_limit: Some(65_536),
@@ -3698,54 +3708,49 @@ pub fn format_futsuu_move_ja(pos_at_ply: &PositionAux, mv: Move) -> String {
 
     let is_black = pos_at_ply.turn() == Color::BLACK;
     let mark = if is_black { "▲" } else { "▽" };
-    match move_to_movement(mv) {
-        Movement::Drop(dest, kind) => format!(
+    let m = move_to_movement(mv);
+    if m.is_drop() {
+        let dest = m.drop_pos();
+        let kind = m.drop_kind();
+        format!(
             "{}{}{}{}打",
             mark,
             ZEN_FILES[dest.col()],
             KAN_RANKS[dest.row()],
             kind_ja(kind)
-        ),
-        Movement::Move {
-            source,
-            dest,
-            promote,
-            ..
-        } => {
-            let (_, k) = pos_at_ply.get(source).unwrap_or((Color::BLACK, Kind::Pawn));
-            let in_prom_zone = if is_black {
-                source.row() < 3 || dest.row() < 3
-            } else {
-                source.row() >= 6 || dest.row() >= 6
-            };
-            let can_prom = matches!(
-                k,
-                Kind::Pawn
-                    | Kind::Lance
-                    | Kind::Knight
-                    | Kind::Silver
-                    | Kind::Bishop
-                    | Kind::Rook
-            ) && in_prom_zone;
-            let prom_str = if promote {
-                "成"
-            } else if can_prom {
-                "不成"
-            } else {
-                ""
-            };
-            format!(
-                "{}{}{}{}{}{}({}{})",
-                mark,
-                ZEN_FILES[dest.col()],
-                KAN_RANKS[dest.row()],
-                kind_ja(k),
-                prom_str,
-                "",
-                source.col() + 1,
-                source.row() + 1
-            )
-        }
+        )
+    } else {
+        let source = m.source();
+        let dest = m.dest();
+        let promote = m.promote();
+        let (_, k) = pos_at_ply.get(source).unwrap_or((Color::BLACK, Kind::Pawn));
+        let in_prom_zone = if is_black {
+            source.row() < 3 || dest.row() < 3
+        } else {
+            source.row() >= 6 || dest.row() >= 6
+        };
+        let can_prom = matches!(
+            k,
+            Kind::Pawn | Kind::Lance | Kind::Knight | Kind::Silver | Kind::Bishop | Kind::Rook
+        ) && in_prom_zone;
+        let prom_str = if promote {
+            "成"
+        } else if can_prom {
+            "不成"
+        } else {
+            ""
+        };
+        format!(
+            "{}{}{}{}{}{}({}{})",
+            mark,
+            ZEN_FILES[dest.col()],
+            KAN_RANKS[dest.row()],
+            kind_ja(k),
+            prom_str,
+            "",
+            source.col() + 1,
+            source.row() + 1
+        )
     }
 }
 
@@ -3859,9 +3864,7 @@ pub fn recover_short_clean_root_if_needed(
                 ) {
                     if std_steps <= res.mate_steps
                         && any_steps >= std_steps
-                        && best_clean_root
-                            .as_ref()
-                            .is_none_or(|b| std_steps < b.0)
+                        && best_clean_root.as_ref().is_none_or(|b| std_steps < b.0)
                     {
                         let sc_pv = build_shortcut_pv(
                             root,
@@ -4205,8 +4208,7 @@ impl ConventionalVerifier {
             if self.threads > 1 && pv_ors.len() >= 4 {
                 let mut minor_flaw_init = 0u16;
                 let mut tasks: Vec<(usize, u16, Move, Move, u16)> = Vec::new();
-                for (or_idx, &(ply, ref or_pos, intended_mv, rem_sh)) in pv_ors.iter().enumerate()
-                {
+                for (or_idx, &(ply, ref or_pos, intended_mv, rem_sh)) in pv_ors.iter().enumerate() {
                     self.scratch_tb.clear();
                     let checks = or_pos.generate_check(&mut self.scratch_tb);
                     if rem_sh == 1 {
@@ -4480,8 +4482,9 @@ impl ConventionalVerifier {
                     });
 
                     self.check_solver_nodes_acc += total_check_nodes.load(Ordering::Relaxed);
-                    let minor_flaw_count =
-                        minor_flaw_total.load(Ordering::Relaxed).min(u16::MAX as u64) as u16;
+                    let minor_flaw_count = minor_flaw_total
+                        .load(Ordering::Relaxed)
+                        .min(u16::MAX as u64) as u16;
                     let flaw_opt = best_flaw.into_inner().unwrap();
                     let shortcut_or_count = shortcut_plies.into_inner().unwrap().len() as u16;
 
@@ -4678,9 +4681,10 @@ impl ConventionalVerifier {
                         if let Some(cb) = &self.progress_cb {
                             let base = solve_nodes + self.check_solver_nodes_acc;
                             let cb_clone = Arc::clone(cb);
-                            self.sub_solver.set_progress_callback(Some(Arc::new(move |n: u64| {
-                                cb_clone(base + n);
-                            })));
+                            self.sub_solver
+                                .set_progress_callback(Some(Arc::new(move |n: u64| {
+                                    cb_clone(base + n);
+                                })));
                         }
 
                         // Stage 2: Exact uncapped resolution (`Solver::solve_unbounded_pn` + `BoundedDfPn`).

@@ -50,7 +50,7 @@ pub fn reachable_sub(position: &PositionAux, color: Color, pos: Square, kind: Ki
 }
 
 #[inline(always)]
-fn pro_bishop_reachable(occupied: BitBoard, pos: Square) -> BitBoard {
+pub fn pro_bishop_reachable(occupied: BitBoard, pos: Square) -> BitBoard {
     if CONFIG.use_bishop_magic {
         generated_magics::pro_bishop_reachable(occupied, pos)
     } else {
@@ -59,7 +59,7 @@ fn pro_bishop_reachable(occupied: BitBoard, pos: Square) -> BitBoard {
 }
 
 #[inline(always)]
-fn pro_rook_reachable(occupied: BitBoard, pos: Square) -> BitBoard {
+pub fn pro_rook_reachable(occupied: BitBoard, pos: Square) -> BitBoard {
     if CONFIG.use_rook_magic {
         generated_magics::pro_rook_reachable(occupied, pos)
     } else {

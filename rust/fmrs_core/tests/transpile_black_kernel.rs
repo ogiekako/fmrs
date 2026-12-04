@@ -494,10 +494,28 @@ fn transpile_gen_try_inner(expr: &Expr, pos_name: &str, indent: usize) -> String
                     assert_eq!(args.len(), 2);
                     format!("{}emit_drop {} ({}) ({})", pad, pos_name, args[0], args[1])
                 }
+                "emit_drops" => {
+                    assert_eq!(args.len(), 2);
+                    format!("{}emit_drops {} ({}) ({})", pad, pos_name, args[0], args[1])
+                }
+                "emit_drops_at" => {
+                    assert_eq!(args.len(), 2);
+                    format!(
+                        "{}emit_drops_at {} ({}) ({})",
+                        pad, pos_name, args[0], args[1]
+                    )
+                }
                 "emit_move" => {
                     assert_eq!(args.len(), 4);
                     format!(
                         "{}emit_move {} ({}) ({}) ({}) ({})",
+                        pad, pos_name, args[0], args[1], args[2], args[3]
+                    )
+                }
+                "emit_moves_from" => {
+                    assert_eq!(args.len(), 4);
+                    format!(
+                        "{}emit_moves_from {} ({}) ({}) ({}) ({})",
                         pad, pos_name, args[0], args[1], args[2], args[3]
                     )
                 }
@@ -614,6 +632,9 @@ fn transpile_expr(expr: &Expr, indent: usize) -> String {
                 "with" => "withSq",
                 "and_not" => "andNot",
                 "is_empty" => "isEmpty",
+                "is_singleton" => "isSingleton",
+                "first_sq" => "firstSq",
+                "col_mask_bb" => "colMaskBb",
                 "count_ones" => "countOnes",
                 "fold_squares" => "foldSquares",
                 "is_some" => "isSome",

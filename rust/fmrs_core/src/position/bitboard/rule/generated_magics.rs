@@ -10,8 +10,15 @@ struct Offset {
 #[cfg(not(feature = "gen-magic"))]
 impl std::ops::Index<usize> for Offset {
     type Output = BitBoard;
+    #[inline(always)]
     fn index(&self, index: usize) -> &Self::Output {
-        &ALL[self.all_offset + IDS[self.ids_offset + index] as usize]
+        // SAFETY: `index` is `(magic.wrapping_mul(a) >> magic_shift)` bounded by the square's
+        // magic table length, and every `id` in `IDS` is constructed as a valid offset from
+        // `self.all_offset` into `ALL` (verified exhaustively in `exhaustive_primitive_tests`).
+        unsafe {
+            let id = *IDS.get_unchecked(self.ids_offset + index) as usize;
+            ALL.get_unchecked(self.all_offset + id)
+        }
     }
 }
 use crate::magic::Magic;

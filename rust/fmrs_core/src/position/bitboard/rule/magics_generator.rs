@@ -253,20 +253,25 @@ impl ToTokens for ConstMagics {
             #ids
             #magics
 
+            #[inline(always)]
             pub fn lance_reachable(occupied: BitBoard, color: Color, pos: Square) -> BitBoard {
-                MAGICS[pos.index()].lance_reachable(occupied, color)
+                unsafe { MAGICS.get_unchecked(pos.index()) }.lance_reachable(occupied, color)
             }
+            #[inline(always)]
             pub fn bishop_reachable(occupied: BitBoard, pos: Square) -> BitBoard {
-                MAGICS[pos.index()].bishop_reachable(occupied)
+                unsafe { MAGICS.get_unchecked(pos.index()) }.bishop_reachable(occupied)
             }
+            #[inline(always)]
             pub fn pro_bishop_reachable(occupied: BitBoard, pos: Square) -> BitBoard {
-                MAGICS[pos.index()].pro_bishop_reachable(occupied)
+                unsafe { MAGICS.get_unchecked(pos.index()) }.pro_bishop_reachable(occupied)
             }
+            #[inline(always)]
             pub fn rook_reachable(occupied: BitBoard, pos: Square) -> BitBoard {
-                MAGICS[pos.index()].rook_reachable(occupied)
+                unsafe { MAGICS.get_unchecked(pos.index()) }.rook_reachable(occupied)
             }
+            #[inline(always)]
             pub fn pro_rook_reachable(occupied: BitBoard, pos: Square) -> BitBoard {
-                MAGICS[pos.index()].pro_rook_reachable(occupied)
+                unsafe { MAGICS.get_unchecked(pos.index()) }.pro_rook_reachable(occupied)
             }
 
             #[cfg(test)]
@@ -357,6 +362,7 @@ impl<T> PackMagic<T>
 where
     T: Index<usize, Output = BitBoard>,
 {
+    #[inline(always)]
     pub(super) fn f(&self, bb: BitBoard) -> BitBoard {
         *self.core.f(pack(bb & self.full, self.shift))
     }
@@ -395,26 +401,31 @@ where
     T: Index<usize, Output = BitBoard>,
 {
     #[cfg(not(feature = "gen-magic"))]
+    #[inline(always)]
     pub(super) fn lance_reachable(&self, occupied: BitBoard, color: Color) -> BitBoard {
         self.lance[color.index()].f(occupied)
     }
 
     #[cfg(not(feature = "gen-magic"))]
+    #[inline(always)]
     pub(super) fn bishop_reachable(&self, occupied: BitBoard) -> BitBoard {
         self.bishop.f(occupied)
     }
 
     #[cfg(not(feature = "gen-magic"))]
+    #[inline(always)]
     pub(super) fn pro_bishop_reachable(&self, occupied: BitBoard) -> BitBoard {
         self.bishop.f(occupied) | self.king
     }
 
     #[cfg(not(feature = "gen-magic"))]
+    #[inline(always)]
     pub(super) fn rook_reachable(&self, occupied: BitBoard) -> BitBoard {
         self.rook.f(occupied)
     }
 
     #[cfg(not(feature = "gen-magic"))]
+    #[inline(always)]
     pub(super) fn pro_rook_reachable(&self, occupied: BitBoard) -> BitBoard {
         self.rook.f(occupied) | self.king
     }
@@ -529,6 +540,7 @@ fn gen_magics<R: SeedableRng + Rng>(
     })
 }
 
+#[inline(always)]
 fn pack(bb: BitBoard, shift: u32) -> u64 {
     let x = bb.u128();
     let lower = (x as u64).rotate_left(shift);

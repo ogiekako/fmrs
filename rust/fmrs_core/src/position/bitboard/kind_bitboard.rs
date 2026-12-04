@@ -42,48 +42,59 @@ impl KindBitBoard {
     }
 }
 
-/// Per-square 4-bit kind cache packed 2 squares per byte. 81 sq × 4 bits = 41 B.
-/// Encoding: 0 = empty, 1..=15 = same as KINDS array index (bit 3 = promote).
-/// Lives on `PositionAux` (not `Position`) so the stored `Position` stays slim.
-pub type KindCache = [u8; 41];
+/// Per-square 1-byte kind cache (`81 B`, ~1.3 L1 cache lines).
+/// Encoding: `0` = empty, `1..=14` = `(kind as u8) + 1`.
+/// Direct byte load/store avoids variable nibble shifts (`%cl`) and read-modify-write masks
+/// on `must_get_kind`, `capture_hint_code`, and `do_move`.
+pub type KindCache = [u8; 81];
 
-pub const EMPTY_KIND_CACHE: KindCache = [0u8; 41];
+pub const EMPTY_KIND_CACHE: KindCache = [0u8; 81];
 
 #[inline(always)]
 pub fn read_kind_idx(cache: &KindCache, pos_idx: usize) -> usize {
-    let byte = unsafe { *cache.get_unchecked(pos_idx >> 1) };
-    ((byte >> ((pos_idx & 1) * 4)) & 0xF) as usize
+    read_kind_raw(cache, pos_idx) as usize
+}
+
+#[inline(always)]
+pub(crate) fn read_kind_raw(cache: &KindCache, pos_idx: usize) -> u8 {
+    unsafe { *cache.get_unchecked(pos_idx) }
 }
 
 #[inline(always)]
 pub fn write_kind_idx(cache: &mut KindCache, pos_idx: usize, idx: u8) {
-    debug_assert!(idx <= 0xF);
-    let byte_ref = unsafe { cache.get_unchecked_mut(pos_idx >> 1) };
-    let shift = (pos_idx & 1) * 4;
-    *byte_ref = (*byte_ref & !(0xF << shift)) | (idx << shift);
+    debug_assert!(idx <= 14);
+    unsafe {
+        *cache.get_unchecked_mut(pos_idx) = idx;
+    }
 }
 
 #[inline(always)]
 pub fn kind_from_cache(cache: &KindCache, pos: Square) -> Option<Kind> {
-    let i = read_kind_idx(cache, pos.index());
-    if i == 0 {
+    let raw = read_kind_raw(cache, pos.index());
+    if raw == 0 {
         None
     } else {
-        Some(KINDS[i])
+        Some(Kind::from_u8_unchecked(raw - 1))
     }
 }
 
 #[inline(always)]
 pub fn must_kind_from_cache(cache: &KindCache, pos: Square) -> Kind {
-    let i = read_kind_idx(cache, pos.index());
-    debug_assert_ne!(i, 0);
-    KINDS[i]
+    let raw = read_kind_raw(cache, pos.index());
+    debug_assert!((1..=14).contains(&raw));
+    Kind::from_u8_unchecked(raw - 1)
+}
+
+/// Branchless `Movement` capture-hint code directly from `KindCache`:
+/// `1` = `Some(None)` (empty destination), `2..=15` = `Some(Some(kind))`.
+#[inline(always)]
+pub(crate) fn capture_hint_code_from_cache(cache: &KindCache, pos: Square) -> u8 {
+    read_kind_raw(cache, pos.index()) + 1
 }
 
 #[inline(always)]
-pub fn encode_kind(kind: Kind) -> u8 {
-    let (promote, i) = KindBitBoard::ids(kind);
-    (i | if promote { 8 } else { 0 }) as u8
+pub const fn encode_kind(kind: Kind) -> u8 {
+    (kind as u8) + 1
 }
 
 /// Incrementally update `cache` to reflect applying `m`. Caller must provide
@@ -91,41 +102,31 @@ pub fn encode_kind(kind: Kind) -> u8 {
 /// position's cache into a child without rebuilding from scratch.
 #[inline(always)]
 pub fn apply_movement_to_cache(cache: &mut KindCache, m: &crate::position::Movement) {
-    use crate::position::Movement;
-    match *m {
-        Movement::Move {
-            source,
-            dest,
-            promote,
-            source_kind_hint,
-            ..
-        } => {
-            let kind = match source_kind_hint {
-                Some(k) => k,
-                None => must_kind_from_cache(cache, source),
-            };
-            write_kind_idx(cache, source.index(), 0);
-            let dst_kind = if promote {
-                kind.promote().unwrap_or(kind)
-            } else {
-                kind
-            };
-            write_kind_idx(cache, dest.index(), encode_kind(dst_kind));
-        }
-        Movement::Drop(pos, kind) => {
-            write_kind_idx(cache, pos.index(), encode_kind(kind));
-        }
+    if m.is_move() {
+        let source = m.source();
+        let dest = m.dest();
+        let kind = match m.source_kind_hint() {
+            Some(k) => k,
+            None => must_kind_from_cache(cache, source),
+        };
+        write_kind_idx(cache, source.index(), 0);
+        let dst_kind = if m.promote() {
+            kind.promote().unwrap_or(kind)
+        } else {
+            kind
+        };
+        write_kind_idx(cache, dest.index(), encode_kind(dst_kind));
+    } else {
+        write_kind_idx(cache, m.drop_pos().index(), encode_kind(m.drop_kind()));
     }
 }
 
 pub fn build_kind_cache(kind_bb: &KindBitBoard) -> KindCache {
     let mut cache = EMPTY_KIND_CACHE;
-    for (kind_idx, &kind) in KINDS.iter().enumerate() {
-        if kind_idx == 0 || kind_idx == 8 {
-            continue;
-        }
+    for kind in Kind::iter() {
+        let encoded = encode_kind(kind);
         for pos in kind_bb.bitboard(kind) {
-            write_kind_idx(&mut cache, pos.index(), kind_idx as u8);
+            write_kind_idx(&mut cache, pos.index(), encoded);
         }
     }
     cache
@@ -175,7 +176,7 @@ fn test_kind_bitboard_size() {
 }
 
 impl KindBitBoard {
-    // #[inline(never)]
+    #[inline(always)]
     pub fn goldish(&self) -> BitBoard {
         // p a b c
         // (false, 5), (true, 1), (true, 2), (true, 3), (true, 4)
@@ -184,6 +185,7 @@ impl KindBitBoard {
             | (self.promote ^ self.kind0).and_not(self.kind1) & (self.kind2)
     }
 
+    #[inline(always)]
     pub(crate) fn pawn_silver_goldish(&self) -> BitBoard {
         // p a b c
         // (false, 1), (false, 4), (false, 5), (true, 1), (true, 2), (true, 3), (true, 4)
@@ -196,18 +198,19 @@ impl KindBitBoard {
     }
 
     // rook and prorook
-    // #[inline(never)]
+    #[inline(always)]
     pub fn rookish(&self) -> BitBoard {
         self.kind0 & self.kind1 & self.kind2
     }
 
     // bishop and probishop
-    // #[inline(never)]
+    #[inline(always)]
     pub fn bishopish(&self) -> BitBoard {
         (self.kind1 & self.kind2).and_not(self.kind0)
     }
 
-    pub(crate) fn ids(kind: Kind) -> (bool, usize) {
+    #[inline(always)]
+    pub(crate) const fn ids(kind: Kind) -> (bool, usize) {
         if kind.index() < 7 {
             return (false, kind.index() + 1);
         }
@@ -221,7 +224,7 @@ impl KindBitBoard {
                 Kind::King => 5,
                 Kind::ProBishop => 6,
                 Kind::ProRook => 7,
-                _ => unreachable!("{:?}", kind),
+                _ => unreachable!(),
             },
         )
     }
@@ -368,6 +371,7 @@ impl KindBitBoard {
         }
     }
 
+    #[inline(always)]
     pub fn occupied(&self) -> BitBoard {
         self.kind0 | self.kind1 | self.kind2
     }

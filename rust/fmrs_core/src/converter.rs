@@ -7,7 +7,7 @@ use crate::position::position::PositionAux;
 use crate::solve::Solution;
 use crate::{
     piece::{Color, Kind},
-    position::{Hands, Movement, Square},
+    position::{Hands, Square},
 };
 
 fn color(color: Color) -> jkf::Color {
@@ -105,40 +105,39 @@ fn update_move_format(
     let mut i = 0;
     for movement in solution.iter() {
         let color = color(position.turn());
-        let (from, to, piece, same, promote, capture) = match movement {
-            Movement::Drop(to, k) => (None, place_format(*to), kind(*k), None, None, None),
-            Movement::Move {
-                source: from,
-                dest: to,
-                promote,
-                ..
-            } => {
-                let (_, k) = position.get(*from).unwrap();
-                let capture = if let Some((_, k)) = position.get(*to) {
-                    Some(kind(k))
-                } else {
-                    None
-                };
-                let in_prom_zone = match position.turn() {
-                    Color::BLACK => from.row() < 3 || to.row() < 3,
-                    Color::WHITE => from.row() >= 6 || to.row() >= 6,
-                };
-                let promote_opt = if *promote {
-                    Some(true)
-                } else if k.promote().is_some() && in_prom_zone {
-                    Some(false)
-                } else {
-                    None
-                };
-                (
-                    Some(place_format(*from)),
-                    place_format(*to),
-                    kind(k),
-                    None,
-                    promote_opt,
-                    capture,
-                )
-            }
+        let (from, to, piece, same, promote, capture) = if movement.is_drop() {
+            let to = movement.drop_pos();
+            let k = movement.drop_kind();
+            (None, place_format(to), kind(k), None, None, None)
+        } else {
+            let from = movement.source();
+            let to = movement.dest();
+            let promote = movement.promote();
+            let (_, k) = position.get(from).unwrap();
+            let capture = if let Some((_, k)) = position.get(to) {
+                Some(kind(k))
+            } else {
+                None
+            };
+            let in_prom_zone = match position.turn() {
+                Color::BLACK => from.row() < 3 || to.row() < 3,
+                Color::WHITE => from.row() >= 6 || to.row() >= 6,
+            };
+            let promote_opt = if promote {
+                Some(true)
+            } else if k.promote().is_some() && in_prom_zone {
+                Some(false)
+            } else {
+                None
+            };
+            (
+                Some(place_format(from)),
+                place_format(to),
+                kind(k),
+                None,
+                promote_opt,
+                capture,
+            )
         };
         let move_move_format = jkf::MoveMoveFormat {
             color,

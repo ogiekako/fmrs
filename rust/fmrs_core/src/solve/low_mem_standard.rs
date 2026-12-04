@@ -23,31 +23,24 @@ use super::standard_solve::SolverStatus;
 /// case in tsumeshogi: white pieces are clustered defensively far from black
 /// king).
 fn black_safe_after_white_move(black_king_pos: Square, m: &Movement) -> bool {
-    let (dest, dest_kind, source) = match m {
-        Movement::Drop(pos, kind) => (*pos, *kind, None),
-        Movement::Move {
-            source,
-            source_kind_hint,
-            dest,
-            promote,
-            ..
-        } => {
-            let source_kind = match source_kind_hint {
-                Some(k) => *k,
-                // Without a hint we can't reason about discovered check
-                // cheaply; bail out.
-                None => return false,
-            };
-            let dest_kind = if *promote {
-                match source_kind.promote() {
-                    Some(k) => k,
-                    None => source_kind,
-                }
-            } else {
-                source_kind
-            };
-            (*dest, dest_kind, Some(*source))
-        }
+    let (dest, dest_kind, source) = if m.is_drop() {
+        (m.drop_pos(), m.drop_kind(), None)
+    } else {
+        let source_kind = match m.source_kind_hint() {
+            Some(k) => k,
+            // Without a hint we can't reason about discovered check
+            // cheaply; bail out.
+            None => return false,
+        };
+        let dest_kind = if m.promote() {
+            match source_kind.promote() {
+                Some(k) => k,
+                None => source_kind,
+            }
+        } else {
+            source_kind
+        };
+        (m.dest(), dest_kind, Some(m.source()))
     };
 
     // Direct check: white piece at dest attacks black king.

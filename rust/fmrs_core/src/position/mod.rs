@@ -13,7 +13,7 @@ pub use advance::AdvanceOptions;
 pub use bitboard::BitBoard;
 pub use bitboard::Square;
 pub use hands::Hands;
-pub use movement::Movement;
+pub use movement::{Movement, MovementView};
 pub use position::Position;
 pub use position_ext::PositionExt;
 pub use position_ext::UndoMove;

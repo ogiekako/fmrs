@@ -1,4 +1,4 @@
-use crate::piece::{Color, Kind};
+use crate::piece::{Color, Kind, Kinds, NUM_KIND};
 
 use super::{BitBoard, Square};
 
@@ -11,15 +11,89 @@ const PROMOTABLE_MASKS: [BitBoard; 2] = [
     ),
 ];
 
-#[cfg(test)]
+static PROMOTABLE_BY_SQ: [[bool; 81]; 2] = {
+    let mut res = [[false; 81]; 2];
+    let mut sq = 0;
+    while sq < 81 {
+        let r = sq % 9;
+        res[0][sq] = r <= 2;
+        res[1][sq] = r >= 6;
+        sq += 1;
+    }
+    res
+};
+
+static IS_MOVABLE_BY_SQ: [[[bool; 81]; NUM_KIND]; 2] = {
+    let mut res = [[[true; 81]; NUM_KIND]; 2];
+    let mut sq = 0;
+    while sq < 81 {
+        let r = sq % 9;
+        if r == 0 {
+            res[0][Kind::Pawn.index()][sq] = false;
+            res[0][Kind::Lance.index()][sq] = false;
+        }
+        if r <= 1 {
+            res[0][Kind::Knight.index()][sq] = false;
+        }
+        if r == 8 {
+            res[1][Kind::Pawn.index()][sq] = false;
+            res[1][Kind::Lance.index()][sq] = false;
+        }
+        if r >= 7 {
+            res[1][Kind::Knight.index()][sq] = false;
+        }
+        sq += 1;
+    }
+    res
+};
+
+static LEGAL_DROP_KIND_MASK: [[u8; 81]; 2] = {
+    let mut res = [[0b0111_1111u8; 81]; 2];
+    let mut sq = 0;
+    while sq < 81 {
+        let r = sq % 9;
+        // Black: row 0 forbids Pawn(0), Lance(1), Knight(2); row 1 forbids Knight(2).
+        if r == 0 {
+            res[0][sq] = 0b0111_1000;
+        } else if r == 1 {
+            res[0][sq] = 0b0111_1011;
+        }
+        // White: row 8 forbids Pawn(0), Lance(1), Knight(2); row 7 forbids Knight(2).
+        if r == 8 {
+            res[1][sq] = 0b0111_1000;
+        } else if r == 7 {
+            res[1][sq] = 0b0111_1011;
+        }
+        sq += 1;
+    }
+    res
+};
+
+/// Filters a 7-bit `hand` mask to the subset of hand kinds legally droppable at `dst`
+/// in a single branchless mask operation (`allow_pawn` encodes nifu absence on `dst`'s column).
 #[inline(always)]
-pub(crate) fn promotable_mask(c: Color) -> BitBoard {
+pub fn filter_drop_kinds(hand: Kinds, color: Color, dst: Square, allow_pawn: bool) -> Kinds {
+    let row_mask = unsafe {
+        *LEGAL_DROP_KIND_MASK
+            .get_unchecked(color.index())
+            .get_unchecked(dst.index())
+    } as usize;
+    let nifu_mask = 0b0111_1110usize | (allow_pawn as usize);
+    Kinds::new(hand.mask() & row_mask & nifu_mask)
+}
+
+#[inline(always)]
+pub fn promotable_mask(c: Color) -> BitBoard {
     PROMOTABLE_MASKS[c.index()]
 }
 
 #[inline(always)]
-pub(crate) fn promotable(pos: Square, c: Color) -> bool {
-    PROMOTABLE_MASKS[c.index()].contains(pos)
+pub fn promotable(pos: Square, c: Color) -> bool {
+    unsafe {
+        *PROMOTABLE_BY_SQ
+            .get_unchecked(c.index())
+            .get_unchecked(pos.index())
+    }
 }
 
 pub(super) fn is_legal_move(
@@ -36,9 +110,8 @@ pub(super) fn is_legal_move(
     is_movable(color, dest, kind)
 }
 
-#[cfg(test)]
 #[inline(always)]
-pub(crate) fn movable_dest_mask(color: Color, kind: Kind) -> BitBoard {
+pub fn movable_dest_mask(color: Color, kind: Kind) -> BitBoard {
     const LEGAL_PAWN: [BitBoard; 2] = [
         BitBoard::FULL.and_not(ILLEGAL_PAWN_MASKS[0]),
         BitBoard::FULL.and_not(ILLEGAL_PAWN_MASKS[1]),
@@ -55,11 +128,12 @@ pub(crate) fn movable_dest_mask(color: Color, kind: Kind) -> BitBoard {
 }
 
 #[inline(always)]
-pub(crate) fn is_movable(color: Color, dest: Square, kind: Kind) -> bool {
-    match kind {
-        Kind::Pawn | Kind::Lance => !ILLEGAL_PAWN_MASKS[color.index()].contains(dest),
-        Kind::Knight => !ILLEGAL_KNIGHT_MASKS[color.index()].contains(dest),
-        _ => true,
+pub fn is_movable(color: Color, dest: Square, kind: Kind) -> bool {
+    unsafe {
+        *IS_MOVABLE_BY_SQ
+            .get_unchecked(color.index())
+            .get_unchecked(kind.index())
+            .get_unchecked(dest.index())
     }
 }
 

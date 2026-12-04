@@ -90,12 +90,20 @@ const fn build_bishop_between() -> [[BitBoard; 81]; 81] {
 
 #[inline(always)]
 pub(super) fn rook_between(a: Square, b: Square) -> BitBoard {
-    ROOK_BETWEEN[a.index()][b.index()]
+    unsafe {
+        *ROOK_BETWEEN
+            .get_unchecked(a.index())
+            .get_unchecked(b.index())
+    }
 }
 
 #[inline(always)]
 pub(super) fn bishop_between(a: Square, b: Square) -> BitBoard {
-    BISHOP_BETWEEN[a.index()][b.index()]
+    unsafe {
+        *BISHOP_BETWEEN
+            .get_unchecked(a.index())
+            .get_unchecked(b.index())
+    }
 }
 
 #[cfg(test)]

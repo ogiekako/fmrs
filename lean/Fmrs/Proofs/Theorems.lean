@@ -328,8 +328,7 @@ theorem mem_gen_black_checks_iff {pos : PositionAux} (hValid : Spec.ValidBlackPo
        IsNonLeapDirectEmit pos hm ∨
        IsLeapDirectEmit pos hm ∨
        IsPureDiscoveredEmit pos hm) := by
-  unfold Generated.gen_black_checks
-  dsimp only
+  rw [gen_black_checks_eq pos hValid]
   simp only [List.mem_append, mem_gen_drops_iff, mem_gen_non_leap_direct_iff hValid,
     mem_gen_leap_direct_iff, mem_gen_discovered_iff hValid]
 
@@ -394,8 +393,7 @@ theorem gen_black_checks_complete (pos : PositionAux) (hValid : Spec.ValidBlackP
     `Generated.gen_black_checks` never emits two moves with the same `Movement` identity. -/
 theorem gen_black_checks_nodup (pos : PositionAux) (hValid : Spec.ValidBlackPos pos.spec) :
     ((Generated.gen_black_checks pos).map HintedMovement.core).Nodup := by
-  unfold Generated.gen_black_checks
-  dsimp only
+  rw [gen_black_checks_eq pos hValid]
   rw [List.map_append, List.map_append, List.map_append]
   let bk := pos.black_king_pos
   let pbb := Generated.compute_pinned_bb pos .black .black

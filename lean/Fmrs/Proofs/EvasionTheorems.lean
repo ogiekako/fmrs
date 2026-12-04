@@ -69,18 +69,17 @@ theorem gen_evasions_sound (pos : PositionAux)
   let between_bb := Generated.checker_between king_pos att.pos att.kind
   intro hm hMem
   unfold Generated.gen_evasions at hMem
-  dsimp only [toIterList_bitboard, att_first_pos_eq, att_first_kind_eq] at hMem
+  dsimp only [att_first_pos_eq, att_first_kind_eq] at hMem
   change hm ∈ Generated.gen_king_evasions pos shouldReturnCheck ++
     (if !att.has_double_check then
       if att.kind.isLinePiece then
         Generated.gen_interposition_drops pos turn king_pos att.pos shouldReturnCheck ++
           (if !non_king_turn.isEmpty then
-            callGenMoveEvasionsTo pos att.pos shouldReturnCheck ++
-              between_bb.toList.flatMap (fun bsq => callGenMoveEvasionsTo pos bsq shouldReturnCheck)
+            callGenMoveEvasionsBulk pos (between_bb.withSq att.pos) shouldReturnCheck
           else [])
       else
         if !non_king_turn.isEmpty then
-          callGenMoveEvasionsTo pos att.pos shouldReturnCheck
+          callGenMoveEvasionsBulk pos (BitBoard.EMPTY.withSq att.pos) shouldReturnCheck
         else []
     else []) at hMem
   rw [List.mem_append] at hMem
@@ -98,14 +97,16 @@ theorem gen_evasions_sound (pos : PositionAux)
       · -- Non-line attacker: capture at `att.pos` only
         simp only [hLine, Bool.false_eq_true, ↓reduceIte] at hNonKing
         split at hNonKing <;> try (simp at hNonKing; done)
-        rcases (mem_gen_move_evasions_to_iff pos att.pos shouldReturnCheck hm).mp hNonKing with
-          ⟨src, k, pr, fk, rfl, hSrc, hkNeKing, hMove, hPin, hProm, hRet⟩
+        rcases (mem_gen_move_evasions_bulk_iff pos hValid (BitBoard.EMPTY.withSq att.pos) shouldReturnCheck hm).mp hNonKing with
+          ⟨src, k, dst, pr, fk, rfl, hTarg, hSrc, hkNeKing, hMove, hPin, hProm, hRet⟩
+        simp only [BitBoard.contains_withSq, BitBoard.contains_empty, Bool.false_or, beq_iff_eq] at hTarg
+        subst hTarg
         have hNeTk : src ≠ king_pos := by
           intro heq; rw [heq, htkAt] at hSrc; cases hSrc; exact hkNeKing rfl
         refine ⟨⟨hSrc, rfl⟩, ?_⟩
         exact (non_king_move_isLegalEvasion_iff hValid hAtt shouldReturnCheck hNeTk att.pos pr).mpr
           ⟨hdc, Or.inl rfl, k, fk, hSrc, hkNeKing, hMove, hPin, hProm, hRet⟩
-      · -- Line attacker: interposition drops ++ non-king moves to `att.pos` and `between_bb`
+      · -- Line attacker: interposition drops ++ non-king moves to `between_bb.withSq att.pos`
         simp only [hLine, ↓reduceIte, List.mem_append] at hNonKing
         have hBetEq : ∀ sq, between_bb.contains sq = betweenPred king_pos att.pos sq :=
           contains_checker_between_eq_betweenPred hAtt.firstAttacks hLine
@@ -116,27 +117,18 @@ theorem gen_evasions_sound (pos : PositionAux)
           exact (drop_isLegalEvasion_iff hValid hAtt shouldReturnCheck dst kind).mpr
             ⟨hdc, hLine, hInBet, hHandK, hHasH, hNoNifu, hMov, hRet⟩
         · split at hMoves <;> try (simp at hMoves; done)
-          rw [List.mem_append] at hMoves
-          rcases hMoves with hCap | hBlk
-          · rcases (mem_gen_move_evasions_to_iff pos att.pos shouldReturnCheck hm).mp hCap with
-              ⟨src, k, pr, fk, rfl, hSrc, hkNeKing, hMove, hPin, hProm, hRet⟩
-            have hNeTk : src ≠ king_pos := by
-              intro heq; rw [heq, htkAt] at hSrc; cases hSrc; exact hkNeKing rfl
-            refine ⟨⟨hSrc, rfl⟩, ?_⟩
-            exact (non_king_move_isLegalEvasion_iff hValid hAtt shouldReturnCheck hNeTk att.pos pr).mpr
-              ⟨hdc, Or.inl rfl, k, fk, hSrc, hkNeKing, hMove, hPin, hProm, hRet⟩
-          · rw [List.mem_flatMap] at hBlk
-            rcases hBlk with ⟨bsq, hMemBet, hTo⟩
-            have hBet : betweenPred king_pos att.pos bsq = true := by
-              rw [← hBetEq bsq]
-              exact (BitBoard.mem_toList between_bb bsq).mp hMemBet
-            rcases (mem_gen_move_evasions_to_iff pos bsq shouldReturnCheck hm).mp hTo with
-              ⟨src, k, pr, fk, rfl, hSrc, hkNeKing, hMove, hPin, hProm, hRet⟩
-            have hNeTk : src ≠ king_pos := by
-              intro heq; rw [heq, htkAt] at hSrc; cases hSrc; exact hkNeKing rfl
-            refine ⟨⟨hSrc, rfl⟩, ?_⟩
-            exact (non_king_move_isLegalEvasion_iff hValid hAtt shouldReturnCheck hNeTk bsq pr).mpr
-              ⟨hdc, Or.inr ⟨hLine, hBet⟩, k, fk, hSrc, hkNeKing, hMove, hPin, hProm, hRet⟩
+          rcases (mem_gen_move_evasions_bulk_iff pos hValid (between_bb.withSq att.pos) shouldReturnCheck hm).mp hMoves with
+            ⟨src, k, dst, pr, fk, rfl, hTarg, hSrc, hkNeKing, hMove, hPin, hProm, hRet⟩
+          rw [BitBoard.contains_withSq, hBetEq dst, Bool.or_eq_true, beq_iff_eq] at hTarg
+          have hNeTk : src ≠ king_pos := by
+            intro heq; rw [heq, htkAt] at hSrc; cases hSrc; exact hkNeKing rfl
+          refine ⟨⟨hSrc, rfl⟩, ?_⟩
+          have hInt : dst = att.pos ∨ (att.kind.isLinePiece = true ∧ betweenPred king_pos att.pos dst = true) := by
+            rcases hTarg with hBet | rfl
+            · exact Or.inr ⟨hLine, hBet⟩
+            · exact Or.inl rfl
+          exact (non_king_move_isLegalEvasion_iff hValid hAtt shouldReturnCheck hNeTk dst pr).mpr
+            ⟨hdc, hInt, k, fk, hSrc, hkNeKing, hMove, hPin, hProm, hRet⟩
     · simp [hdc] at hNonKing
 
 /-- **Main Theorem 2 (Evasion Completeness)**:
@@ -161,7 +153,7 @@ theorem gen_evasions_complete (pos : PositionAux)
       rw [List.mem_map]
       refine ⟨.drop dst kind, ?_, rfl⟩
       unfold Generated.gen_evasions
-      dsimp only [toIterList_bitboard, att_first_pos_eq, att_first_kind_eq]
+      dsimp only [att_first_pos_eq, att_first_kind_eq]
       rw [List.mem_append]
       right
       simp only [hdc, Bool.not_false, ↓reduceIte, hLine, List.mem_append]
@@ -186,25 +178,20 @@ theorem gen_evasions_complete (pos : PositionAux)
           ⟨hdc, hInt, k, fk, hSrc, hkNeKing, hMove, hPin, hProm, hRet⟩
         have hNKT : (!non_king_turn.isEmpty) = true :=
           non_king_turn_not_isEmpty_of_piece hValid hSrc hkNeKing
-        have hInMoveTo : HintedMovement.move src k dst promote (pos.get_kind dst) ∈
-            callGenMoveEvasionsTo pos dst shouldReturnCheck :=
-          (mem_gen_move_evasions_to_iff pos dst shouldReturnCheck _).mpr
-            ⟨src, k, promote, fk, rfl, hSrc, hkNeKing, hMove, hPin, hProm, hRet⟩
         rw [List.mem_map]
         refine ⟨.move src k dst promote (pos.get_kind dst), ?_, rfl⟩
         unfold Generated.gen_evasions
-        dsimp only [toIterList_bitboard, att_first_pos_eq, att_first_kind_eq]
+        dsimp only [att_first_pos_eq, att_first_kind_eq]
         change _ ∈ Generated.gen_king_evasions pos shouldReturnCheck ++
           (if !att.has_double_check then
             if att.kind.isLinePiece then
               Generated.gen_interposition_drops pos turn king_pos att.pos shouldReturnCheck ++
                 (if !non_king_turn.isEmpty then
-                  callGenMoveEvasionsTo pos att.pos shouldReturnCheck ++
-                    between_bb.toList.flatMap (fun bsq => callGenMoveEvasionsTo pos bsq shouldReturnCheck)
+                  callGenMoveEvasionsBulk pos (between_bb.withSq att.pos) shouldReturnCheck
                 else [])
             else
               if !non_king_turn.isEmpty then
-                callGenMoveEvasionsTo pos att.pos shouldReturnCheck
+                callGenMoveEvasionsBulk pos (BitBoard.EMPTY.withSq att.pos) shouldReturnCheck
               else []
           else [])
         rw [List.mem_append]
@@ -212,15 +199,18 @@ theorem gen_evasions_complete (pos : PositionAux)
         simp only [hdc, Bool.not_false, ↓reduceIte]
         rcases hInt with rfl | ⟨hLine, hBet⟩
         · cases hLine : att.kind.isLinePiece
-          · simp [hNKT, hInMoveTo]
+          · simp only [Bool.false_eq_true, ↓reduceIte, hNKT]
+            exact (mem_gen_move_evasions_bulk_iff pos hValid _ shouldReturnCheck _).mpr
+              ⟨src, k, att.pos, promote, fk, rfl, by simp, hSrc, hkNeKing, hMove, hPin, hProm, hRet⟩
           · simp only [↓reduceIte, List.mem_append, hNKT]
-            exact Or.inr (Or.inl hInMoveTo)
-        · have hInBet : dst ∈ between_bb.toList := by
-            rw [BitBoard.mem_toList,
-                contains_checker_between_eq_betweenPred hAtt.firstAttacks hLine dst]
-            exact hBet
-          simp only [hLine, ↓reduceIte, List.mem_append, hNKT, List.mem_flatMap]
-          exact Or.inr (Or.inr ⟨dst, hInBet, hInMoveTo⟩)
+            exact Or.inr ((mem_gen_move_evasions_bulk_iff pos hValid _ shouldReturnCheck _).mpr
+              ⟨src, k, att.pos, promote, fk, rfl, by simp, hSrc, hkNeKing, hMove, hPin, hProm, hRet⟩)
+        · have hTarg : (between_bb.withSq att.pos).contains dst = true := by
+            rw [BitBoard.contains_withSq,
+                contains_checker_between_eq_betweenPred hAtt.firstAttacks hLine dst, hBet, Bool.true_or]
+          simp only [hLine, ↓reduceIte, List.mem_append, hNKT]
+          exact Or.inr ((mem_gen_move_evasions_bulk_iff pos hValid _ shouldReturnCheck _).mpr
+            ⟨src, k, dst, promote, fk, rfl, hTarg, hSrc, hkNeKing, hMove, hPin, hProm, hRet⟩)
 
 /-- **Main Theorem 3 (Evasion No-Duplicates on `Movement`)**:
     `Generated.gen_evasions` never emits two moves with the same `Movement` identity. -/

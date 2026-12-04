@@ -1,14 +1,16 @@
 use crate::{
-    piece::{Color, Kind, KINDS, NUM_HAND_KIND},
+    piece::{Color, Kind, Kinds, KINDS, NUM_HAND_KIND},
     position::{
         advance::pinned,
         bitboard::{
-            self, bishop_power, bishop_reachable_no_magic, diag_step_power, generated_magics,
-            gold_power, king_power, king_then_king_or_night_power, king_zone_bishop_power,
-            king_zone_lance_power, king_zone_rook_power, knight_power, lance_power,
-            lance_reachable_no_magic, lion_king_power, ordered_between, ortho_step_power,
-            pawn_power, pro_bishop_power, pro_rook_power, reachable_core, rook_power,
-            rook_reachable_no_magic, silver_power, KindBitBoard,
+            self, bishop_power, bishop_reachable_no_magic, diag_step_bb, diag_step_power,
+            generated_magics, gold_power, gold_step_bb, king_power, king_step_bb,
+            king_then_king_or_night_power, king_zone_bishop_power, king_zone_lance_power,
+            king_zone_rook_power, knight_power, knight_step_bb, lance_power,
+            lance_reachable_no_magic, lion_king_power, ordered_between, ortho_step_bb,
+            ortho_step_power, pawn_advance_sq, pawn_power, pawn_step_bb, pro_bishop_power,
+            pro_rook_power, reachable_core, rook_power, rook_reachable_no_magic, silver_power,
+            silver_step_bb, KindBitBoard,
         },
         rule, BitBoard, Hands, Square,
     },
@@ -412,9 +414,22 @@ fn test_rule_predicates_exhaustive() {
         }
     }
 
-    // is_legal_drop: all color x pos x kind x 2^9 pawn_mask
+    // is_legal_drop & filter_drop_kinds: all color x pos x kind x 2^9 pawn_mask + all 128 hand masks
     for color in Color::iter() {
         for pos in Square::iter() {
+            for hand_bits in 0usize..128 {
+                let hand = Kinds::new(hand_bits);
+                for allow_pawn in [false, true] {
+                    let got: Vec<Kind> =
+                        rule::filter_drop_kinds(hand, color, pos, allow_pawn).collect();
+                    let want: Vec<Kind> = hand
+                        .filter(|&k| {
+                            (k != Kind::Pawn || allow_pawn) && naive_is_movable(color, pos, k)
+                        })
+                        .collect();
+                    assert_eq!(got, want);
+                }
+            }
             for kind in Kind::iter() {
                 for pawn_mask in 0..(1usize << 9) {
                     assert_eq!(
@@ -791,6 +806,64 @@ fn test_power_functions_exhaustive() {
             diag_step_power(sq),
             naive_steps(sq, &[(-1, -1), (-1, 1), (1, -1), (1, 1)])
         );
+
+        let single = BitBoard::EMPTY.with(sq);
+        assert!(single.is_singleton());
+        assert_eq!(single.first_sq(), Some(sq));
+        assert_eq!(ortho_step_bb(single), ortho_step_power(sq));
+        assert_eq!(diag_step_bb(single), diag_step_power(sq));
+        assert_eq!(king_step_bb(single), king_power(sq));
+        for color in Color::iter() {
+            assert_eq!(pawn_step_bb(color, single), pawn_power(color, sq));
+            assert_eq!(knight_step_bb(color, single), knight_power(color, sq));
+            assert_eq!(silver_step_bb(color, single), silver_power(color, sq));
+            assert_eq!(gold_step_bb(color, single), gold_power(color, sq));
+            let p_pow = pawn_power(color, sq);
+            if let Some(expected_dst) = p_pow.first_sq() {
+                assert_eq!(pawn_advance_sq(color, sq), expected_dst);
+            } else {
+                assert_eq!(pawn_advance_sq(color, sq), sq);
+            }
+        }
+    }
+
+    assert!(!BitBoard::EMPTY.is_singleton());
+    assert_eq!(BitBoard::EMPTY.first_sq(), None);
+
+    // Exhaustive all-pairs linearity check for bulk SWAR step functions (81 x 81 = 6,561 pairs)
+    for a in Square::iter() {
+        for b in Square::iter() {
+            let pair = BitBoard::EMPTY.with(a).with(b);
+            assert_eq!(pair.is_singleton(), a == b);
+            assert_eq!(
+                pair.first_sq(),
+                Some(if a.index() <= b.index() { a } else { b })
+            );
+            assert_eq!(
+                ortho_step_bb(pair),
+                ortho_step_power(a) | ortho_step_power(b)
+            );
+            assert_eq!(diag_step_bb(pair), diag_step_power(a) | diag_step_power(b));
+            assert_eq!(king_step_bb(pair), king_power(a) | king_power(b));
+            for color in Color::iter() {
+                assert_eq!(
+                    pawn_step_bb(color, pair),
+                    pawn_power(color, a) | pawn_power(color, b)
+                );
+                assert_eq!(
+                    knight_step_bb(color, pair),
+                    knight_power(color, a) | knight_power(color, b)
+                );
+                assert_eq!(
+                    silver_step_bb(color, pair),
+                    silver_power(color, a) | silver_power(color, b)
+                );
+                assert_eq!(
+                    gold_step_bb(color, pair),
+                    gold_power(color, a) | gold_power(color, b)
+                );
+            }
+        }
     }
 }
 
