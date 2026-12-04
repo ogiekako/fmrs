@@ -3463,6 +3463,353 @@
         "Long MT time -5.99%",
         "Long MT nodes -7.71%"
       ]
+    },
+    {
+      "timestamp": "2026-12-04T20:29:31Z",
+      "commit": "c806a128bbf1de899f389860f5d019ab729ae8c6",
+      "commit_short": "c806a12",
+      "commit_url": "https://github.com/ogiekako/fmrs/commit/c806a128bbf1de899f389860f5d019ab729ae8c6",
+      "message": "perf(fmrs_core): Movementのu32パック化と一括マスクカーネル化により王手生成・王手逃れ生成をさらに高速化",
+      "note": "",
+      "event": "push",
+      "sizeof_shtsume_pos": 680,
+      "sizeof_fmrs_pos": 304,
+      "std_1t": {
+        "suite": "std",
+        "hash_mb": 256,
+        "threads": 1,
+        "timeout_secs": 30.0,
+        "sizeof_shtsume_pos": 680,
+        "sizeof_fmrs_pos": 304,
+        "total_shtsume_secs": 7.767,
+        "total_fmrs_secs": 6.6159,
+        "total_shtsume_nodes": 9210231,
+        "total_fmrs_nodes": 8794584,
+        "agg_shtsume_knps": 1185.8,
+        "agg_fmrs_knps": 1329.3,
+        "results": [
+          {
+            "name": "sample_classic_3",
+            "note": "3手 (shtsume sample)",
+            "shtsume": {
+              "mate": true,
+              "steps": 3,
+              "redundant": false,
+              "nodes": 254,
+              "elapsed_secs": 0.0003,
+              "knps": 956.0,
+              "gc_num": 0
+            },
+            "fmrs": {
+              "mate": true,
+              "steps": 3,
+              "redundant": false,
+              "nodes": 223,
+              "elapsed_secs": 0.0004,
+              "knps": 513.4,
+              "gc_num": 0
+            }
+          },
+          {
+            "name": "yane_2_5",
+            "note": "5手 (YaneuraOu test)",
+            "shtsume": {
+              "mate": true,
+              "steps": 5,
+              "redundant": false,
+              "nodes": 376,
+              "elapsed_secs": 0.0004,
+              "knps": 1013.2,
+              "gc_num": 0
+            },
+            "fmrs": {
+              "mate": true,
+              "steps": 5,
+              "redundant": false,
+              "nodes": 244,
+              "elapsed_secs": 0.0003,
+              "knps": 719.3,
+              "gc_num": 0
+            }
+          },
+          {
+            "name": "lances_11",
+            "note": "11手 (shtsume wiki / YaneuraOu)",
+            "shtsume": {
+              "mate": true,
+              "steps": 11,
+              "redundant": false,
+              "nodes": 1079,
+              "elapsed_secs": 0.001,
+              "knps": 1049.3,
+              "gc_num": 0
+            },
+            "fmrs": {
+              "mate": true,
+              "steps": 11,
+              "redundant": false,
+              "nodes": 1447,
+              "elapsed_secs": 0.0013,
+              "knps": 1146.8,
+              "gc_num": 0
+            }
+          },
+          {
+            "name": "zuko_05_21",
+            "note": "21手 (将棋図巧 第5番)",
+            "shtsume": {
+              "mate": true,
+              "steps": 21,
+              "redundant": false,
+              "nodes": 3996,
+              "elapsed_secs": 0.0045,
+              "knps": 893.6,
+              "gc_num": 0
+            },
+            "fmrs": {
+              "mate": true,
+              "steps": 21,
+              "redundant": false,
+              "nodes": 3634,
+              "elapsed_secs": 0.0038,
+              "knps": 964.2,
+              "gc_num": 0
+            }
+          },
+          {
+            "name": "yane_5_fg",
+            "note": "実戦詰 (YaneuraOu Floodgate #5)",
+            "shtsume": {
+              "mate": true,
+              "steps": 29,
+              "redundant": true,
+              "nodes": 396519,
+              "elapsed_secs": 0.3473,
+              "knps": 1141.8,
+              "gc_num": 0
+            },
+            "fmrs": {
+              "mate": true,
+              "steps": 39,
+              "redundant": true,
+              "nodes": 172988,
+              "elapsed_secs": 0.1231,
+              "knps": 1404.7,
+              "gc_num": 0
+            }
+          },
+          {
+            "name": "yane_7_fg",
+            "note": "実戦詰 (YaneuraOu Floodgate #7)",
+            "shtsume": {
+              "mate": true,
+              "steps": 27,
+              "redundant": true,
+              "nodes": 625505,
+              "elapsed_secs": 0.5791,
+              "knps": 1080.2,
+              "gc_num": 0
+            },
+            "fmrs": {
+              "mate": true,
+              "steps": 33,
+              "redundant": true,
+              "nodes": 447314,
+              "elapsed_secs": 0.3568,
+              "knps": 1253.8,
+              "gc_num": 0
+            }
+          },
+          {
+            "name": "yane_10_fg_23",
+            "note": "23手 (YaneuraOu Floodgate #10)",
+            "shtsume": {
+              "mate": true,
+              "steps": 25,
+              "redundant": false,
+              "nodes": 810600,
+              "elapsed_secs": 0.7153,
+              "knps": 1133.3,
+              "gc_num": 0
+            },
+            "fmrs": {
+              "mate": true,
+              "steps": 25,
+              "redundant": false,
+              "nodes": 1161667,
+              "elapsed_secs": 0.8519,
+              "knps": 1363.6,
+              "gc_num": 0
+            }
+          },
+          {
+            "name": "yane_13_fg",
+            "note": "実戦詰 (YaneuraOu Floodgate #13)",
+            "shtsume": {
+              "mate": true,
+              "steps": 19,
+              "redundant": false,
+              "nodes": 894186,
+              "elapsed_secs": 0.7988,
+              "knps": 1119.4,
+              "gc_num": 0
+            },
+            "fmrs": {
+              "mate": true,
+              "steps": 29,
+              "redundant": true,
+              "nodes": 856150,
+              "elapsed_secs": 0.6483,
+              "knps": 1320.6,
+              "gc_num": 0
+            }
+          },
+          {
+            "name": "zuko_01_69",
+            "note": "69手 (将棋図巧 第1番)",
+            "shtsume": {
+              "mate": true,
+              "steps": 71,
+              "redundant": false,
+              "nodes": 4971383,
+              "elapsed_secs": 3.992,
+              "knps": 1245.4,
+              "gc_num": 0
+            },
+            "fmrs": {
+              "mate": true,
+              "steps": 71,
+              "redundant": false,
+              "nodes": 4000137,
+              "elapsed_secs": 2.9057,
+              "knps": 1376.7,
+              "gc_num": 0
+            }
+          },
+          {
+            "name": "zuko_99_kemuri_117",
+            "note": "117手 (将棋図巧 第99番 煙詰)",
+            "shtsume": {
+              "mate": true,
+              "steps": 117,
+              "redundant": false,
+              "nodes": 673985,
+              "elapsed_secs": 0.5939,
+              "knps": 1134.8,
+              "gc_num": 0
+            },
+            "fmrs": {
+              "mate": true,
+              "steps": 117,
+              "redundant": false,
+              "nodes": 1742380,
+              "elapsed_secs": 1.42,
+              "knps": 1227.0,
+              "gc_num": 0
+            }
+          },
+          {
+            "name": "zuko_100_kotobuki_611",
+            "note": "611手 (将棋図巧 第100番 寿)",
+            "shtsume": {
+              "mate": true,
+              "steps": 611,
+              "redundant": false,
+              "nodes": 832348,
+              "elapsed_secs": 0.7346,
+              "knps": 1133.1,
+              "gc_num": 0
+            },
+            "fmrs": {
+              "mate": true,
+              "steps": 611,
+              "redundant": false,
+              "nodes": 408400,
+              "elapsed_secs": 0.3044,
+              "knps": 1341.8,
+              "gc_num": 0
+            }
+          }
+        ]
+      },
+      "long_mt": {
+        "suite": "long",
+        "hash_mb": 1024,
+        "threads": 4,
+        "timeout_secs": 120.0,
+        "sizeof_shtsume_pos": 680,
+        "sizeof_fmrs_pos": 304,
+        "total_shtsume_secs": 0.0,
+        "total_fmrs_secs": 14.7153,
+        "total_shtsume_nodes": 0,
+        "total_fmrs_nodes": 34946401,
+        "agg_shtsume_knps": 0.0,
+        "agg_fmrs_knps": 2374.8,
+        "results": [
+          {
+            "name": "zuko_01_69",
+            "note": "69手 (将棋図巧 第1番)",
+            "fmrs": {
+              "mate": true,
+              "steps": 71,
+              "redundant": false,
+              "nodes": 5224774,
+              "elapsed_secs": 1.99,
+              "knps": 2625.5,
+              "gc_num": 0
+            }
+          },
+          {
+            "name": "zuko_99_kemuri_117",
+            "note": "117手 (将棋図巧 第99番 煙詰)",
+            "fmrs": {
+              "mate": true,
+              "steps": 117,
+              "redundant": false,
+              "nodes": 2227176,
+              "elapsed_secs": 0.8845,
+              "knps": 2517.9,
+              "gc_num": 0
+            }
+          },
+          {
+            "name": "zuko_100_kotobuki_611",
+            "note": "611手 (将棋図巧 第100番 寿)",
+            "fmrs": {
+              "mate": true,
+              "steps": 611,
+              "redundant": false,
+              "nodes": 587558,
+              "elapsed_secs": 0.2312,
+              "knps": 2541.2,
+              "gc_num": 0
+            }
+          },
+          {
+            "name": "microcosmos_1525",
+            "note": "1525手 (橋本孝治 ミクロコスモス)",
+            "fmrs": {
+              "mate": true,
+              "steps": 1541,
+              "redundant": false,
+              "nodes": 26906893,
+              "elapsed_secs": 11.6095,
+              "knps": 2317.7,
+              "gc_num": 0
+            }
+          }
+        ]
+      },
+      "significant": true,
+      "reasons": [
+        "std:zuko_99_kemuri_117/fmrs verdict changed",
+        "1T FMRS nodes +0.85%",
+        "1T SH time +3.26%",
+        "1T SH kNPS -3.15%",
+        "long:microcosmos_1525 verdict changed",
+        "Long MT time +11.73%",
+        "Long MT nodes +9.29%"
+      ]
     }
   ]
 }
