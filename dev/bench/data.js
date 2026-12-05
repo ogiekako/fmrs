@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796433329754,
+  "lastUpdate": 1796433556046,
   "repoUrl": "https://github.com/ogiekako/fmrs",
   "entries": {
     "Rust Benchmark": [
@@ -67348,6 +67348,60 @@ window.BENCHMARK_DATA = {
           "url": "https://github.com/ogiekako/fmrs/commit/3cea141febda95245403927c80201274c2ffca84"
         },
         "date": 1796433320824,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "bench_black_advance",
+            "value": 2382,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_white_advance",
+            "value": 5604,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_reachable",
+            "value": 11468,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_attacker",
+            "value": 105982,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_canonicalize",
+            "value": 942,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_near_mate",
+            "value": 78898086,
+            "unit": "Instructions"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "committer": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "distinct": true,
+          "id": "6aaac93304e5bd7cda9f244d3199dabe481f4bb3",
+          "message": "chore(bench): 重複マイクロベンチを削除し並列・中長編実問題(bench_1461_parallel, bench_2571)を追加",
+          "timestamp": "2026-12-05T10:12:04+09:00",
+          "tree_id": "ce192ae75e3e1166a99118c98782c52bbf7efbf9",
+          "url": "https://github.com/ogiekako/fmrs/commit/6aaac93304e5bd7cda9f244d3199dabe481f4bb3"
+        },
+        "date": 1796433550566,
         "tool": "customSmallerIsBetter",
         "benches": [
           {
