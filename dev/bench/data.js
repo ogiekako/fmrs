@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796433327040,
+  "lastUpdate": 1796433329754,
   "repoUrl": "https://github.com/ogiekako/fmrs",
   "entries": {
     "Rust Benchmark": [
@@ -58555,6 +58555,150 @@ window.BENCHMARK_DATA = {
             "name": "bench_backward_search",
             "value": 8201,
             "range": "± 5",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "committer": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "distinct": true,
+          "id": "3cea141febda95245403927c80201274c2ffca84",
+          "message": "feat(server): 協力詰サーバー解図のタイムアウト上限とUI表記を最大5分に変更",
+          "timestamp": "2026-12-05T10:09:52+09:00",
+          "tree_id": "f751a8146738ad64e5c1ccac2002fa162a8d3594",
+          "url": "https://github.com/ogiekako/fmrs/commit/3cea141febda95245403927c80201274c2ffca84"
+        },
+        "date": 1796433328941,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "black_advance",
+            "value": 146,
+            "range": "± 7",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "white_advance",
+            "value": 381,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "black_pinned",
+            "value": 93,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "solve3",
+            "value": 254,
+            "range": "± 8",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "oneway",
+            "value": 9165,
+            "range": "± 88",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "reachable",
+            "value": 1119,
+            "range": "± 73",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "pinned300",
+            "value": 5305,
+            "range": "± 30",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_solve97",
+            "value": 674555,
+            "range": "± 1638",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attacker",
+            "value": 42,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "canonicalize_attacker_goldish",
+            "value": 97,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "canonicalize_attacker_goldish_heavy",
+            "value": 65,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "canonicalize_attacker_goldish_empty",
+            "value": 44,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "canonical_digest_for_smoke",
+            "value": 55,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "canonical_digest_for_smoke_heavy",
+            "value": 21,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "canonical_digest_for_smoke_empty",
+            "value": 4,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "near_mate",
+            "value": 8340082,
+            "range": "± 86458",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_jugemu",
+            "value": 13890,
+            "range": "± 6",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_1965",
+            "value": 1529,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_1461",
+            "value": 8200,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_backward_search",
+            "value": 10739,
+            "range": "± 15",
             "unit": "ns/iter"
           }
         ]
