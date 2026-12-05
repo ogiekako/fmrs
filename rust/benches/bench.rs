@@ -2,35 +2,28 @@ use std::time::Duration;
 
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
 use fmrs::solver::{solve, Algorithm};
-use fmrs_core::memo::Memo;
-use fmrs_core::piece::{Color, Kind};
 use fmrs_core::position::advance::advance::advance_aux;
-use fmrs_core::position::advance::attack_prevent::attacker;
-use fmrs_core::position::advance::pinned::pinned;
-use fmrs_core::position::bitboard::reachable;
 use fmrs_core::position::position::PositionAux;
-use fmrs_core::position::{checked, AdvanceOptions, Position, Square};
-use fmrs_core::search::canonicalize::{canonical_digest_for_smoke, canonicalize_attacker_goldish};
+use fmrs_core::position::AdvanceOptions;
+use fmrs_core::search::canonicalize::canonical_digest_for_smoke;
 use fmrs_core::sfen::decode_position;
 use fmrs_core::solve::low_mem_standard::low_mem_standard_solve;
-use fmrs_core::solve::one_way::one_way_mate_steps;
 use fmrs_core::solve::standard_solve::standard_solve;
 use pprof::criterion::{Output, PProfProfiler};
-use rand::Rng;
-use rand::{rngs::SmallRng, SeedableRng};
 
 fn bench_black_advance(c: &mut Criterion) {
     let mut black_position = decode_position(include_str!("../problems/ofm-139_5.sfen")).unwrap();
     let mut result = vec![];
-    let mut memo = Memo::default();
     advance_aux(&mut black_position, &AdvanceOptions::default(), &mut result).unwrap();
     c.bench_function("black_advance", |b| {
         b.iter(|| {
             result.clear();
-            memo.clear();
-            advance_aux(&mut black_position, &AdvanceOptions::default(), &mut result).unwrap();
-            // FIXME
-            // assert_eq!(result.len(), 66);
+            advance_aux(
+                black_box(&mut black_position),
+                &AdvanceOptions::default(),
+                black_box(&mut result),
+            )
+            .unwrap();
         })
     });
 }
@@ -66,182 +59,9 @@ fn bench_white_advance(c: &mut Criterion) {
     });
 }
 
-fn bench_black_pinned(c: &mut Criterion) {
-    let mut black_position =
-        decode_position("8l/l1SS1PGP1/1PPNP1Pp1/R1g5k/9/2s1gnbsP/3nN4/1lg3l2/K2+B2r2 b 8P2p 1")
-            .unwrap();
-    let mut result = vec![];
-    c.bench_function("black_pinned", |b| {
-        b.iter(|| {
-            advance_aux(
-                black_box(&mut black_position),
-                &AdvanceOptions::default(),
-                black_box(&mut result),
-            )
-            .unwrap()
-        })
-    });
-}
-
-fn bench_solve3(c: &mut Criterion) {
-    let mut position = decode_position("B+l+pn1+pR+p1/+lR7/3+p+p+pB+p1/2+p1+p4/3+p1+p1+p+l/2n1+p2+p1/3+p+p1k1g/7s1/3gs2+p1 b GSgs2nlp 1").unwrap();
-    let mut result = vec![];
-    c.bench_function("solve3", |b| {
-        b.iter(|| {
-            advance_aux(
-                black_box(&mut position),
-                &AdvanceOptions::default(),
-                black_box(&mut result),
-            )
-            .unwrap()
-        })
-    });
-}
-
-fn bench_oneway(c: &mut Criterion) {
-    let mut positions = [
-        (decode_position("B+l+pn1+pR+p1/+lR7/3+p+p+pB+p1/2+p1+p4/3+p1+p1+p+l/2n1+p2+p1/3+p+p1k1g/7s1/3gs2+p1 b GSgs2nlp 1").unwrap(), false),
-        (decode_position("B+l+pn1+pR+p1/+lR7/3+p+p+p+B+p1/2+p1+p4/3+p1+p1+p+l/2n1+p2+p1/2n+p+p1k1g/7s1/1K1gs2+p1 b GSgsnlp 1").unwrap(), false),
-        (decode_position(include_str!("../problems/diamond.sfen")).unwrap(), true),
-    ];
-    c.bench_function("oneway", |b| {
-        b.iter(|| {
-            positions.iter_mut().for_each(|(position, is_ok)| {
-                assert_eq!(
-                    one_way_mate_steps(black_box(position), &mut vec![]).is_ok(),
-                    *is_ok
-                )
-            })
-        })
-    });
-}
-
-fn random_positions(rng: &mut SmallRng, len: usize) -> Vec<Position> {
-    random_positions_with_filter(rng, len, |_| true)
-}
-
-fn random_positions_with_filter<F: Fn(&mut Position) -> bool>(
-    rng: &mut SmallRng,
-    len: usize,
-    ok: F,
-) -> Vec<Position> {
-    let mut positions = vec![];
-    while positions.len() < len {
-        let mut position = Position::default();
-
-        let hand_prob = rng.gen_range(0.0..0.7);
-        let mut pieces = [18, 4, 4, 4, 4, 2, 2, 2];
-        let mut remaining = 40;
-        let mut put_king_color = None;
-        while remaining > 0 {
-            let i = rng.gen_range(0..pieces.len());
-            if pieces[i] == 0 {
-                continue;
-            }
-            let c: Color = rng.gen();
-            let k = Kind::from_index(i);
-
-            if rng.gen_bool(hand_prob) && k.is_hand_piece() {
-                position.hands_mut().add(c, k);
-                pieces[i] -= 1;
-                remaining -= 1;
-                continue;
-            }
-            let pos: Square = rng.gen();
-            if position.get(pos).is_some() {
-                continue;
-            }
-            if k == Kind::King {
-                if put_king_color == Some(c) {
-                    continue;
-                } else if put_king_color.is_none() {
-                    put_king_color = Some(c);
-                }
-            }
-
-            if rng.gen() && k.can_promote() {
-                position.set(pos, c, k.promote().unwrap());
-            } else {
-                position.set(pos, c, k);
-            }
-            pieces[i] -= 1;
-            remaining -= 1;
-        }
-        if !ok(&mut position) {
-            continue;
-        }
-        positions.push(position);
-    }
-    positions
-}
-
-fn bench_reachable(c: &mut Criterion) {
-    let mut rng = SmallRng::seed_from_u64(20241211182711);
-    let positions = random_positions(&mut rng, 300);
-    let mut test_cases = vec![];
-    for position in positions {
-        let (color, pos, kind) = loop {
-            let pos: Square = rng.gen();
-            if let Some((color, kind)) = position.get(pos) {
-                break (color, pos, kind);
-            }
-        };
-        let capture_same_color: bool = rng.gen();
-        test_cases.push((
-            PositionAux::new(position, None),
-            color,
-            pos,
-            kind,
-            capture_same_color,
-        ));
-    }
-
-    c.bench_function("reachable", |b| {
-        b.iter_with_setup(
-            || test_cases.clone(),
-            |mut test_cases| {
-                test_cases.iter_mut().for_each(
-                    |(position, color, pos, kind, capture_same_color)| {
-                        let bb = reachable(position, *color, *pos, *kind, *capture_same_color);
-                        black_box(bb);
-                    },
-                )
-            },
-        )
-    });
-}
-
-fn bench_attacker(c: &mut Criterion) {
-    let mut rng = SmallRng::seed_from_u64(202412251401);
-    let positions = random_positions_with_filter(&mut rng, 300, |position| {
-        let position_aux = PositionAux::new(position.clone(), None);
-        position_aux.checked_slow(Color::WHITE)
-    });
-    let mut test_cases = vec![];
-    for position in positions {
-        test_cases.push(PositionAux::new(position, None));
-    }
-
-    c.bench_function("attacker", |b| {
-        b.iter_with_setup(
-            || test_cases.clone(),
-            |mut test_cases| {
-                test_cases.iter_mut().for_each(|position| {
-                    attacker(position, Color::WHITE, false);
-                    attacker(position, Color::WHITE, true);
-                })
-            },
-        )
-    });
-}
-
-fn bench_canonicalize(c: &mut Criterion) {
-    // 様々な goldish 占有パターンをカバー:
-    // - empty: goldish なし (early-exit パス)
-    // - all_propawn: 全部 ProPawn (skip 連続)
-    // - mixed_few: 3 マス、異種別
-    // - mixed_many: 8 マス、異種別 (一番重い)
-    // - fallback_lance: 白持駒 Pawn 0 → Lance fallback
+fn bench_canonical_digest(c: &mut Criterion) {
+    // 様々な goldish 占有パターンをカバーする mutation-free digest ホットパス。
+    // (`canonicalize_attacker_goldish` は 0% ノイズの iai_bench 側で計測)
     let sfens = [
         "8k/9/9/9/9/9/9/9/B8 b 4r3b4g4s4n4l18p 1",
         "8k/9/9/9/9/9/9/9/+P+P+P6 b 4r4b4g4s4n4l15p 1",
@@ -250,83 +70,13 @@ fn bench_canonicalize(c: &mut Criterion) {
         "8k/9/9/9/9/9/9/9/G8 b 4r4b3g4s4n4l 1",
     ];
     let positions: Vec<PositionAux> = sfens.iter().map(|s| decode_position(s).unwrap()).collect();
-    c.bench_function("canonicalize_attacker_goldish", |b| {
-        b.iter_with_setup(
-            || positions.clone(),
-            |mut ps| {
-                for p in ps.iter_mut() {
-                    canonicalize_attacker_goldish(black_box(p));
-                }
-            },
-        )
-    });
 
-    // 個別ケース測定 (heavy path のみを切り出し)。
-    let heavy = decode_position("8k/9/9/9/9/9/G+S+N+L+SG3/+N+L+SG5/9 b 4r4b1gs2n2l13p 1").unwrap();
-    c.bench_function("canonicalize_attacker_goldish_heavy", |b| {
-        b.iter_with_setup(
-            || heavy.clone(),
-            |mut p| canonicalize_attacker_goldish(black_box(&mut p)),
-        )
-    });
-
-    let empty = decode_position("8k/9/9/9/9/9/9/9/B8 b 4r3b4g4s4n4l18p 1").unwrap();
-    c.bench_function("canonicalize_attacker_goldish_empty", |b| {
-        b.iter_with_setup(
-            || empty.clone(),
-            |mut p| canonicalize_attacker_goldish(black_box(&mut p)),
-        )
-    });
-
-    // Mutation-free digest 計算 (memo lookup 時のホットパス)。
     c.bench_function("canonical_digest_for_smoke", |b| {
         b.iter(|| {
             for p in &positions {
                 black_box(canonical_digest_for_smoke(black_box(p)));
             }
         })
-    });
-    c.bench_function("canonical_digest_for_smoke_heavy", |b| {
-        b.iter(|| black_box(canonical_digest_for_smoke(black_box(&heavy))))
-    });
-    c.bench_function("canonical_digest_for_smoke_empty", |b| {
-        b.iter(|| black_box(canonical_digest_for_smoke(black_box(&empty))))
-    });
-}
-
-fn bench_pinned300(c: &mut Criterion) {
-    let mut rng = SmallRng::seed_from_u64(202412131444);
-    let positions = random_positions(&mut rng, 700);
-
-    let mut test_cases = vec![];
-    for position in positions {
-        let king_color: Color = rng.gen();
-
-        let mut position_aux = PositionAux::new(position.clone(), None);
-        if checked(&mut position_aux, king_color) {
-            continue;
-        }
-
-        let blocker_color: Color = rng.gen();
-        test_cases.push((position_aux, king_color, blocker_color));
-        if test_cases.len() >= 300 {
-            break;
-        }
-    }
-    assert_eq!(300, test_cases.len());
-
-    c.bench_function("pinned300", |b| {
-        b.iter_with_setup(
-            || test_cases.clone(),
-            |mut test_cases| {
-                test_cases
-                    .iter_mut()
-                    .for_each(|(position, king_color, blocker_color)| {
-                        let pinned = pinned(position, *king_color, *blocker_color);
-                        black_box(pinned);
-                    });
-            },
-        )
     });
 }
 
@@ -457,6 +207,28 @@ fn bench_1461(c: &mut Criterion) {
         "bench_1461",
         include_str!("../problems/morishige_1461.sfen"),
         1461,
+        1,
+        Algorithm::Standard,
+    );
+}
+
+fn bench_1461_parallel(c: &mut Criterion) {
+    bench_heavy_problem(
+        c,
+        "bench_1461_parallel",
+        include_str!("../problems/morishige_1461.sfen"),
+        1461,
+        1,
+        Algorithm::Parallel,
+    );
+}
+
+fn bench_2571(c: &mut Criterion) {
+    bench_heavy_problem(
+        c,
+        "bench_2571",
+        include_str!("../problems/wfp-56-12_2571.sfen"),
+        2571,
         1,
         Algorithm::Standard,
     );
@@ -657,7 +429,7 @@ criterion_group!(
     // https://bheisler.github.io/criterion.rs/book/user_guide/profiling.html#implementing-in-process-profiling-hooks
     // And it generates target/criterion/<target>/profile/profile.pb.
     config = Criterion::default().noise_threshold(0.06).with_profiler(PProfProfiler::new(100_000, Output::Protobuf)).measurement_time(Duration::from_secs(2)).warm_up_time(Duration::from_secs(1));
-    targets = bench_black_advance, bench_white_advance, bench_black_pinned, bench_solve3, bench_oneway, bench_reachable, bench_pinned300, bench_solve97, bench_attacker, bench_canonicalize, bench_near_mate,
+    targets = bench_black_advance, bench_white_advance, bench_canonical_digest, bench_solve97, bench_near_mate,
 );
 
 fn bench_extra() {
@@ -670,7 +442,7 @@ fn bench_extra() {
 criterion_group!(
     name = bench_extra_inner;
     config = Criterion::default().measurement_time(Duration::from_secs(1)).warm_up_time(Duration::from_millis(500)).nresamples(10).sample_size(10);
-    targets = bench_jugemu, bench_1965, bench_1461, bench_backward_search,
+    targets = bench_jugemu, bench_1965, bench_1461, bench_1461_parallel, bench_2571, bench_backward_search,
 );
 
 fn bench_heavy() {
