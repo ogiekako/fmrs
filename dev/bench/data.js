@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796432537493,
+  "lastUpdate": 1796433327040,
   "repoUrl": "https://github.com/ogiekako/fmrs",
   "entries": {
     "Rust Benchmark": [
@@ -67150,6 +67150,60 @@ window.BENCHMARK_DATA = {
           "url": "https://github.com/ogiekako/fmrs/commit/a927d11661d3920fea58bd254a7af52d0fdef9da"
         },
         "date": 1796432529590,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "bench_black_advance",
+            "value": 2382,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_white_advance",
+            "value": 5604,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_reachable",
+            "value": 11468,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_attacker",
+            "value": 105982,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_canonicalize",
+            "value": 942,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_near_mate",
+            "value": 78898086,
+            "unit": "Instructions"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "committer": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "distinct": true,
+          "id": "3cea141febda95245403927c80201274c2ffca84",
+          "message": "feat(server): 協力詰サーバー解図のタイムアウト上限とUI表記を最大5分に変更",
+          "timestamp": "2026-12-05T10:09:52+09:00",
+          "tree_id": "f751a8146738ad64e5c1ccac2002fa162a8d3594",
+          "url": "https://github.com/ogiekako/fmrs/commit/3cea141febda95245403927c80201274c2ffca84"
+        },
+        "date": 1796433320824,
         "tool": "customSmallerIsBetter",
         "benches": [
           {
