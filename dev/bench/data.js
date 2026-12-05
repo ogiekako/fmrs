@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796433556046,
+  "lastUpdate": 1796433558433,
   "repoUrl": "https://github.com/ogiekako/fmrs",
   "entries": {
     "Rust Benchmark": [
@@ -58699,6 +58699,96 @@ window.BENCHMARK_DATA = {
             "name": "bench_backward_search",
             "value": 10739,
             "range": "± 15",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "committer": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "distinct": true,
+          "id": "6aaac93304e5bd7cda9f244d3199dabe481f4bb3",
+          "message": "chore(bench): 重複マイクロベンチを削除し並列・中長編実問題(bench_1461_parallel, bench_2571)を追加",
+          "timestamp": "2026-12-05T10:12:04+09:00",
+          "tree_id": "ce192ae75e3e1166a99118c98782c52bbf7efbf9",
+          "url": "https://github.com/ogiekako/fmrs/commit/6aaac93304e5bd7cda9f244d3199dabe481f4bb3"
+        },
+        "date": 1796433557747,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "black_advance",
+            "value": 106,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "white_advance",
+            "value": 300,
+            "range": "± 6",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "canonical_digest_for_smoke",
+            "value": 43,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_solve97",
+            "value": 478612,
+            "range": "± 413",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "near_mate",
+            "value": 6341046,
+            "range": "± 134426",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_jugemu",
+            "value": 11236,
+            "range": "± 9",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_1965",
+            "value": 1220,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_1461",
+            "value": 6982,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_1461_parallel",
+            "value": 3598,
+            "range": "± 10",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_2571",
+            "value": 2748,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_backward_search",
+            "value": 8353,
+            "range": "± 3",
             "unit": "ns/iter"
           }
         ]
