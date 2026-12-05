@@ -107,6 +107,9 @@ pub struct LowMemStandardSolver {
     tmp_positions: Vec<CachedPosition>,
     movements: Vec<Movement>,
     tmp_movements: Vec<Movement>,
+    pending_children: Vec<(u64, u32, Movement, Movement)>,
+    seen_black: Vec<u64>,
+    seen_black_mask: usize,
     mate_positions: Vec<PositionAux>,
     memo_white_turn: Memo,
     stone: Option<BitBoard>,
@@ -179,9 +182,12 @@ impl LowMemStandardSolver {
             solutions_upto,
             step,
             positions,
-            tmp_positions: Vec::with_capacity(1024),
-            movements: Vec::with_capacity(256),
-            tmp_movements: Vec::with_capacity(256),
+            tmp_positions: Vec::with_capacity(256),
+            movements: Vec::with_capacity(128),
+            tmp_movements: Vec::with_capacity(128),
+            pending_children: Vec::new(),
+            seen_black: Vec::new(),
+            seen_black_mask: 0,
             mate_positions,
             memo_white_turn: memo,
             stone,
@@ -222,13 +228,114 @@ impl LowMemStandardSolver {
         Ok(SolverStatus::Intermediate(self.step as u32))
     }
 
+    fn flush_pending_children(&mut self, next_step: u16) {
+        const PREFETCH_DIST: usize = 16;
+        let total = self.pending_children.len();
+        if total == 0 {
+            return;
+        }
+        let pre = total.min(PREFETCH_DIST);
+        for i in 0..pre {
+            self.memo_white_turn
+                .prefetch(unsafe { self.pending_children.get_unchecked(i).0 });
+        }
+        let mut kept = 0usize;
+        for i in 0..total {
+            if i + PREFETCH_DIST < total {
+                self.memo_white_turn
+                    .prefetch(unsafe { self.pending_children.get_unchecked(i + PREFETCH_DIST).0 });
+            }
+            let entry = unsafe { *self.pending_children.get_unchecked(i) };
+            if !self.memo_white_turn.contains_or_insert(entry.0, next_step) {
+                unsafe {
+                    *self.pending_children.get_unchecked_mut(kept) = entry;
+                }
+                kept += 1;
+            }
+        }
+
+        // 未訪問の子だけを (cp_idx, wm) ごとにまとめて CachedPosition へ直接実体化する。
+        let mut idx = 0usize;
+        while idx < kept {
+            let (_, cp_idx, wm, _) = unsafe { *self.pending_children.get_unchecked(idx) };
+            let mut mid = unsafe { self.tmp_positions.get_unchecked(cp_idx as usize) }.clone();
+            mid.apply_movement(&wm);
+            while idx < kept {
+                let (_, cur_cp, cur_wm, bm) = unsafe { *self.pending_children.get_unchecked(idx) };
+                if cur_cp != cp_idx || cur_wm != wm {
+                    break;
+                }
+                let mut next = mid.clone();
+                next.apply_movement(&bm);
+                self.positions.push(next);
+                idx += 1;
+            }
+        }
+        self.pending_children.clear();
+    }
+
     fn next_next_positions(&mut self) {
         self.tmp_positions.clear();
         std::mem::swap(&mut self.tmp_positions, &mut self.positions);
         let next_step = self.step + 2;
+        self.pending_children.clear();
 
-        for cp in self.tmp_positions.iter() {
-            let mut outer = cp.to_aux(self.stone);
+        let num_pos = self.tmp_positions.len();
+        // 置換表が L2/L3 に収まる小規模探索ではバッチ化オーバーヘッドを省いて直接挿入する。
+        if self.memo_white_turn.len() < 32_768 {
+            for cp_idx in 0..num_pos {
+                let mut outer =
+                    unsafe { self.tmp_positions.get_unchecked(cp_idx) }.to_aux(self.stone);
+
+                self.movements.clear();
+                let is_mate =
+                    advance_aux(&outer, &Default::default(), &mut self.movements).unwrap();
+
+                if is_mate {
+                    self.mate_positions.push(outer.clone());
+                } else if !self.mate_positions.is_empty() {
+                    continue;
+                }
+
+                std::mem::swap(&mut self.tmp_movements, &mut self.movements);
+                let black_king_pos = outer.black_king_pos();
+                for &wm in self.tmp_movements.iter() {
+                    let black_safe = black_king_pos
+                        .map(|bk| black_safe_after_white_move(bk, &wm))
+                        .unwrap_or(true);
+                    let undo = outer.do_move_fast(&wm);
+
+                    self.movements.clear();
+                    advance_aux(&outer, &black_options(black_safe), &mut self.movements).unwrap();
+
+                    let blk_ctx = outer.black_digest_ctx();
+                    for &bm in self.movements.iter() {
+                        let d = blk_ctx.moved_digest(&outer, &bm);
+                        if !self.memo_white_turn.contains_or_insert(d, next_step) {
+                            let mut next = CachedPosition::from_aux(&outer);
+                            next.apply_movement(&bm);
+                            self.positions.push(next);
+                        }
+                    }
+
+                    outer.undo_move_fast(undo);
+                }
+            }
+            return;
+        }
+
+        if self.seen_black.is_empty() && self.memo_white_turn.len() >= 16_384 {
+            // 512 KB (64K entries) の L2 常駐ロッシーキャッシュ:
+            // 既展開の先手番局面 B を 64-bit 完全一致でスキップする (100% 健全)。
+            const SEEN_BLACK_LEN: usize = 1 << 16;
+            self.seen_black = vec![0u64; SEEN_BLACK_LEN];
+            self.seen_black_mask = SEEN_BLACK_LEN - 1;
+        }
+        let has_seen_black = !self.seen_black.is_empty();
+        let seen_mask = self.seen_black_mask;
+
+        for cp_idx in 0..num_pos {
+            let mut outer = unsafe { self.tmp_positions.get_unchecked(cp_idx) }.to_aux(self.stone);
 
             self.movements.clear();
             let is_mate = advance_aux(&outer, &Default::default(), &mut self.movements).unwrap();
@@ -241,27 +348,48 @@ impl LowMemStandardSolver {
 
             std::mem::swap(&mut self.tmp_movements, &mut self.movements);
             let black_king_pos = outer.black_king_pos();
-            for wm in self.tmp_movements.iter() {
+            let cp_idx_u32 = cp_idx as u32;
+            for &wm in self.tmp_movements.iter() {
+                let undo = outer.do_move_fast(&wm);
+
+                if has_seen_black {
+                    let b_digest = outer.digest();
+                    if b_digest != 0 {
+                        let slot = ((b_digest ^ (b_digest >> 32))
+                            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                            as usize)
+                            & seen_mask;
+                        let cell = unsafe { self.seen_black.get_unchecked_mut(slot) };
+                        if *cell == b_digest {
+                            outer.undo_move_fast(undo);
+                            continue;
+                        }
+                        *cell = b_digest;
+                    }
+                }
+
                 let black_safe = black_king_pos
-                    .map(|bk| black_safe_after_white_move(bk, wm))
+                    .map(|bk| black_safe_after_white_move(bk, &wm))
                     .unwrap_or(true);
-                let undo = outer.do_move_fast(wm);
 
                 self.movements.clear();
                 advance_aux(&outer, &black_options(black_safe), &mut self.movements).unwrap();
 
                 let blk_ctx = outer.black_digest_ctx();
-                for m in self.movements.iter() {
-                    let digest = blk_ctx.moved_digest(&outer, m);
-                    if !self.memo_white_turn.contains_or_insert(digest, next_step) {
-                        self.positions
-                            .push(CachedPosition::from_aux_after_move(&outer, m));
-                    }
+                for &bm in self.movements.iter() {
+                    let d = blk_ctx.moved_digest(&outer, &bm);
+                    self.pending_children.push((d, cp_idx_u32, wm, bm));
                 }
 
                 outer.undo_move_fast(undo);
             }
+
+            if self.pending_children.len() >= 256 {
+                self.flush_pending_children(next_step);
+            }
         }
+
+        self.flush_pending_children(next_step);
     }
 }
 

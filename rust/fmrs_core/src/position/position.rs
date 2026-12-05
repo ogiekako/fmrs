@@ -1290,13 +1290,6 @@ impl CachedPosition {
         next.apply_movement(m);
         next
     }
-
-    #[inline]
-    pub(crate) fn from_aux_after_move(aux: &PositionAux, m: &Movement) -> Self {
-        let mut next = Self::from_aux(aux);
-        next.apply_movement(m);
-        next
-    }
 }
 
 #[cfg(test)]

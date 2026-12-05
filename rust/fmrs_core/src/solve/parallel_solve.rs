@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use anyhow::bail;
@@ -137,6 +137,10 @@ impl ParallelSolver {
             return Ok(SolverStatus::NoSolution);
         }
 
+        // 次ステップの想定増分を見込んで単一フラット表へ事前拡張・統合する。
+        let est_add = self.positions.len().saturating_mul(8);
+        self.memo_white_turn.ensure_capacity(est_add);
+
         next_next_positions(
             &self.mate_positions,
             &self.has_mate,
@@ -209,6 +213,105 @@ fn next_positions(
     }
 }
 
+fn flush_par_pending(
+    chunk: &[Position],
+    pending: &mut Vec<(u64, u32, Movement, Movement)>,
+    memo_white_turn: &DashMemo,
+    next_step: u16,
+    out: &mut Vec<Position>,
+) {
+    const PREFETCH_DIST: usize = 16;
+    let total = pending.len();
+    if total == 0 {
+        return;
+    }
+    let pre = total.min(PREFETCH_DIST);
+    for i in 0..pre {
+        memo_white_turn.prefetch(unsafe { pending.get_unchecked(i).0 });
+    }
+    let mut kept = 0usize;
+    for i in 0..total {
+        if i + PREFETCH_DIST < total {
+            memo_white_turn.prefetch(unsafe { pending.get_unchecked(i + PREFETCH_DIST).0 });
+        }
+        let entry = unsafe { *pending.get_unchecked(i) };
+        if !memo_white_turn.par_contains_or_insert(entry.0, next_step) {
+            unsafe { *pending.get_unchecked_mut(kept) = entry };
+            kept += 1;
+        }
+    }
+
+    let mut idx = 0usize;
+    while idx < kept {
+        let (_, pos_idx, wm, _) = unsafe { *pending.get_unchecked(idx) };
+        let mut mid = unsafe { chunk.get_unchecked(pos_idx as usize) }.clone();
+        mid.do_move(&wm);
+        while idx < kept {
+            let (_, cur_pos, cur_wm, bm) = unsafe { *pending.get_unchecked(idx) };
+            if cur_pos != pos_idx || cur_wm != wm {
+                break;
+            }
+            let mut next_core = mid.clone();
+            next_core.do_move(&bm);
+            out.push(next_core);
+            idx += 1;
+        }
+    }
+    pending.clear();
+}
+
+#[allow(clippy::too_many_arguments)]
+fn process_slice(
+    slice: &[Position],
+    mate_positions: &Mutex<Vec<PositionAux>>,
+    has_mate: &AtomicBool,
+    memo_white_turn: &DashMemo,
+    next_step: u16,
+    stone: Option<BitBoard>,
+    white_moves: &mut Vec<Movement>,
+    black_moves: &mut Vec<Movement>,
+    pending: &mut Vec<(u64, u32, Movement, Movement)>,
+    out: &mut Vec<Position>,
+) {
+    pending.clear();
+    for (pos_idx, core) in slice.iter().enumerate() {
+        let mut outer = PositionAux::new(core.clone(), stone);
+        white_moves.clear();
+        let is_mate = advance_aux(&outer, &Default::default(), white_moves).unwrap();
+
+        if is_mate {
+            mate_positions.lock().unwrap().push(outer.clone());
+            has_mate.store(true, Ordering::Release);
+        } else if has_mate.load(Ordering::Relaxed) {
+            continue;
+        }
+
+        let black_king_pos = outer.black_king_pos();
+        let pos_idx_u32 = pos_idx as u32;
+        for &wm in white_moves.iter() {
+            let black_safe = black_king_pos
+                .map(|bk| black_safe_after_white_move(bk, &wm))
+                .unwrap_or(true);
+            let undo = outer.do_move_fast(&wm);
+
+            black_moves.clear();
+            advance_aux(&outer, &black_options(black_safe), black_moves).unwrap();
+
+            let blk_ctx = outer.black_digest_ctx();
+            for &bm in black_moves.iter() {
+                let d = blk_ctx.moved_digest(&outer, &bm);
+                pending.push((d, pos_idx_u32, wm, bm));
+            }
+            outer.undo_move_fast(undo);
+        }
+
+        if pending.len() >= 256 {
+            flush_par_pending(slice, pending, memo_white_turn, next_step, out);
+        }
+    }
+    flush_par_pending(slice, pending, memo_white_turn, next_step, out);
+}
+
 fn next_next_positions(
     mate_positions: &Mutex<Vec<PositionAux>>,
     has_mate: &AtomicBool,
@@ -217,92 +320,72 @@ fn next_next_positions(
     step: u16,
     stone: &Option<BitBoard>,
 ) {
-    const PREFETCH_DIST: usize = 8;
     let next_step = step + 2;
+    let stone = *stone;
+    let total_in = positions.len();
 
-    let batches: Vec<Vec<Position>> = positions
-        .par_chunks(16)
-        .map(|chunk| {
-            let mut white_moves: Vec<Movement> = Vec::with_capacity(256);
-            let mut black_moves: Vec<Movement> = Vec::with_capacity(256);
-            let mut out = Vec::new();
+    if total_in < 256 {
+        let mut white_moves = Vec::with_capacity(256);
+        let mut black_moves = Vec::with_capacity(256);
+        let mut pending = Vec::with_capacity(512);
+        let mut out = Vec::new();
+        process_slice(
+            positions,
+            mate_positions,
+            has_mate,
+            memo_white_turn,
+            next_step,
+            stone,
+            &mut white_moves,
+            &mut black_moves,
+            &mut pending,
+            &mut out,
+        );
+        *positions = out;
+        return;
+    }
 
-            for core in chunk {
-                let mut outer = PositionAux::new(core.clone(), *stone);
-                white_moves.clear();
-                let is_mate = advance_aux(&outer, &Default::default(), &mut white_moves).unwrap();
+    let n_threads = rayon::current_num_threads().max(1);
+    let chunk_size = (total_in / (n_threads * 8)).clamp(32, 256);
+    let active_workers = total_in.div_ceil(chunk_size).min(n_threads);
+    let cursor = AtomicUsize::new(0);
+    let slice_ref: &[Position] = positions.as_slice();
 
-                if is_mate {
-                    mate_positions.lock().unwrap().push(outer.clone());
-                    has_mate.store(true, Ordering::Release);
-                } else if has_mate.load(Ordering::Relaxed) {
-                    continue;
-                }
-
-                let black_king_pos = outer.black_king_pos();
-                for wm in white_moves.iter() {
-                    let black_safe = black_king_pos
-                        .map(|bk| black_safe_after_white_move(bk, wm))
-                        .unwrap_or(true);
-                    let undo = outer.do_move_fast(wm);
-
-                    black_moves.clear();
-                    advance_aux(&outer, &black_options(black_safe), &mut black_moves).unwrap();
-
-                    let blk_ctx = outer.black_digest_ctx();
-                    let moves = black_moves.as_slice();
-                    let n = moves.len();
-                    if n >= PREFETCH_DIST * 2 {
-                        let mut ring = [0u64; PREFETCH_DIST];
-                        for i in 0..PREFETCH_DIST {
-                            let d = blk_ctx.moved_digest(&outer, unsafe { moves.get_unchecked(i) });
-                            memo_white_turn.prefetch(d);
-                            ring[i] = d;
-                        }
-                        for i in 0..(n - PREFETCH_DIST) {
-                            let next_d = blk_ctx.moved_digest(&outer, unsafe {
-                                moves.get_unchecked(i + PREFETCH_DIST)
-                            });
-                            memo_white_turn.prefetch(next_d);
-                            let slot = i & (PREFETCH_DIST - 1);
-                            let cur_d = ring[slot];
-                            ring[slot] = next_d;
-                            if !memo_white_turn.par_contains_or_insert(cur_d, next_step) {
-                                let mut next_core = outer.core().clone();
-                                next_core.do_move(unsafe { moves.get_unchecked(i) });
-                                out.push(next_core);
-                            }
-                        }
-                        for i in (n - PREFETCH_DIST)..n {
-                            let cur_d = ring[i & (PREFETCH_DIST - 1)];
-                            if !memo_white_turn.par_contains_or_insert(cur_d, next_step) {
-                                let mut next_core = outer.core().clone();
-                                next_core.do_move(unsafe { moves.get_unchecked(i) });
-                                out.push(next_core);
-                            }
-                        }
-                    } else {
-                        for m in moves {
-                            let digest = blk_ctx.moved_digest(&outer, m);
-                            if !memo_white_turn.par_contains_or_insert(digest, next_step) {
-                                let mut next_core = outer.core().clone();
-                                next_core.do_move(m);
-                                out.push(next_core);
-                            }
-                        }
+    let mut per_worker: Vec<Vec<Position>> = (0..active_workers).map(|_| Vec::new()).collect();
+    rayon::scope(|s| {
+        for out_slot in per_worker.iter_mut() {
+            let cursor_ref = &cursor;
+            s.spawn(move |_| {
+                let mut white_moves = Vec::with_capacity(256);
+                let mut black_moves = Vec::with_capacity(256);
+                let mut pending = Vec::with_capacity(512);
+                loop {
+                    let start = cursor_ref.fetch_add(chunk_size, Ordering::Relaxed);
+                    if start >= total_in {
+                        break;
                     }
-
-                    outer.undo_move_fast(undo);
+                    let end = (start + chunk_size).min(total_in);
+                    process_slice(
+                        &slice_ref[start..end],
+                        mate_positions,
+                        has_mate,
+                        memo_white_turn,
+                        next_step,
+                        stone,
+                        &mut white_moves,
+                        &mut black_moves,
+                        &mut pending,
+                        out_slot,
+                    );
                 }
-            }
-            out
-        })
-        .collect();
+            });
+        }
+    });
 
-    let total: usize = batches.iter().map(Vec::len).sum();
+    let total_out: usize = per_worker.iter().map(Vec::len).sum();
     positions.clear();
-    positions.reserve(total);
-    for mut b in batches {
+    positions.reserve(total_out);
+    for mut b in per_worker {
         positions.append(&mut b);
     }
 }
