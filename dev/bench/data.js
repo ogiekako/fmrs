@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796433558433,
+  "lastUpdate": 1796442979679,
   "repoUrl": "https://github.com/ogiekako/fmrs",
   "entries": {
     "Rust Benchmark": [
@@ -67522,6 +67522,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "bench_near_mate",
             "value": 78898086,
+            "unit": "Instructions"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "committer": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "distinct": true,
+          "id": "94a2894dd6c582aa45cca4803e16959e47bde75b",
+          "message": "perf(solve): AVX2 64Bキャッシュラインバケット置換表・16手先読みバッチプリフェッチ・L2既展開スキップ・動的並列キューで実問題解図を大幅に高速化",
+          "timestamp": "2026-12-05T12:52:34+09:00",
+          "tree_id": "84ea939106c4b8c1800e2e5fef94719a29d0b78f",
+          "url": "https://github.com/ogiekako/fmrs/commit/94a2894dd6c582aa45cca4803e16959e47bde75b"
+        },
+        "date": 1796442973652,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "bench_black_advance",
+            "value": 2382,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_white_advance",
+            "value": 5604,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_reachable",
+            "value": 11468,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_attacker",
+            "value": 105982,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_canonicalize",
+            "value": 942,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_near_mate",
+            "value": 80187739,
             "unit": "Instructions"
           }
         ]
