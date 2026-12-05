@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796442979679,
+  "lastUpdate": 1796442982659,
   "repoUrl": "https://github.com/ogiekako/fmrs",
   "entries": {
     "Rust Benchmark": [
@@ -58789,6 +58789,96 @@ window.BENCHMARK_DATA = {
             "name": "bench_backward_search",
             "value": 8353,
             "range": "± 3",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "committer": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "distinct": true,
+          "id": "94a2894dd6c582aa45cca4803e16959e47bde75b",
+          "message": "perf(solve): AVX2 64Bキャッシュラインバケット置換表・16手先読みバッチプリフェッチ・L2既展開スキップ・動的並列キューで実問題解図を大幅に高速化",
+          "timestamp": "2026-12-05T12:52:34+09:00",
+          "tree_id": "84ea939106c4b8c1800e2e5fef94719a29d0b78f",
+          "url": "https://github.com/ogiekako/fmrs/commit/94a2894dd6c582aa45cca4803e16959e47bde75b"
+        },
+        "date": 1796442981736,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "black_advance",
+            "value": 146,
+            "range": "± 40",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "white_advance",
+            "value": 382,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "canonical_digest_for_smoke",
+            "value": 55,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_solve97",
+            "value": 541058,
+            "range": "± 266",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "near_mate",
+            "value": 8409962,
+            "range": "± 79788",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_jugemu",
+            "value": 10102,
+            "range": "± 14",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_1965",
+            "value": 1258,
+            "range": "± 79",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_1461",
+            "value": 5990,
+            "range": "± 7",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_1461_parallel",
+            "value": 3023,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_2571",
+            "value": 2876,
+            "range": "± 20",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_backward_search",
+            "value": 9709,
+            "range": "± 147",
             "unit": "ns/iter"
           }
         ]
