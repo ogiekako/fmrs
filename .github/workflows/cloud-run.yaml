@@ -11,15 +11,32 @@ on:
       - "rust/**"
       - ".github/workflows/cloud-run.yaml"
 
+concurrency:
+  group: deploy-cloud-run
+  cancel-in-progress: true
+
 jobs:
   deploy:
-    runs-on: ubuntu-latest
+    # ランタイムコンテナ (ubuntu:24.04) と glibc バージョンを完全一致させるため固定する。
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
 
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+          shared-key: cloud-run-release
+
+      - name: Build fmrs binary (release)
+        working-directory: rust
+        run: cargo build --release --bin fmrs
 
       - name: Authenticate to Google Cloud
         uses: google-github-actions/auth@v3
@@ -29,7 +46,7 @@ jobs:
       - name: Set up gcloud
         uses: google-github-actions/setup-gcloud@v3
 
-      - name: Deploy to Cloud Run
+      - name: Build image and deploy to Cloud Run
         env:
           SERVICE_NAME: fmrs-api
           REGION: asia-northeast1
@@ -37,5 +54,41 @@ jobs:
           MEMORY: 8Gi
           CPU: 4
           TIMEOUT: 3600
+          CONCURRENCY: 1
           MAX_INSTANCES: 2
-        run: ./rust/scripts/deploy-cloud-run.sh
+        run: |
+          set -euo pipefail
+          PROJECT_ID="$(gcloud config get-value project)"
+          IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/cloud-run-source-deploy/${SERVICE_NAME}:${GITHUB_SHA}"
+
+          gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
+
+          STAGE="$(mktemp -d)"
+          trap 'rm -rf "${STAGE}"' EXIT
+          cp rust/target/release/fmrs "${STAGE}/fmrs"
+
+          docker build -t "${IMAGE}" -f - "${STAGE}" <<'EOF'
+          FROM ubuntu:24.04
+          RUN apt-get update \
+           && apt-get install -y --no-install-recommends ca-certificates \
+           && rm -rf /var/lib/apt/lists/*
+          COPY fmrs /usr/local/bin/fmrs
+          ENV HOST=0.0.0.0
+          ENV PORT=8080
+          EXPOSE 8080
+          CMD ["fmrs", "server"]
+          EOF
+
+          docker push "${IMAGE}"
+
+          gcloud run deploy "${SERVICE_NAME}" \
+            --image "${IMAGE}" \
+            --region "${REGION}" \
+            --allow-unauthenticated \
+            --memory "${MEMORY}" \
+            --cpu "${CPU}" \
+            --concurrency "${CONCURRENCY}" \
+            --timeout "${TIMEOUT}" \
+            --min-instances 0 \
+            --max-instances "${MAX_INSTANCES}" \
+            --set-env-vars "FMRS_ALLOWED_ORIGINS=${ALLOWED_ORIGINS}"

@@ -5,6 +5,10 @@ on:
     branches:
       - main
 
+concurrency:
+  group: rust-test
+  cancel-in-progress: true
+
 defaults:
   run:
     working-directory: rust
@@ -18,19 +22,12 @@ jobs:
         with:
           submodules: true
 
-      - name: Cache cargo registry
-        uses: actions/cache@v6
-        with:
-          path: ~/.cargo/registry
-          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
-
-      - name: Cache cargo build
-        uses: actions/cache@v6
-        with:
-          path: target
-          key: ${{ runner.os }}-cargo-build-target-${{ hashFiles('**/Cargo.lock') }}
-
       - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+          shared-key: rust-test
 
       - name: test
         run: cargo test --workspace --no-fail-fast

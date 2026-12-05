@@ -2,7 +2,7 @@ FROM rust:bookworm AS builder
 
 WORKDIR /app
 COPY rust ./rust
-RUN cargo build --manifest-path rust/Cargo.toml --release
+RUN cargo build --manifest-path rust/Cargo.toml --release --bin fmrs
 
 FROM debian:bookworm-slim
 

@@ -5,6 +5,10 @@ on:
     branches:
       - main
 
+concurrency:
+  group: rust-clippy
+  cancel-in-progress: true
+
 defaults:
   run:
     working-directory: "./rust"
@@ -19,4 +23,10 @@ jobs:
           submodules: true
 
       - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+          shared-key: rust-clippy
+
       - run: cargo clippy --all-targets --all-features
