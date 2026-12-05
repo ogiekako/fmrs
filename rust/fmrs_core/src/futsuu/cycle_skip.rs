@@ -49,10 +49,7 @@ pub enum CycleKind {
     },
     /// `n_diff == 1`, Defender single-move conveyor recapture `peel_sq -> dest_sq` at `j_def`
     /// (`と金コンベア`).
-    Type3ConveyorPeel {
-        dest_sq: u8,
-        j_def: u16,
-    },
+    Type3ConveyorPeel { dest_sq: u8, j_def: u16 },
     /// `n_diff in {1, 2}`, enemy piece removed without `sigma` moving from that square again.
     Type3StaticPeel,
     /// `n_diff in {2, 3}`, single board piece translated by `shift != (0, 0)` (`馬鋸` / `龍鋸`).
@@ -745,7 +742,11 @@ impl CycleTracker {
                                 dest_sq: d_sq as u8,
                                 j_def: j_def as u16,
                             };
-                            let prio = if cur_att.ge_all(anc.att_mkey) { 3u8 } else { 2u8 };
+                            let prio = if cur_att.ge_all(anc.att_mkey) {
+                                3u8
+                            } else {
+                                2u8
+                            };
                             if (prio > best_prio || (prio == best_prio && l > best_l))
                                 && self.is_pattern_ready(l, kind, (0, 0), cur_ply, cur_nodes)
                             {
@@ -1220,53 +1221,74 @@ mod tests {
     fn test_type3_hand_conversion_and_parallel_cycle_scout() {
         use crate::futsuu::tbase::TBase;
 
+        let verify_pv = |root: &FmrsPos, r: &crate::futsuu::SearchResult| {
+            assert_eq!(r.mate, Some(true));
+            assert_eq!(r.pv.len(), r.mate_steps as usize);
+            assert_eq!(r.pv.len() % 2, 1);
+
+            let mut tb = TBase::new(1);
+            let mut pos = root.clone();
+            for (ply, &mv) in r.pv.iter().enumerate() {
+                let legal: Vec<Move> = if ply % 2 == 0 {
+                    pos.generate_check(&mut tb)
+                        .into_iter()
+                        .flat_map(|it| it.all_moves())
+                        .collect()
+                } else {
+                    pos.generate_evasion_simple(&mut tb)
+                        .into_iter()
+                        .flat_map(|it| it.all_moves())
+                        .collect()
+                };
+                assert!(
+                    legal.contains(&mv),
+                    "illegal move {} at ply {}",
+                    mv.to_sfen(),
+                    ply + 1
+                );
+                pos = pos.move_forward(mv);
+            }
+            assert!(pos.generate_evasion_simple(&mut tb).is_empty());
+        };
+
         // Meta-Shinsekai checkpoint (`ply = 830`, periodic Type III hand conversion + ray peel)
-        let sfen_830 =
-            "1g7/1S1+R2+p1B/N1Nrp4/2p1kL1n1/1g1pB1+pg1/2sSL4/6+p2/N1g2+p3/9 b Lsl11p 1";
+        let sfen_830 = "1g7/1S1+R2+p1B/N1Nrp4/2p1kL1n1/1g1pB1+pg1/2sSL4/6+p2/N1g2+p3/9 b Lsl11p 1";
         let root = FmrsPos::from_sfen(sfen_830).unwrap();
 
-        // Parallel 8T solver with `--cycle-skip` activates Dedicated Cycle-Scout!
-        let mut par_solver = Solver::new(SearchConfig {
-            hash_mb: 128,
-            threads: 8,
+        // 1. 決定論的なシングルスレッド探索で Type III 周期検出の発火と合法詰み手順を検証する。
+        let mut seq_solver = Solver::new(SearchConfig {
+            hash_mb: 64,
+            threads: 1,
             use_ni_cache: true,
             use_cycle_skip: true,
             time_limit_secs: Some(8.0),
             ..Default::default()
         });
-        let r8 = par_solver.solve(&root);
-        assert_eq!(r8.mate, Some(true));
-        assert!(!r8.redundant);
-        assert_eq!(r8.pv.len(), r8.mate_steps as usize);
-        assert_eq!(r8.pv.len() % 2, 1);
-
-        let mut tb = TBase::new(1);
-        let mut pos = root.clone();
-        for (ply, &mv) in r8.pv.iter().enumerate() {
-            let legal: Vec<Move> = if ply % 2 == 0 {
-                pos.generate_check(&mut tb)
-                    .into_iter()
-                    .flat_map(|it| it.all_moves())
-                    .collect()
-            } else {
-                pos.generate_evasion_simple(&mut tb)
-                    .into_iter()
-                    .flat_map(|it| it.all_moves())
-                    .collect()
-            };
-            assert!(
-                legal.contains(&mv),
-                "illegal move {} at ply {}",
-                mv.to_sfen(),
-                ply + 1
-            );
-            pos = pos.move_forward(mv);
-        }
-        assert!(pos.generate_evasion_simple(&mut tb).is_empty());
-
-        let cs8 = par_solver
+        let r1 = seq_solver.solve(&root);
+        verify_pv(&root, &r1);
+        let cs1 = seq_solver
             .cycle_stats()
-            .expect("8T parallel cycle scout stats");
-        assert!(cs8.detected > 0, "expected cycle scout detections > 0");
+            .expect("1T cycle_skip stats enabled");
+        assert!(
+            cs1.detected > 0,
+            "expected deterministic 1T cycle detections > 0, got {:?}",
+            cs1
+        );
+
+        // 2. 並列ソルバ（Dedicated Cycle-Scout 有効）での協調動作と健全性を検証する。
+        // 通常ワーカーが Scout より先に詰みを証明し終える場合があるため、ここではスケジューリング依存の
+        // `detected > 0` は課さず、解の一致と全手合法性のみを検証する。
+        let mut par_solver = Solver::new(SearchConfig {
+            hash_mb: 64,
+            threads: 4,
+            use_ni_cache: true,
+            use_cycle_skip: true,
+            time_limit_secs: Some(8.0),
+            ..Default::default()
+        });
+        let r4 = par_solver.solve(&root);
+        assert!(!r4.redundant);
+        verify_pv(&root, &r4);
+        assert!(r4.mate_steps <= r1.mate_steps);
     }
 }
