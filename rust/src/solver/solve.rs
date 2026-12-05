@@ -59,7 +59,7 @@ pub fn solve(
     algorithm: Algorithm,
     start: Option<Instant>,
 ) -> anyhow::Result<Vec<Solution>> {
-    solve_impl(None, board, solution_upto, algorithm, start)
+    solve_impl(None, board, solution_upto, algorithm, start, None)
 }
 
 pub fn solve_with_progress(
@@ -69,7 +69,32 @@ pub fn solve_with_progress(
     algorithm: Algorithm,
     start: Option<Instant>,
 ) -> anyhow::Result<Vec<Solution>> {
-    solve_impl(Some(progress), position, solutions_upto, algorithm, start)
+    solve_impl(
+        Some(progress),
+        position,
+        solutions_upto,
+        algorithm,
+        start,
+        None,
+    )
+}
+
+pub fn solve_with_progress_and_timeout(
+    progress: futures::channel::mpsc::UnboundedSender<usize>,
+    position: PositionAux,
+    solutions_upto: Option<usize>,
+    algorithm: Algorithm,
+    start: Option<Instant>,
+    time_limit: Option<std::time::Duration>,
+) -> anyhow::Result<Vec<Solution>> {
+    solve_impl(
+        Some(progress),
+        position,
+        solutions_upto,
+        algorithm,
+        start,
+        time_limit,
+    )
 }
 
 fn solve_impl(
@@ -77,7 +102,8 @@ fn solve_impl(
     position: PositionAux,
     solutions_upto: Option<usize>,
     algorithm: Algorithm,
-    _start: Option<Instant>,
+    start: Option<Instant>,
+    time_limit: Option<std::time::Duration>,
 ) -> anyhow::Result<Vec<Solution>> {
     if position.checked_slow(position.turn().opposite()) {
         anyhow::bail!(
@@ -86,6 +112,19 @@ fn solve_impl(
             position.turn().opposite()
         );
     }
+
+    let deadline = time_limit.map(|limit| start.unwrap_or_else(Instant::now) + limit);
+    let check_deadline = |step: u32| -> anyhow::Result<()> {
+        if let Some(dl) = deadline {
+            if Instant::now() >= dl {
+                anyhow::bail!(
+                    "時間制限を超過したため探索を中断しました（{}手まで探索）。",
+                    step
+                );
+            }
+        }
+        Ok(())
+    };
 
     let solutions_upto = solutions_upto.unwrap_or(usize::MAX);
     match algorithm {
@@ -98,6 +137,7 @@ fn solve_impl(
                 match solver.advance()? {
                     SolverStatus::Intermediate(step) => {
                         report_progress(progress.as_ref(), step as usize)?;
+                        check_deadline(step)?;
                     }
                     SolverStatus::Mate(reconstructor) => return Ok(reconstructor.solutions()),
                     SolverStatus::NoSolution => return Ok(vec![]),
@@ -110,6 +150,7 @@ fn solve_impl(
                 match solver.advance()? {
                     SolverStatus::Intermediate(step) => {
                         report_progress(progress.as_ref(), step as usize)?;
+                        check_deadline(step)?;
                     }
                     SolverStatus::Mate(reconstructor) => return Ok(reconstructor.solutions()),
                     SolverStatus::NoSolution => return Ok(vec![]),

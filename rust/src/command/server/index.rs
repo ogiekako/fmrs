@@ -106,6 +106,17 @@ struct SolveQuery {
     solutions_upto: Option<usize>,
 }
 
+fn helpmate_server_time_limit() -> Option<std::time::Duration> {
+    match std::env::var("FMRS_SOLVE_TIME_LIMIT_SECS")
+        .ok()
+        .and_then(|s| s.parse::<f64>().ok())
+    {
+        Some(secs) if secs <= 0.0 => None,
+        Some(secs) => Some(std::time::Duration::from_secs_f64(secs)),
+        None => Some(std::time::Duration::from_secs(300)),
+    }
+}
+
 // Returns line delimited json stream
 #[post("/solve")]
 async fn solve(query: web::Query<SolveQuery>, body_sfen: String) -> HttpResponse {
@@ -114,18 +125,20 @@ async fn solve(query: web::Query<SolveQuery>, body_sfen: String) -> HttpResponse
         Err(message) => return HttpResponse::BadRequest().body(message),
     };
     let solutions_upto = query.solutions_upto.unwrap_or(10);
+    let time_limit = helpmate_server_time_limit();
 
     let (step_tx, step_rx) = futures::channel::mpsc::unbounded::<usize>();
     let (res_tx, res_rx) = futures::channel::mpsc::unbounded::<SolveResponse>();
 
     std::thread::spawn(move || {
         let mut problem = problem;
-        let res = match crate::solver::solve_with_progress(
+        let res = match crate::solver::solve_with_progress_and_timeout(
             step_tx,
             problem.clone(),
             Some(solutions_upto),
             Algorithm::Standard,
             None,
+            time_limit,
         ) {
             Ok(solutions) => {
                 if solutions.is_empty() {
@@ -249,10 +262,7 @@ fn futsuu_server_config() -> SearchConfig {
 }
 
 #[post("/solve_futsuu")]
-async fn solve_futsuu(
-    query: web::Query<SolveFutsuuQuery>,
-    body_sfen: String,
-) -> HttpResponse {
+async fn solve_futsuu(query: web::Query<SolveFutsuuQuery>, body_sfen: String) -> HttpResponse {
     let problem = match decode_and_validate_futsuu_position(&body_sfen) {
         Ok(problem) => problem,
         Err(message) => return HttpResponse::BadRequest().body(message),
@@ -312,8 +322,8 @@ async fn solve_futsuu(
                         }
                     } else {
                         drop(solver);
-                        let rem_secs = total_time_limit
-                            .map(|lim| (lim - t0.elapsed().as_secs_f64()).max(0.5));
+                        let rem_secs =
+                            total_time_limit.map(|lim| (lim - t0.elapsed().as_secs_f64()).max(0.5));
                         let mut verifier = ConventionalVerifier::new(PerfectionConfig {
                             hash_mb: verify_hash_mb,
                             solve_node_limit: 10_000_000,

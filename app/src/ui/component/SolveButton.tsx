@@ -244,7 +244,7 @@ export default function SolveButton(props: {
         label={
           isFutsuu
             ? "サーバーで解図する（高速・最大10分）"
-            : "サーバーで解図する（最大60分）"
+            : "サーバーで解図する（最大5分）"
         }
         checked={props.useServer}
         onChange={(e) => {
