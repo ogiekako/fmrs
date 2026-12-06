@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <title>Redirecting to 最善詰ソルバー...</title>
+    <script>
+      (function () {
+        var p = window.location.pathname;
+        var next = p.replace(/\/futsuu(\/|$)/, "/saizen$1");
+        if (next === p) {
+          next = p.replace(/\/futsuu\.html$/, "/saizen");
+        }
+        window.location.replace(
+          next + window.location.search + window.location.hash
+        );
+      })();
+    </script>
+  </head>
+  <body>
+    <p>最善詰ソルバー (/saizen) へ移動します。</p>
+  </body>
+</html>

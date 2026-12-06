@@ -62,6 +62,27 @@ export function isSaizenPageUrl(): boolean {
   );
 }
 
+/**
+ * 旧 /futsuu（および /futsuu/<sfen>）URL を /saizen（/saizen/<sfen>）へ置換リダイレクトする。
+ */
+export function redirectLegacyFutsuuUrl(): void {
+  if (typeof window === "undefined") {
+    return;
+  }
+  const base = basePath();
+  const path = window.location.pathname;
+  if (!path.startsWith(base)) {
+    return;
+  }
+  const rest = path.slice(base.length);
+  if (rest === "futsuu" || rest === "futsuu/" || rest.startsWith("futsuu/")) {
+    const suffix = rest.slice("futsuu".length);
+    const target =
+      base + "saizen" + suffix + window.location.search + window.location.hash;
+    window.history.replaceState({}, "", window.location.origin + target);
+  }
+}
+
 export function isRootSaizenUrl(): boolean {
   const base = basePath();
   const path = window.location.pathname;

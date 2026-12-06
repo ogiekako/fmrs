@@ -6,6 +6,9 @@ import App from "./App";
 import reportWebVitals from "./reportWebVitals";
 import { loadWasm } from "./wasm_main";
 import { loadKifuForJS } from "./kifu_for_js";
+import { redirectLegacyFutsuuUrl } from "./model/url";
+
+redirectLegacyFutsuuUrl();
 
 const root = ReactDOM.createRoot(
   document.getElementById("root") as HTMLElement,

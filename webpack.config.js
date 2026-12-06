@@ -69,6 +69,18 @@ module.exports = (env, argv) => {
         filename: "saizen/index.html",
         minify: false,
       }),
+      new HtmlWebpackPlugin({
+        template: "./app/public/futsuu.html",
+        filename: "futsuu.html",
+        inject: false,
+        minify: false,
+      }),
+      new HtmlWebpackPlugin({
+        template: "./app/public/futsuu.html",
+        filename: "futsuu/index.html",
+        inject: false,
+        minify: false,
+      }),
       {
         apply(compiler) {
           compiler.hooks.afterEmit.tap("CopyOgpImage", () => {
