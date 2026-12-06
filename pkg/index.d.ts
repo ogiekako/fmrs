@@ -15,15 +15,7 @@ export class BackwardSearch {
     step(): number;
 }
 
-export class OneWayMateResult {
-    private constructor();
-    free(): void;
-    [Symbol.dispose](): void;
-    is_one_way: boolean;
-    steps: number;
-}
-
-export class SaizenSolveResult {
+export class FutsuuSolveResult {
     private constructor();
     free(): void;
     [Symbol.dispose](): void;
@@ -35,6 +27,14 @@ export class SaizenSolveResult {
     nodes(): number;
     sfen(): string;
     steps(): number;
+}
+
+export class OneWayMateResult {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    is_one_way: boolean;
+    steps: number;
 }
 
 export class Solver {
@@ -67,4 +67,4 @@ export function is_white_in_check(sfen: string): boolean;
 
 export function moves_to_kif(sfen: string, moves_sfen: string): string | undefined;
 
-export function solve_saizen(problem_sfen: string, hash_mb: number, on_progress?: Function | null): SaizenSolveResult;
+export function solve_futsuu(problem_sfen: string, hash_mb: number, on_progress?: Function | null): FutsuuSolveResult;

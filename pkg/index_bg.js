@@ -66,6 +66,118 @@ export class BackwardSearch {
 }
 if (Symbol.dispose) BackwardSearch.prototype[Symbol.dispose] = BackwardSearch.prototype.free;
 
+export class FutsuuSolveResult {
+    static __wrap(ptr) {
+        const obj = Object.create(FutsuuSolveResult.prototype);
+        obj.__wbg_ptr = ptr;
+        FutsuuSolveResultFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        FutsuuSolveResultFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_futsuusolveresult_free(ptr, 0);
+    }
+    /**
+     * @returns {boolean}
+     */
+    is_mate() {
+        const ret = wasm.futsuusolveresult_is_mate(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * @returns {boolean}
+     */
+    is_no_mate() {
+        const ret = wasm.futsuusolveresult_is_no_mate(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * @returns {boolean}
+     */
+    is_suspended() {
+        const ret = wasm.futsuusolveresult_is_suspended(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * @returns {string}
+     */
+    kif() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+            wasm.futsuusolveresult_kif(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            deferred1_0 = r0;
+            deferred1_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export3(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * @returns {string}
+     */
+    moves_sfen() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+            wasm.futsuusolveresult_moves_sfen(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            deferred1_0 = r0;
+            deferred1_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export3(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * @returns {number}
+     */
+    nodes() {
+        const ret = wasm.futsuusolveresult_nodes(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {string}
+     */
+    sfen() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+            wasm.futsuusolveresult_sfen(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            deferred1_0 = r0;
+            deferred1_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export3(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * @returns {number}
+     */
+    steps() {
+        const ret = wasm.futsuusolveresult_steps(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+}
+if (Symbol.dispose) FutsuuSolveResult.prototype[Symbol.dispose] = FutsuuSolveResult.prototype.free;
+
 export class OneWayMateResult {
     static __wrap(ptr) {
         const obj = Object.create(OneWayMateResult.prototype);
@@ -111,118 +223,6 @@ export class OneWayMateResult {
     }
 }
 if (Symbol.dispose) OneWayMateResult.prototype[Symbol.dispose] = OneWayMateResult.prototype.free;
-
-export class SaizenSolveResult {
-    static __wrap(ptr) {
-        const obj = Object.create(SaizenSolveResult.prototype);
-        obj.__wbg_ptr = ptr;
-        SaizenSolveResultFinalization.register(obj, obj.__wbg_ptr, obj);
-        return obj;
-    }
-    __destroy_into_raw() {
-        const ptr = this.__wbg_ptr;
-        this.__wbg_ptr = 0;
-        SaizenSolveResultFinalization.unregister(this);
-        return ptr;
-    }
-    free() {
-        const ptr = this.__destroy_into_raw();
-        wasm.__wbg_saizensolveresult_free(ptr, 0);
-    }
-    /**
-     * @returns {boolean}
-     */
-    is_mate() {
-        const ret = wasm.saizensolveresult_is_mate(this.__wbg_ptr);
-        return ret !== 0;
-    }
-    /**
-     * @returns {boolean}
-     */
-    is_no_mate() {
-        const ret = wasm.saizensolveresult_is_no_mate(this.__wbg_ptr);
-        return ret !== 0;
-    }
-    /**
-     * @returns {boolean}
-     */
-    is_suspended() {
-        const ret = wasm.saizensolveresult_is_suspended(this.__wbg_ptr);
-        return ret !== 0;
-    }
-    /**
-     * @returns {string}
-     */
-    kif() {
-        let deferred1_0;
-        let deferred1_1;
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
-            wasm.saizensolveresult_kif(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            deferred1_0 = r0;
-            deferred1_1 = r1;
-            return getStringFromWasm0(r0, r1);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export3(deferred1_0, deferred1_1, 1);
-        }
-    }
-    /**
-     * @returns {string}
-     */
-    moves_sfen() {
-        let deferred1_0;
-        let deferred1_1;
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
-            wasm.saizensolveresult_moves_sfen(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            deferred1_0 = r0;
-            deferred1_1 = r1;
-            return getStringFromWasm0(r0, r1);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export3(deferred1_0, deferred1_1, 1);
-        }
-    }
-    /**
-     * @returns {number}
-     */
-    nodes() {
-        const ret = wasm.saizensolveresult_nodes(this.__wbg_ptr);
-        return ret;
-    }
-    /**
-     * @returns {string}
-     */
-    sfen() {
-        let deferred1_0;
-        let deferred1_1;
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
-            wasm.saizensolveresult_sfen(retptr, this.__wbg_ptr);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            deferred1_0 = r0;
-            deferred1_1 = r1;
-            return getStringFromWasm0(r0, r1);
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export3(deferred1_0, deferred1_1, 1);
-        }
-    }
-    /**
-     * @returns {number}
-     */
-    steps() {
-        const ret = wasm.saizensolveresult_steps(this.__wbg_ptr);
-        return ret >>> 0;
-    }
-}
-if (Symbol.dispose) SaizenSolveResult.prototype[Symbol.dispose] = SaizenSolveResult.prototype.free;
 
 export class Solver {
     __destroy_into_raw() {
@@ -418,22 +418,22 @@ export function moves_to_kif(sfen, moves_sfen) {
  * @param {string} problem_sfen
  * @param {number} hash_mb
  * @param {Function | null} [on_progress]
- * @returns {SaizenSolveResult}
+ * @returns {FutsuuSolveResult}
  */
-export function solve_saizen(problem_sfen, hash_mb, on_progress) {
+export function solve_futsuu(problem_sfen, hash_mb, on_progress) {
     try {
         const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
         const val2 = +hash_mb;
         const ptr0 = passStringToWasm0(problem_sfen, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
         const len0 = WASM_VECTOR_LEN;
-        wasm.solve_saizen(retptr, ptr0, len0, val2, isLikeNone(on_progress) ? 0 : addToExternrefTable0(on_progress));
+        wasm.solve_futsuu(retptr, ptr0, len0, val2, isLikeNone(on_progress) ? 0 : addToExternrefTable0(on_progress));
         var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
         var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
         var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
         if (r2) {
             throw takeFromExternrefTable0(r1);
         }
-        return SaizenSolveResult.__wrap(r0);
+        return FutsuuSolveResult.__wrap(r0);
     } finally {
         wasm.__wbindgen_add_to_stack_pointer(16);
     }
@@ -488,12 +488,12 @@ export function __wbindgen_init_externref_table() {
 const BackwardSearchFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_backwardsearch_free(ptr, 1));
+const FutsuuSolveResultFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_futsuusolveresult_free(ptr, 1));
 const OneWayMateResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_onewaymateresult_free(ptr, 1));
-const SaizenSolveResultFinalization = (typeof FinalizationRegistry === 'undefined')
-    ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_saizensolveresult_free(ptr, 1));
 const SolverFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_solver_free(ptr, 1));
