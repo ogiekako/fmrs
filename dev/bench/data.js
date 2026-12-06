@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796442982659,
+  "lastUpdate": 1796524128899,
   "repoUrl": "https://github.com/ogiekako/fmrs",
   "entries": {
     "Rust Benchmark": [
@@ -67666,6 +67666,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "bench_near_mate",
             "value": 80187739,
+            "unit": "Instructions"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "committer": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "distinct": true,
+          "id": "67c6d12d2aea3a9ca317abfc28d11dbcb5fefea1",
+          "message": "普通詰ソルバー(futsuu)を厳密ミニマックス最善詰ソルバー(saizen)へ全面移行\n\n- fmrs_core::futsuu を fmrs_core::saizen へ移行し、ConventionalVerifier (perfection.rs) および shtsume_backend を削除\n- 有界 df-pn と攻方持駒の単調優越テーブルを用いた厳密ミニマックス最短手数証明エンジン (exact_minimax.rs) を実装し、無駄合・駒余り許容の下で厳密な最善手数 (攻方最短・受方最長) と最適手順を保証\n- 総当たりミニマックスオラクルとの一致検証テスト (saizen_exact_minimax.rs) を追加\n- WASM API (solve_saizen)、サーバーエンドポイント (/solve_saizen)、Web UI (/saizen・最善詰ソルバー)、およびテストを更新",
+          "timestamp": "2026-12-06T11:25:19+09:00",
+          "tree_id": "d60315fc7c640f953535f5b697162de45cb273ed",
+          "url": "https://github.com/ogiekako/fmrs/commit/67c6d12d2aea3a9ca317abfc28d11dbcb5fefea1"
+        },
+        "date": 1796524121474,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "bench_black_advance",
+            "value": 2390,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_white_advance",
+            "value": 5604,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_reachable",
+            "value": 11468,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_attacker",
+            "value": 105982,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_canonicalize",
+            "value": 942,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_near_mate",
+            "value": 81541217,
             "unit": "Instructions"
           }
         ]
