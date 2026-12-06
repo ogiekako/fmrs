@@ -107,9 +107,26 @@ def promote : Kind → Option Kind
   | .rook => some .proRook
   | _ => none
 
+def maybe_unpromote : Kind → Kind
+  | .proPawn => .pawn
+  | .proLance => .lance
+  | .proKnight => .knight
+  | .proSilver => .silver
+  | .proBishop => .bishop
+  | .proRook => .rook
+  | k => k
+
 def isHandKind : Kind → Bool
   | .pawn | .lance | .knight | .silver | .gold | .bishop | .rook => true
   | _ => false
+
+@[simp] theorem maybe_unpromote_isHandKind (k : Kind) :
+    k ≠ .king → k.maybe_unpromote.isHandKind = true := by
+  cases k <;> simp [maybe_unpromote, isHandKind]
+
+@[simp] theorem maybe_unpromote_of_isHandKind {k : Kind} (h : k.isHandKind = true) :
+    k.maybe_unpromote = k := by
+  cases k <;> simp [isHandKind, maybe_unpromote] at h ⊢
 
 def isLinePiece : Kind → Bool
   | .lance | .bishop | .rook | .proBishop | .proRook => true

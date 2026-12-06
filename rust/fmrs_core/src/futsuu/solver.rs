@@ -26,7 +26,7 @@ use crate::futsuu::proof::{
 use crate::futsuu::tbase::TBase;
 use crate::futsuu::types::{
     sq_file, sq_rank, MKey, Move, MoveChain, MvItem, SearchConfig, SearchResult, TData, DISTANCE,
-    INFINATE, IS_SKOMA, MAKE_TREE_PN_PLUS, PRE_DISPROOF_MAX, PRE_PROOF_MAX, PROMOTED, PROOF_MAX,
+    INFINATE, MAKE_TREE_PN_PLUS, PRE_DISPROOF_MAX, PRE_PROOF_MAX, PROMOTED, PROOF_MAX,
     TSUME_MAX_DEPTH,
 };
 
@@ -824,7 +824,7 @@ impl Solver {
         root: &P,
         heuristic: &mut H,
     ) -> SearchResult {
-        self.solve_with_pn_cap(root, heuristic, PROOF_MAX - 1)
+        self.solve_with_pn_cap(root, heuristic, INFINATE - 1)
     }
 
     fn solve_with_pn_cap<P: PositionBackend, H: SearchHeuristic<P>>(
@@ -877,6 +877,20 @@ impl Solver {
         } else {
             self.bn_search_or::<P, H, false>(root, th_tdata, &mut mvlist, heuristic);
         }
+        if mvlist.tdata.pn != 0 && mvlist.tdata.dn != 0 && !self.suspend && !self.error {
+            let tbase = &mut self.tbase;
+            if crate::futsuu::proof::verify_coinductive_nomate(
+                root,
+                |ks, tn| {
+                    let mut tmp = MvItem::empty_root();
+                    tbase.lookup(ks, &mut tmp, tn);
+                    tmp.tdata
+                },
+                4096,
+            ) {
+                mvlist.tdata = TData::FUDUMI;
+            }
+        }
         if max_pn_cap > PROOF_MAX - 1
             && mvlist.tdata.pn != 0
             && mvlist.tdata.dn != 0
@@ -892,6 +906,20 @@ impl Solver {
                 self.bn_search_or::<P, H, true>(root, th_ext, &mut mvlist, heuristic);
             } else {
                 self.bn_search_or::<P, H, false>(root, th_ext, &mut mvlist, heuristic);
+            }
+            if mvlist.tdata.pn != 0 && mvlist.tdata.dn != 0 && !self.suspend && !self.error {
+                let tbase = &mut self.tbase;
+                if crate::futsuu::proof::verify_coinductive_nomate(
+                    root,
+                    |ks, tn| {
+                        let mut tmp = MvItem::empty_root();
+                        tbase.lookup(ks, &mut tmp, tn);
+                        tmp.tdata
+                    },
+                    4096,
+                ) {
+                    mvlist.tdata = TData::FUDUMI;
+                }
             }
         }
         self.last_bn_nodes = self.nodes;
@@ -1046,7 +1074,11 @@ impl Solver {
     fn tsumi_proof<P: PositionBackend>(pos: &P, mvlist: &mut MvItem, pflag: bool) {
         mvlist.tdata = TData::TSUMI;
         let enemy_mkey = pos.mkey(pos.turn().flip());
-        mvlist.mkey = if pflag { enemy_mkey } else { proof_koma(pos) };
+        mvlist.mkey = if pflag {
+            crate::futsuu::futsuu_kernel::futile_drop_proof_koma(enemy_mkey)
+        } else {
+            proof_koma(pos)
+        };
         if !enemy_mkey.is_empty() {
             mvlist.set_inc(true);
             mvlist.nouse = mvlist.mkey.total();
@@ -1367,34 +1399,12 @@ impl Solver {
         } else if m1.cap_koma != 0 {
             atk_after.inc(m1.cap_koma % PROMOTED);
         }
-        let child_pmk = if m1.is_double_check || IS_SKOMA[m1.final_atk_koma as usize] {
-            MKey::EMPTY
-        } else {
-            let mut m = atk_after;
-            let def_m = pos.mkey(tn.flip());
-            if def_m.hi() != 0 {
-                m.set_hi(0);
-            }
-            if def_m.ka() != 0 {
-                m.set_ka(0);
-            }
-            if def_m.ki() != 0 {
-                m.set_ki(0);
-            }
-            if def_m.gi() != 0 {
-                m.set_gi(0);
-            }
-            if def_m.ke() != 0 {
-                m.set_ke(0);
-            }
-            if def_m.ky() != 0 {
-                m.set_ky(0);
-            }
-            if def_m.fu() != 0 {
-                m.set_fu(0);
-            }
-            m
-        };
+        let child_pmk = crate::futsuu::futsuu_kernel::proof_koma_leaf(
+            m1.is_double_check,
+            crate::futsuu::types::koma_to_kind(m1.final_atk_koma),
+            atk_after,
+            pos.mkey(tn.flip()),
+        );
         child_item.mkey = child_pmk;
         if !SIMPLE {
             if !atk_after.is_empty() {
@@ -2914,8 +2924,12 @@ impl Solver {
             }
             let (dn_val, dcnt) = if pos.count() > 0 {
                 disproof_number(list)
+            } else if list[0].tdata.pn == 0 {
+                (INFINATE, 0)
+            } else if list.iter().all(|it| it.tdata.dn == 0) {
+                (0, 0)
             } else {
-                (list[0].tdata.dn, 0)
+                (1, 0)
             };
             mvlist.tdata.dn = dn_val;
             mvlist.tdata.sh = list[0].tdata.sh.saturating_add(1);
@@ -3321,12 +3335,7 @@ impl Solver {
                 mvlist.tdata.pn = pn_val;
                 mvlist.tdata.sh = list[0].tdata.sh.saturating_add(1);
 
-                if list[0].tdata.pn >= PRE_PROOF_MAX - 1 && list[0].tdata.dn == 1 {
-                    mvlist.tdata.dn = 0;
-                    mvlist.tdata.pn = INFINATE;
-                    pcnt = p;
-                    break;
-                } else if mvlist.tdata.pn > PRE_PROOF_MAX
+                if mvlist.tdata.pn > PRE_PROOF_MAX
                     && mvlist.tdata.dn != 0
                     && list.len() > 1
                     && list[1].tdata.pn != 0
@@ -3373,7 +3382,7 @@ impl Solver {
                         proof_koma_and_simple(pos, mvlist, list);
                     } else if proof_flag {
                         let enemy_mkey = pos.mkey(pos.turn().flip());
-                        mvlist.mkey = enemy_mkey;
+                        mvlist.mkey = crate::futsuu::futsuu_kernel::futile_drop_proof_koma(enemy_mkey);
                         mvlist.set_inc(list[0].inc());
                         mvlist.set_hinc(list[0].inc());
                         mvlist.nouse = list[0]

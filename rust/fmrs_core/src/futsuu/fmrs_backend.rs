@@ -110,11 +110,6 @@ fn sq_to_fmrs(sq: usize) -> Square {
     SQ_TO_FMRS[sq]
 }
 
-#[inline(always)]
-fn sq_from_fmrs(sq: Square) -> usize {
-    SQ_FROM_FMRS[sq.index()] as usize
-}
-
 /// Convert a `shtsume::Move` into an `fmrs_core::position::Movement`.
 #[inline]
 pub fn move_to_movement(mv: Move) -> Movement {
@@ -613,7 +608,6 @@ pub(crate) fn has_attack_on(pos: &PositionAux, attacker_color: Color, sq: Square
 }
 
 thread_local! {
-    static DUMMY_BUF: RefCell<Vec<Movement>> = RefCell::new(Vec::with_capacity(8));
     static RAW_MOV_POOL: RefCell<Vec<Vec<Movement>>> = RefCell::new(
         (0..4).map(|_| Vec::with_capacity(128)).collect()
     );
@@ -756,30 +750,9 @@ impl FmrsPos {
         self.is_legal_pawn_drop_slow(dest)
     }
 
+    #[inline(always)]
     fn is_legal_pawn_drop_slow(&self, dest: Square) -> bool {
-        let mut child = self.pos.clone();
-        child.set(dest, Color::BLACK, Kind::Pawn);
-        child.set_turn(Color::WHITE);
-        let opts = AdvanceOptions {
-            max_allowed_branches: Some(0),
-            assume_not_in_check: false,
-        };
-        // A pawn drop onto an empty square cannot discover a second attacker, so the
-        // dropped pawn is the unique attacker on White's king.
-        let atk = Attacker {
-            pos: dest,
-            kind: Kind::Pawn,
-            double_check: None,
-        };
-        DUMMY_BUF.with(|cell| {
-            let mut dummy = cell.borrow_mut();
-            dummy.clear();
-            match advance_white_with_attacker(&child, &opts, Some(atk), &mut dummy) {
-                Err(crate::position::advance::AdvanceError::TooManyBranches) => true,
-                Ok(_) => !dummy.is_empty(),
-                Err(_) => false,
-            }
-        })
+        !crate::futsuu::futsuu_kernel::is_pawn_drop_uchifuzume(&self.pos, dest)
     }
 
     /// Futile interposition check on `dest` (analogous to `invalid_drops` in shtsume's `ntbase.c`).
@@ -794,11 +767,6 @@ impl FmrsPos {
             & self.pos.bitboard(Color::BLACK, Kind::Lance);
         candidates |= bishop_reachable(occ, dest_sq) & (self.pos.bishopish() & black_bb);
         candidates |= rook_reachable(occ, dest_sq) & (self.pos.rookish() & black_bb);
-
-        let opts_zero = AdvanceOptions {
-            max_allowed_branches: Some(0),
-            assume_not_in_check: false,
-        };
 
         for src_sq in candidates {
             let src_kind = self.pos.must_get_kind(src_sq);
@@ -836,16 +804,7 @@ impl FmrsPos {
                 let Some(atk) = attacker(&test_pos, Color::WHITE, false) else {
                     continue;
                 };
-                let is_imm_mate = DUMMY_BUF.with(|cell| {
-                    let mut dummy = cell.borrow_mut();
-                    dummy.clear();
-                    match advance_white_with_attacker(&test_pos, &opts_zero, Some(atk), &mut dummy)
-                    {
-                        Ok(_) => dummy.is_empty(),
-                        Err(_) => false,
-                    }
-                });
-                if is_imm_mate {
+                if crate::futsuu::futsuu_kernel::is_checkmate_pos(&test_pos, atk) {
                     return true;
                 }
                 let n_oute = if atk.double_check.is_some() { 2 } else { 1 };
@@ -872,27 +831,9 @@ impl FmrsPos {
 
     #[inline]
     fn test_drop_1ply_mate(&self, dest_sq: Square, kind: Kind, ktype: u8) -> Option<OnePlyMate> {
-        let mut test_pos = self.pos.clone();
-        test_pos.set(dest_sq, Color::BLACK, kind);
-        test_pos.set_turn(Color::WHITE);
-        let opts_zero = AdvanceOptions {
-            max_allowed_branches: Some(0),
-            assume_not_in_check: false,
-        };
-        let atk = Attacker {
-            pos: dest_sq,
-            kind,
-            double_check: None,
-        };
-        let is_mate = DUMMY_BUF.with(|cell| {
-            let mut dummy = cell.borrow_mut();
-            dummy.clear();
-            match advance_white_with_attacker(&test_pos, &opts_zero, Some(atk), &mut dummy) {
-                Ok(_) => dummy.is_empty(),
-                Err(_) => false,
-            }
-        });
-        if is_mate {
+        let test_pos = self.pos.after_black_drop_for_white(dest_sq, kind);
+        let atk = Attacker::single(dest_sq, kind);
+        if crate::futsuu::futsuu_kernel::is_checkmate_pos(&test_pos, atk) {
             Some(OnePlyMate {
                 mv: Move::drop(ktype, SQ_FROM_FMRS[dest_sq.index()] as u8),
                 src_koma: 0,
@@ -922,10 +863,6 @@ impl FmrsPos {
             None => SPC,
         };
         let d_idx = SQ_FROM_FMRS[dest_sq.index()];
-        let opts_zero = AdvanceOptions {
-            max_allowed_branches: Some(0),
-            assume_not_in_check: false,
-        };
 
         for src_sq in candidates {
             let src_kind = self.pos.must_get_kind(src_sq);
@@ -983,16 +920,7 @@ impl FmrsPos {
                 let Some(atk) = attacker(&test_pos, Color::WHITE, false) else {
                     continue;
                 };
-                let is_mate = DUMMY_BUF.with(|cell| {
-                    let mut dummy = cell.borrow_mut();
-                    dummy.clear();
-                    match advance_white_with_attacker(&test_pos, &opts_zero, Some(atk), &mut dummy)
-                    {
-                        Ok(_) => dummy.is_empty(),
-                        Err(_) => false,
-                    }
-                });
-                if is_mate {
+                if crate::futsuu::futsuu_kernel::is_checkmate_pos(&test_pos, atk) {
                     let s_idx = SQ_FROM_FMRS[src_sq.index()];
                     let mv = if promote {
                         Move::promote(s_idx, d_idx)
@@ -1435,29 +1363,7 @@ impl PositionBackend for FmrsPos {
     }
 
     fn drop_check(&self, ktype: u8) -> bool {
-        let ou_sq = sq_to_fmrs(self.white_ou as usize);
-        let kind = ktype_to_kind(ktype);
-        let occ = self.pos.occupied_bb();
-        let empty_attack = match kind {
-            Kind::Pawn => {
-                if ou_sq.row() >= 8 {
-                    return false;
-                }
-                let sq = Square::new(ou_sq.col(), ou_sq.row() + 1);
-                if occ.contains(sq) || self.pos.col_has_pawn(Color::BLACK, sq.col()) {
-                    return false;
-                }
-                let mv = Move::drop(FU, sq_from_fmrs(sq) as u8);
-                return self.is_legal_pawn_drop(mv);
-            }
-            Kind::Lance => lance_reachable(occ, Color::WHITE, ou_sq).and_not(occ),
-            Kind::Knight => knight_power(Color::WHITE, ou_sq).and_not(occ),
-            Kind::Silver | Kind::Gold => power(Color::WHITE, ou_sq, kind).and_not(occ),
-            Kind::Bishop => bishop_reachable(occ, ou_sq).and_not(occ),
-            Kind::Rook => rook_reachable(occ, ou_sq).and_not(occ),
-            _ => return false,
-        };
-        !empty_attack.is_empty()
+        crate::futsuu::futsuu_kernel::can_drop_check_kind(&self.pos, ktype_to_kind(ktype))
     }
 
     #[inline(always)]

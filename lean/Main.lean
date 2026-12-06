@@ -106,6 +106,73 @@ private partial def processEvasionLines (stdin : IO.FS.Stream) (stdout : IO.FS.S
       stdout.putStrLn (" ".intercalate tokens)
   processEvasionLines stdin stdout (idx + 1)
 
+private def parseMKeyFromAt (nums : List Nat) (offset : Nat) : MKey := {
+  pawn   := nums.getD (offset + 0) 0
+  lance  := nums.getD (offset + 1) 0
+  knight := nums.getD (offset + 2) 0
+  silver := nums.getD (offset + 3) 0
+  gold   := nums.getD (offset + 4) 0
+  bishop := nums.getD (offset + 5) 0
+  rook   := nums.getD (offset + 6) 0
+}
+
+private def formatMKey (m : MKey) : String :=
+  s!"{m.pawn},{m.lance},{m.knight},{m.silver},{m.gold},{m.bishop},{m.rook}"
+
+private def parseFutsuuLine (line : String) : FutsuuSpec.FutsuuPos × MKey × MKey :=
+  let nums := (line.trimAscii.toString.splitOn " ").filter (fun s => !s.isEmpty) |>.map String.toNat!
+  let cellArr : Array Cell := (List.range 81).foldl (fun acc i =>
+    let code := nums.getD i 0
+    acc.push (decodeCell code)) #[]
+  let bh := parseMKeyFromAt nums 81
+  let wh := parseMKeyFromAt nums 88
+  let turnCode := nums.getD 95 0
+  let attMin := parseMKeyFromAt nums 96
+  let defMax := parseMKeyFromAt nums 103
+  let board : Square → Cell := fun sq => cellArr.getD sq.val .empty
+  let turn : Color := if turnCode == 0 then .black else .white
+  ({ board := board, blackHand := bh, whiteHand := wh, turn := turn }, attMin, defMax)
+
+private partial def processFutsuuLines (stdin : IO.FS.Stream) (stdout : IO.FS.Stream) (idx : Nat) : IO Unit := do
+  let line ← stdin.getLine
+  if line.isEmpty then
+    return ()
+  let trimmed := line.trimAscii.toString
+  if trimmed.isEmpty then
+    return ()
+  let (fpos, attMin, defMax) := parseFutsuuLine trimmed
+  let pos := fpos.toPosAux
+  let pt := Generated.proof_tbase_mkey_kernel attMin defMax fpos.blackHand fpos.whiteHand
+  if fpos.turn.isBlack then
+    let checks := Proofs.gen_futsuu_checks_list pos
+    if idx < 80 then
+      let specChecks := Spec.allCandidateMovements.filter (FutsuuSpec.isLegalFutsuuCheckB fpos)
+      let coreMoves := checks.map HintedMovement.core
+      if coreMoves.length != specChecks.length ||
+         !(coreMoves.all (fun m => specChecks.contains m)) ||
+         !(specChecks.all (fun m => coreMoves.contains m)) then
+        throw (IO.userError s!"Internal FutsuuSpec vs gen_futsuu_checks_list mismatch at line {idx}")
+    let dropFlags := Kind.handKinds.map (fun k =>
+      if Generated.can_drop_check_kind pos k then "1" else "0")
+    let dl := Generated.disproof_koma_leaf_pos pos fpos.blackHand fpos.whiteHand
+    let hdr := [
+      s!"C:{",".intercalate dropFlags}",
+      s!"DL:{formatMKey dl}",
+      s!"PT:{formatMKey pt}"
+    ]
+    let tokens := hdr ++ checks.map formatHintedMove
+    stdout.putStrLn (" ".intercalate tokens)
+  else
+    match Generated.find_attacker pos .white false with
+    | none =>
+        stdout.putStrLn s!"NO_ATTACKER PT:{formatMKey pt}"
+    | some att =>
+        let isCm := Generated.is_checkmate_pos pos att
+        let pl := Generated.proof_koma_leaf att.has_double_check att.kind fpos.blackHand fpos.whiteHand
+        let cmBit := if isCm then "1" else "0"
+        stdout.putStrLn s!"CM:{cmBit} PL:{formatMKey pl} PT:{formatMKey pt}"
+  processFutsuuLines stdin stdout (idx + 1)
+
 def main (args : List String) : IO Unit := do
   match args with
   | ["--batch-verify"] =>
@@ -118,5 +185,10 @@ def main (args : List String) : IO Unit := do
       let stdout ← IO.getStdout
       processEvasionLines stdin stdout 0
       stdout.flush
+  | ["--batch-verify-futsuu"] =>
+      let stdin ← IO.getStdin
+      let stdout ← IO.getStdout
+      processFutsuuLines stdin stdout 0
+      stdout.flush
   | _ =>
-      IO.println "Fmrs Lean 4 formal verification suite (--batch-verify | --batch-verify-evasion)"
+      IO.println "Fmrs Lean 4 formal verification suite (--batch-verify | --batch-verify-evasion | --batch-verify-futsuu)"

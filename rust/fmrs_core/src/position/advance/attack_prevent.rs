@@ -370,3 +370,21 @@ impl MoveSink for BoundedEvasionMoveSink<'_> {
         Ok(())
     }
 }
+
+/// Zero-allocation check returning `true` iff `gen_evasions(pos, att, should_return_check)`
+/// emits at least one legal evasion move.
+#[inline(always)]
+pub fn has_evasion(pos: &PositionAux, att: Attacker, should_return_check: bool) -> bool {
+    struct AnyEvasionSink;
+    impl MoveSink for AnyEvasionSink {
+        #[inline(always)]
+        fn emit_drop(&mut self, _: Square, _: Kind) -> AdvanceResult<()> {
+            Err(AdvanceError::TooManyBranches)
+        }
+        #[inline(always)]
+        fn emit_move(&mut self, _: Square, _: Kind, _: Square, _: bool) -> AdvanceResult<()> {
+            Err(AdvanceError::TooManyBranches)
+        }
+    }
+    gen_evasions(pos, att, should_return_check, &mut AnyEvasionSink).is_err()
+}

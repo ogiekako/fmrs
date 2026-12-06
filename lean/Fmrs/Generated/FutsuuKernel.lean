@@ -1,0 +1,205 @@
+-- AUTO-GENERATED FROM `rust/fmrs_core/src/futsuu/futsuu_kernel.rs`.
+-- DO NOT EDIT MANUALLY. Regenerate via:
+--   UPDATE_LEAN_KERNEL=1 cargo test -p fmrs_core --test transpile_black_kernel
+
+import Fmrs.Primitives
+import Fmrs.Generated.BlackKernel
+import Fmrs.Generated.EvasionKernel
+import Fmrs.FutsuuPrimitives
+
+namespace Fmrs.Generated
+
+def is_pawn_drop_uchifuzume (pos : PositionAux) (pawn_sq : Square) : Bool :=
+  let after := (pos).after_black_drop_for_white (pawn_sq) (Kind.pawn)
+  (!(has_evasion (after) (Attacker.single (pawn_sq) (Kind.pawn)) (false)))
+
+def accept_futsuu_check_drop (pos : PositionAux) (dst : Square) (kind : Kind) : Bool :=
+  if (kind == Kind.pawn) then
+    (!(is_pawn_drop_uchifuzume (pos) (dst)))
+  else
+    true
+
+def gen_raw_black_checks (pos : PositionAux) : List HintedMovement :=
+  match find_attacker (pos) (Color.black) (false) with
+    | some att =>
+      gen_evasions (pos) (att) (true)
+    | none =>
+      gen_black_checks (pos)
+
+def is_checkmate_pos (white_pos : PositionAux) (att : Attacker) : Bool :=
+  (!(has_evasion (white_pos) (att) (false)))
+
+def can_drop_check_kind (pos : PositionAux) (kind : Kind) : Bool :=
+  let ou_sq := (pos).white_king_pos
+  let occ := (pos).occupied_bb
+  match kind with
+    | Kind.pawn =>
+      let sqs := (pawn_power (Color.white) (ou_sq)).andNot (occ)
+      match (sqs).firstSq with
+        | none =>
+          false
+        | some sq =>
+          ((!((pos).black_col_has_pawn (sq))) && (!(is_pawn_drop_uchifuzume (pos) (sq))))
+    | Kind.lance =>
+      (!(((lance_reachable (occ) (Color.white) (ou_sq)).andNot (occ)).isEmpty))
+    | Kind.knight =>
+      (!(((knight_power (Color.white) (ou_sq)).andNot (occ)).isEmpty))
+    | Kind.silver | Kind.gold =>
+      (!(((power (Color.white) (ou_sq) (kind)).andNot (occ)).isEmpty))
+    | Kind.bishop =>
+      (!(((bishop_reachable (occ) (ou_sq)).andNot (occ)).isEmpty))
+    | Kind.rook =>
+      (!(((rook_reachable (occ) (ou_sq)).andNot (occ)).isEmpty))
+    | _ =>
+      false
+
+def card_dominates_for_mate (query_mkey : MKey) (card_mkey : MKey) (card_is_mate : Bool) : Bool :=
+  (card_is_mate && (query_mkey).geAll (card_mkey))
+
+def card_dominates_for_nomate (query_mkey : MKey) (card_mkey : MKey) (card_is_nomate : Bool) : Bool :=
+  (card_is_nomate && (card_mkey).geAll (query_mkey))
+
+def eval_card_verdict (query_mkey : MKey) (card_mkey : MKey) (card_is_mate : Bool) (card_is_nomate : Bool) : Verdict :=
+  if card_dominates_for_mate (query_mkey) (card_mkey) (card_is_mate) then
+    Verdict.mate
+  else
+    if card_dominates_for_nomate (query_mkey) (card_mkey) (card_is_nomate) then
+      Verdict.noMate
+    else
+      Verdict.unknown
+
+def ancestor_dominates_cycle (anc_mkey : MKey) (cur_mkey : MKey) : Bool :=
+  (anc_mkey).geAll (cur_mkey)
+
+def proof_leaf_clear_if_def_has (m : MKey) (def_mkey : MKey) (kind : Kind) : MKey :=
+  if ((def_mkey).kindCount (kind) != 0) then
+    (m).withKindCount (kind) (0)
+  else
+    m
+
+def proof_koma_leaf (is_double_check : Bool) (atk_kind : Kind) (att_mkey : MKey) (def_mkey : MKey) : MKey :=
+  if (is_double_check || (!((atk_kind).isLinePiece))) then
+    MKey.EMPTY
+  else
+    let m := proof_leaf_clear_if_def_has (att_mkey) (def_mkey) (Kind.rook)
+    let m := proof_leaf_clear_if_def_has (m) (def_mkey) (Kind.bishop)
+    let m := proof_leaf_clear_if_def_has (m) (def_mkey) (Kind.gold)
+    let m := proof_leaf_clear_if_def_has (m) (def_mkey) (Kind.silver)
+    let m := proof_leaf_clear_if_def_has (m) (def_mkey) (Kind.knight)
+    let m := proof_leaf_clear_if_def_has (m) (def_mkey) (Kind.lance)
+    proof_leaf_clear_if_def_has (m) (def_mkey) (Kind.pawn)
+
+def proof_koma_or_mkey (child_mkey : MKey) (is_drop : Bool) (drop_kind : Kind) (has_cap : Bool) (cap_kind : Kind) : MKey :=
+  if is_drop then
+    (child_mkey).incKind (drop_kind)
+  else
+    if has_cap then
+      (child_mkey).decKind ((cap_kind).maybe_unpromote)
+    else
+      child_mkey
+
+def proof_koma_and_step (acc : MKey) (child_mkey : MKey) : MKey :=
+  (acc).max (child_mkey)
+
+def proof_and_clamp_kind (m : MKey) (att_mkey : MKey) (def_mkey : MKey) (kind : Kind) : MKey :=
+  if ((def_mkey).kindCount (kind) == 0) then
+    (m).withKindCount (kind) ((att_mkey).kindCount (kind))
+  else
+    m
+
+def proof_koma_and_finalize (max_children_mkey : MKey) (att_mkey : MKey) (def_mkey : MKey) : MKey :=
+  let m := proof_and_clamp_kind (max_children_mkey) (att_mkey) (def_mkey) (Kind.rook)
+  let m := proof_and_clamp_kind (m) (att_mkey) (def_mkey) (Kind.bishop)
+  let m := proof_and_clamp_kind (m) (att_mkey) (def_mkey) (Kind.gold)
+  let m := proof_and_clamp_kind (m) (att_mkey) (def_mkey) (Kind.silver)
+  let m := proof_and_clamp_kind (m) (att_mkey) (def_mkey) (Kind.knight)
+  let m := proof_and_clamp_kind (m) (att_mkey) (def_mkey) (Kind.lance)
+  proof_and_clamp_kind (m) (att_mkey) (def_mkey) (Kind.pawn)
+
+def futile_drop_proof_koma (att_mkey : MKey) : MKey :=
+  att_mkey
+
+def proof_tbase_mkey_kind (out : MKey) (att_cur : MKey) (def_cur : MKey) (def_max : MKey) (kind : Kind) : MKey :=
+  let tot := ((att_cur).kindCount (kind) + (def_cur).kindCount (kind))
+  let req := ((tot) - ((def_max).kindCount (kind)))
+  let cur := (out).kindCount (kind)
+  let v := if (decide (req > cur)) then
+    req
+  else
+    cur
+  (out).withKindCount (kind) (v)
+
+def proof_tbase_mkey_kernel (att_min : MKey) (def_max : MKey) (att_cur : MKey) (def_cur : MKey) : MKey :=
+  let m := proof_tbase_mkey_kind (att_min) (att_cur) (def_cur) (def_max) (Kind.pawn)
+  let m := proof_tbase_mkey_kind (m) (att_cur) (def_cur) (def_max) (Kind.lance)
+  let m := proof_tbase_mkey_kind (m) (att_cur) (def_cur) (def_max) (Kind.knight)
+  let m := proof_tbase_mkey_kind (m) (att_cur) (def_cur) (def_max) (Kind.silver)
+  let m := proof_tbase_mkey_kind (m) (att_cur) (def_cur) (def_max) (Kind.gold)
+  let m := proof_tbase_mkey_kind (m) (att_cur) (def_cur) (def_max) (Kind.bishop)
+  proof_tbase_mkey_kind (m) (att_cur) (def_cur) (def_max) (Kind.rook)
+
+def disproof_leaf_kind (m : MKey) (att_mkey : MKey) (def_mkey : MKey) (can_drop_chk : Bool) (kind : Kind) : MKey :=
+  if (((att_mkey).kindCount (kind) != 0) || ((((def_mkey).kindCount (kind) != 0) && (!(can_drop_chk))))) then
+    (m).withKindCount (kind) (((att_mkey).kindCount (kind) + (def_mkey).kindCount (kind)))
+  else
+    m
+
+def disproof_leaf_pos_kind (pos : PositionAux) (m : MKey) (att_mkey : MKey) (def_mkey : MKey) (kind : Kind) : MKey :=
+  if (((att_mkey).kindCount (kind) != 0) || ((((def_mkey).kindCount (kind) != 0) && (!(can_drop_check_kind (pos) (kind)))))) then
+    (m).withKindCount (kind) (((att_mkey).kindCount (kind) + (def_mkey).kindCount (kind)))
+  else
+    m
+
+def disproof_koma_leaf_pos (pos : PositionAux) (att_mkey : MKey) (def_mkey : MKey) : MKey :=
+  let m := disproof_leaf_pos_kind (pos) (att_mkey) (att_mkey) (def_mkey) (Kind.rook)
+  let m := disproof_leaf_pos_kind (pos) (m) (att_mkey) (def_mkey) (Kind.bishop)
+  let m := disproof_leaf_pos_kind (pos) (m) (att_mkey) (def_mkey) (Kind.gold)
+  let m := disproof_leaf_pos_kind (pos) (m) (att_mkey) (def_mkey) (Kind.silver)
+  let m := disproof_leaf_pos_kind (pos) (m) (att_mkey) (def_mkey) (Kind.knight)
+  let m := disproof_leaf_pos_kind (pos) (m) (att_mkey) (def_mkey) (Kind.lance)
+  disproof_leaf_pos_kind (pos) (m) (att_mkey) (def_mkey) (Kind.pawn)
+
+def disproof_koma_or_unit (child_mkey : MKey) (is_drop : Bool) (drop_kind : Kind) (has_cap : Bool) (cap_kind : Kind) : MKey :=
+  if is_drop then
+    (child_mkey).incKind (drop_kind)
+  else
+    if has_cap then
+      (child_mkey).decKind ((cap_kind).maybe_unpromote)
+    else
+      child_mkey
+
+def disproof_koma_or_step (acc : MKey) (unit_mkey : MKey) : MKey :=
+  (acc).min (unit_mkey)
+
+def disproof_or_clamp_kind (m : MKey) (att_mkey : MKey) (kind : Kind) : MKey :=
+  if ((att_mkey).kindCount (kind) == 0) then
+    (m).withKindCount (kind) (0)
+  else
+    m
+
+def disproof_koma_or_finalize (min_units_mkey : MKey) (att_mkey : MKey) : MKey :=
+  let m := disproof_or_clamp_kind (min_units_mkey) (att_mkey) (Kind.rook)
+  let m := disproof_or_clamp_kind (m) (att_mkey) (Kind.bishop)
+  let m := disproof_or_clamp_kind (m) (att_mkey) (Kind.gold)
+  let m := disproof_or_clamp_kind (m) (att_mkey) (Kind.silver)
+  let m := disproof_or_clamp_kind (m) (att_mkey) (Kind.knight)
+  let m := disproof_or_clamp_kind (m) (att_mkey) (Kind.lance)
+  disproof_or_clamp_kind (m) (att_mkey) (Kind.pawn)
+
+def disproof_koma_and_mkey (def_mkey : MKey) (att_mkey : MKey) (child_mkey : MKey) (is_drop : Bool) (drop_kind : Kind) (has_cap : Bool) (cap_kind : Kind) : MKey :=
+  if is_drop then
+    if (((def_mkey).kindCount (drop_kind) + (att_mkey).kindCount (drop_kind)) == (child_mkey).kindCount (drop_kind)) then
+      (child_mkey).decKind (drop_kind)
+    else
+      child_mkey
+  else
+    if has_cap then
+      let base_k := (cap_kind).maybe_unpromote
+      if ((((def_mkey).kindCount (base_k) + (att_mkey).kindCount (base_k)) + 1) == (child_mkey).kindCount (base_k)) then
+        (child_mkey).decKind (base_k)
+      else
+        child_mkey
+    else
+      child_mkey
+
+end Fmrs.Generated

@@ -34,3 +34,18 @@ jobs:
 
       - name: bench
         run: cargo bench --bench bench
+
+  lean:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      - uses: leanprover/lean-action@v1
+        with:
+          project-path: lean

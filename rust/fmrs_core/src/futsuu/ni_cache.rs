@@ -12,7 +12,7 @@
 
 use std::sync::atomic::{fence, AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-use crate::futsuu::types::{MKey, TData, FU, GI, HI, INFINATE, KA, KE, KI, KY};
+use crate::futsuu::types::{MKey, TData, HI, INFINATE, KA, KY};
 
 /// Allocate a zero-initialized `Box<[T]>` via OS demand-zero pages (`std::alloc::alloc_zeroed`)
 /// without faulting or dirtying pages on the allocating thread.
@@ -293,14 +293,7 @@ pub fn mkey_min_dec_sat(mut m: MKey, ktype: u8) -> MKey {
 /// valid on a board whose total hand pieces are `att_cur + def_cur`.
 #[inline(always)]
 pub fn proof_tbase_mkey(att_min: MKey, def_max: MKey, att_cur: MKey, def_cur: MKey) -> MKey {
-    let mut out = att_min;
-    for k in [FU, KY, KE, GI, KI, KA, HI] {
-        let tot = att_cur.get(k).saturating_add(def_cur.get(k));
-        let req_from_def = tot.saturating_sub(def_max.get(k));
-        let v = out.get(k).max(req_from_def);
-        mkey_set(&mut out, k, v);
-    }
-    out
+    crate::futsuu::futsuu_kernel::proof_tbase_mkey_kernel(att_min, def_max, att_cur, def_cur)
 }
 
 /// Result of a successful `NiCache` lookup.

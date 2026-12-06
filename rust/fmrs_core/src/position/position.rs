@@ -911,6 +911,24 @@ impl PositionAux {
         self.has_stone_flag && self.stone.contains(pos)
     }
 
+    /// Return a cloned `PositionAux` with `sq` set to `(Color::BLACK, kind)` and
+    /// `turn` set to `Color::WHITE`, leaving hand masks unchanged.
+    #[inline]
+    pub fn after_black_drop_for_white(&self, sq: Square, kind: Kind) -> Self {
+        let mut child = self.clone();
+        if child.has_stone(sq) {
+            child.stone.unset(sq);
+            child.occupied.unset(sq);
+            child.has_stone_flag = !child.stone.is_empty();
+            child.stone_digest ^= zobrist_stone(sq);
+        } else if let Some((old_c, old_k)) = child.get(sq) {
+            child.unset(sq, old_c, old_k);
+        }
+        child.set(sq, Color::BLACK, kind);
+        child.set_turn(Color::WHITE);
+        child
+    }
+
     pub fn undo_move(&mut self, token: &super::UndoMove) -> Movement {
         use super::UndoMove::*;
         let prev_turn = self.turn().opposite();

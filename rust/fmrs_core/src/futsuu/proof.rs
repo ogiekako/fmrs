@@ -1,9 +1,21 @@
 //! Proof/disproof piece computation and branchless 64-bit sort keys (ported from shtsume's `nbase.c`).
 
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
+use std::collections::{HashMap, HashSet};
+
+use smallvec::SmallVec;
 
 use crate::futsuu::backend::PositionBackend;
-use crate::futsuu::types::{IS_SKOMA, MKey, MKeyCmp, MvItem, PROMOTED, FU, GI, HI, KA, KE, KI, KY};
+use crate::futsuu::futsuu_kernel::{
+    ancestor_dominates_cycle, disproof_koma_and_mkey, disproof_koma_or_finalize,
+    disproof_koma_or_step, disproof_koma_or_unit, disproof_leaf_kind, proof_koma_and_finalize,
+    proof_koma_and_step, proof_koma_leaf, proof_koma_or_mkey,
+};
+use crate::futsuu::types::{
+    koma_to_kind, ktype_to_kind, KeyState, MKey, MKeyCmp, Move, MvItem, TData, Turn, FU, GI, HI,
+    KA, KE, KI, KY, PROMOTED,
+};
+use crate::piece::Kind;
 
 /// Branchless 64-bit sort key for OR nodes (attacker / 詰方), encoding all 13 tie-breaking
 /// levels of `proof_number_comp` into a single `u64` integer comparison.
@@ -89,12 +101,7 @@ pub fn and_sort_key(a: &MvItem) -> u64 {
         (not_board << 14) | (inv_cap << 9) | (src_ord << 4) | (not_prom << 3) | drop_ord
     };
 
-    (dn << 48)
-        | (pn << 33)
-        | (inc << 32)
-        | (nouse2 << 26)
-        | (sh_ord << 15)
-        | tie15
+    (dn << 48) | (pn << 33) | (inc << 32) | (nouse2 << 26) | (sh_ord << 15) | tie15
 }
 
 #[inline(always)]
@@ -109,7 +116,11 @@ fn small_insertion_sort(list: &mut [MvItem]) {
             }
             unsafe {
                 let tmp = std::ptr::read(list.as_ptr().add(i));
-                std::ptr::copy(list.as_ptr().add(dst), list.as_mut_ptr().add(dst + 1), i - dst);
+                std::ptr::copy(
+                    list.as_ptr().add(dst),
+                    list.as_mut_ptr().add(dst + 1),
+                    i - dst,
+                );
                 std::ptr::write(list.as_mut_ptr().add(dst), tmp);
             }
         }
@@ -214,39 +225,15 @@ pub fn disproof_number_comp(a: &MvItem, b: &MvItem) -> Ordering {
 
 /// Proof pieces at a checkmate leaf (AND node with no evasions).
 pub fn proof_koma<P: PositionBackend>(pos: &P) -> MKey {
-    if pos.n_oute() == 2 {
-        return MKey::EMPTY;
-    }
-    let atk_koma = pos.board_at(pos.attack_sq());
-    if IS_SKOMA[atk_koma as usize] {
-        return MKey::EMPTY;
-    }
+    let atk_kind = koma_to_kind(pos.board_at(pos.attack_sq()));
     let attacker = pos.turn().flip();
     let defender = pos.turn();
-    let mut mkey = pos.mkey(attacker);
-    let def_mkey = pos.mkey(defender);
-    if def_mkey.hi() != 0 {
-        mkey.set_hi(0);
-    }
-    if def_mkey.ka() != 0 {
-        mkey.set_ka(0);
-    }
-    if def_mkey.ki() != 0 {
-        mkey.set_ki(0);
-    }
-    if def_mkey.gi() != 0 {
-        mkey.set_gi(0);
-    }
-    if def_mkey.ke() != 0 {
-        mkey.set_ke(0);
-    }
-    if def_mkey.ky() != 0 {
-        mkey.set_ky(0);
-    }
-    if def_mkey.fu() != 0 {
-        mkey.set_fu(0);
-    }
-    mkey
+    proof_koma_leaf(
+        pos.n_oute() == 2,
+        atk_kind,
+        pos.mkey(attacker),
+        pos.mkey(defender),
+    )
 }
 
 /// Simplified OR sort key for `simple_mate` mode (omits `hinc` / `nouse2`; prefers `equal_tsumi` over `super_tsumi`, `sh` up to 8191).
@@ -387,77 +374,71 @@ pub fn reorder_first_and_simple(list: &mut [MvItem]) {
 /// Minimal proof-hand propagation at an OR node for `simple_mate` mode (omits `hinc`, `inc`, `nouse`).
 #[inline]
 pub fn proof_koma_or_simple(mvlist: &mut MvItem, best_child: &MvItem) {
-    mvlist.mkey = best_child.mkey;
     let mv = best_child.head_move();
-    if mv.is_drop() {
-        mvlist.mkey.inc(mv.hand_ktype());
-    } else if best_child.cap_koma != 0 {
-        let ktype = best_child.cap_koma % PROMOTED;
-        if mvlist.mkey.get(ktype) > 0 {
-            mvlist.mkey.dec(ktype);
-        }
-    }
+    let is_drop = mv.is_drop();
+    let drop_kind = if is_drop {
+        ktype_to_kind(mv.hand_ktype())
+    } else {
+        Kind::King
+    };
+    let has_cap = !is_drop && best_child.cap_koma != 0;
+    let cap_kind = if has_cap {
+        koma_to_kind(best_child.cap_koma)
+    } else {
+        Kind::King
+    };
+    mvlist.mkey = proof_koma_or_mkey(best_child.mkey, is_drop, drop_kind, has_cap, cap_kind);
 }
 
 /// Minimal proof-hand propagation at an AND node for `simple_mate` mode (omits `hinc`, `inc`, `nouse`).
 #[inline]
-pub fn proof_koma_and_simple<P: PositionBackend>(pos: &P, mvlist: &mut MvItem, children: &[MvItem]) {
+pub fn proof_koma_and_simple<P: PositionBackend>(
+    pos: &P,
+    mvlist: &mut MvItem,
+    children: &[MvItem],
+) {
+    debug_assert!(children.iter().all(|c| !c.has_tail()));
     let mut mkey = MKey::EMPTY;
     for child in children {
-        mkey = mkey.max(child.mkey);
+        mkey = proof_koma_and_step(mkey, child.mkey);
     }
     let self_mkey = pos.mkey(pos.turn());
     let enemy_mkey = pos.mkey(pos.turn().flip());
-    if self_mkey.hi() == 0 && mkey.hi() != enemy_mkey.hi() {
-        mkey.set_hi(enemy_mkey.hi());
-    }
-    if self_mkey.ka() == 0 && mkey.ka() != enemy_mkey.ka() {
-        mkey.set_ka(enemy_mkey.ka());
-    }
-    if self_mkey.ki() == 0 && mkey.ki() != enemy_mkey.ki() {
-        mkey.set_ki(enemy_mkey.ki());
-    }
-    if self_mkey.gi() == 0 && mkey.gi() != enemy_mkey.gi() {
-        mkey.set_gi(enemy_mkey.gi());
-    }
-    if self_mkey.ke() == 0 && mkey.ke() != enemy_mkey.ke() {
-        mkey.set_ke(enemy_mkey.ke());
-    }
-    if self_mkey.ky() == 0 && mkey.ky() != enemy_mkey.ky() {
-        mkey.set_ky(enemy_mkey.ky());
-    }
-    if self_mkey.fu() == 0 && mkey.fu() != enemy_mkey.fu() {
-        mkey.set_fu(enemy_mkey.fu());
-    }
-    mvlist.mkey = mkey;
+    mvlist.mkey = proof_koma_and_finalize(mkey, enemy_mkey, self_mkey);
 }
 
 /// Propagate proof pieces upward at an OR node (`proof_koma_or`).
 pub fn proof_koma_or<P: PositionBackend>(pos: &P, mvlist: &mut MvItem, best_child: &MvItem) {
-    mvlist.mkey = best_child.mkey;
     let mut hinc = best_child.hinc();
     mvlist.nouse = best_child.nouse;
 
     let mv = best_child.head_move();
-    if mv.is_drop() {
-        mvlist.mkey.inc(mv.hand_ktype());
+    let is_drop = mv.is_drop();
+    let drop_kind = if is_drop {
+        ktype_to_kind(mv.hand_ktype())
     } else {
-        let cap = best_child.cap_koma;
-        if cap != 0 {
-            let ktype = cap % PROMOTED;
-            if mvlist.mkey.get(ktype) == 0 {
-                hinc = true;
-                mvlist.nouse += 1;
-            } else {
-                mvlist.mkey.dec(ktype);
-            }
-        }
+        Kind::King
+    };
+    let has_cap = !is_drop && best_child.cap_koma != 0;
+    let cap_kind = if has_cap {
+        koma_to_kind(best_child.cap_koma)
+    } else {
+        Kind::King
+    };
+    if has_cap && best_child.mkey.get(best_child.cap_koma % PROMOTED) == 0 {
+        hinc = true;
+        mvlist.nouse += 1;
     }
+    mvlist.mkey = proof_koma_or_mkey(best_child.mkey, is_drop, drop_kind, has_cap, cap_kind);
     mvlist.set_hinc(hinc);
 
     let self_mkey = pos.mkey(pos.turn());
     let cmp_res = self_mkey.compare(mvlist.mkey);
-    mvlist.set_inc(if cmp_res == MKeyCmp::Equal { hinc } else { true });
+    mvlist.set_inc(if cmp_res == MKeyCmp::Equal {
+        hinc
+    } else {
+        true
+    });
     mvlist.nouse2 = self_mkey
         .total()
         .saturating_sub(mvlist.mkey.total())
@@ -466,34 +447,15 @@ pub fn proof_koma_or<P: PositionBackend>(pos: &P, mvlist: &mut MvItem, best_chil
 
 /// Propagate proof pieces upward at an AND node (`proof_koma_and`).
 pub fn proof_koma_and<P: PositionBackend>(pos: &P, mvlist: &mut MvItem, children: &[MvItem]) {
-    let mut mkey = MKey::EMPTY;
+    debug_assert!(children.iter().all(|c| !c.has_tail()));
+    let mut max_mkey = MKey::EMPTY;
     for child in children {
-        mkey = mkey.max(child.mkey);
+        max_mkey = proof_koma_and_step(max_mkey, child.mkey);
     }
 
     let self_mkey = pos.mkey(pos.turn());
     let enemy_mkey = pos.mkey(pos.turn().flip());
-    if self_mkey.hi() == 0 && mkey.hi() != enemy_mkey.hi() {
-        mkey.set_hi(enemy_mkey.hi());
-    }
-    if self_mkey.ka() == 0 && mkey.ka() != enemy_mkey.ka() {
-        mkey.set_ka(enemy_mkey.ka());
-    }
-    if self_mkey.ki() == 0 && mkey.ki() != enemy_mkey.ki() {
-        mkey.set_ki(enemy_mkey.ki());
-    }
-    if self_mkey.gi() == 0 && mkey.gi() != enemy_mkey.gi() {
-        mkey.set_gi(enemy_mkey.gi());
-    }
-    if self_mkey.ke() == 0 && mkey.ke() != enemy_mkey.ke() {
-        mkey.set_ke(enemy_mkey.ke());
-    }
-    if self_mkey.ky() == 0 && mkey.ky() != enemy_mkey.ky() {
-        mkey.set_ky(enemy_mkey.ky());
-    }
-    if self_mkey.fu() == 0 && mkey.fu() != enemy_mkey.fu() {
-        mkey.set_fu(enemy_mkey.fu());
-    }
+    let mkey = proof_koma_and_finalize(max_mkey, enemy_mkey, self_mkey);
 
     mvlist.mkey = mkey;
     let head = &children[0];
@@ -512,102 +474,327 @@ pub fn disproof_koma<P: PositionBackend>(pos: &P) -> MKey {
     let self_mkey = pos.mkey(pos.turn());
     let enemy_mkey = pos.mkey(pos.turn().flip());
     let mut mkey = self_mkey;
-    if mkey.hi() != 0 || (enemy_mkey.hi() != 0 && !pos.drop_check(HI)) {
-        mkey.set_hi(mkey.hi() + enemy_mkey.hi());
-    }
-    if mkey.ka() != 0 || (enemy_mkey.ka() != 0 && !pos.drop_check(KA)) {
-        mkey.set_ka(mkey.ka() + enemy_mkey.ka());
-    }
-    if mkey.ki() != 0 || (enemy_mkey.ki() != 0 && !pos.drop_check(KI)) {
-        mkey.set_ki(mkey.ki() + enemy_mkey.ki());
-    }
-    if mkey.gi() != 0 || (enemy_mkey.gi() != 0 && !pos.drop_check(GI)) {
-        mkey.set_gi(mkey.gi() + enemy_mkey.gi());
-    }
-    if mkey.ke() != 0 || (enemy_mkey.ke() != 0 && !pos.drop_check(KE)) {
-        mkey.set_ke(mkey.ke() + enemy_mkey.ke());
-    }
-    if mkey.ky() != 0 || (enemy_mkey.ky() != 0 && !pos.drop_check(KY)) {
-        mkey.set_ky(mkey.ky() + enemy_mkey.ky());
-    }
-    if mkey.fu() != 0 || (enemy_mkey.fu() != 0 && !pos.drop_check(FU)) {
-        mkey.set_fu(mkey.fu() + enemy_mkey.fu());
+    for &(kt, kind) in &[
+        (HI, Kind::Rook),
+        (KA, Kind::Bishop),
+        (KI, Kind::Gold),
+        (GI, Kind::Silver),
+        (KE, Kind::Knight),
+        (KY, Kind::Lance),
+        (FU, Kind::Pawn),
+    ] {
+        let dc = self_mkey.kind_count(kind) == 0
+            && enemy_mkey.kind_count(kind) != 0
+            && pos.drop_check(kt);
+        mkey = disproof_leaf_kind(mkey, self_mkey, enemy_mkey, dc, kind);
     }
     mkey
 }
 
 #[inline]
 fn disproof_koma_unit(child: &MvItem) -> MKey {
-    let mut mkey = child.mkey;
     let mv = child.head_move();
-    if mv.is_drop() {
-        mkey.inc(mv.hand_ktype());
-    } else if child.cap_koma != 0 {
-        let ktype = child.cap_koma % PROMOTED;
-        if mkey.get(ktype) > 0 {
-            mkey.dec(ktype);
-        }
-    }
-    mkey
+    let is_drop = mv.is_drop();
+    let drop_kind = if is_drop {
+        ktype_to_kind(mv.hand_ktype())
+    } else {
+        Kind::King
+    };
+    let has_cap = !is_drop && child.cap_koma != 0;
+    let cap_kind = if has_cap {
+        koma_to_kind(child.cap_koma)
+    } else {
+        Kind::King
+    };
+    disproof_koma_or_unit(child.mkey, is_drop, drop_kind, has_cap, cap_kind)
 }
 
 /// Propagate disproof pieces upward at an OR node (`disproof_koma_or`).
 pub fn disproof_koma_or<P: PositionBackend>(pos: &P, mvlist: &mut MvItem, children: &[MvItem]) {
-    let mut mkey = disproof_koma_unit(&children[0]);
+    let mut min_mkey = disproof_koma_unit(&children[0]);
     for child in &children[1..] {
-        mkey = mkey.min(disproof_koma_unit(child));
+        min_mkey = disproof_koma_or_step(min_mkey, disproof_koma_unit(child));
     }
     let self_mkey = pos.mkey(pos.turn());
-    if self_mkey.hi() == 0 {
-        mkey.set_hi(0);
-    }
-    if self_mkey.ka() == 0 {
-        mkey.set_ka(0);
-    }
-    if self_mkey.ki() == 0 {
-        mkey.set_ki(0);
-    }
-    if self_mkey.gi() == 0 {
-        mkey.set_gi(0);
-    }
-    if self_mkey.ke() == 0 {
-        mkey.set_ke(0);
-    }
-    if self_mkey.ky() == 0 {
-        mkey.set_ky(0);
-    }
-    if self_mkey.fu() == 0 {
-        mkey.set_fu(0);
-    }
+    let mkey = disproof_koma_or_finalize(min_mkey, self_mkey);
     mvlist.mkey = mkey;
     mvlist.set_inc(self_mkey.compare(mkey) == MKeyCmp::Equal);
 }
 
 /// Propagate disproof pieces upward at an AND node (`disproof_koma_and`).
 pub fn disproof_koma_and<P: PositionBackend>(pos: &P, mvlist: &mut MvItem, best_child: &MvItem) {
-    mvlist.mkey = best_child.mkey;
     let mv = best_child.head_move();
     let dmkey = pos.mkey(pos.turn());
     let tmkey = pos.mkey(pos.turn().flip());
-    let child_mkey = best_child.mkey;
+    let is_drop = mv.is_drop();
+    let drop_kind = if is_drop {
+        ktype_to_kind(mv.hand_ktype())
+    } else {
+        Kind::King
+    };
+    let has_cap = !is_drop && best_child.cap_koma != 0;
+    let cap_kind = if has_cap {
+        koma_to_kind(best_child.cap_koma)
+    } else {
+        Kind::King
+    };
+    mvlist.mkey = disproof_koma_and_mkey(
+        dmkey,
+        tmkey,
+        best_child.mkey,
+        is_drop,
+        drop_kind,
+        has_cap,
+        cap_kind,
+    );
+    mvlist.set_inc(tmkey.compare(mvlist.mkey) == MKeyCmp::Equal);
+}
 
-    if mv.is_drop() {
-        let ktype = mv.hand_ktype();
-        if dmkey.get(ktype) + tmkey.get(ktype) == child_mkey.get(ktype)
-            && mvlist.mkey.get(ktype) > 0
-        {
-            mvlist.mkey.dec(ktype);
-        }
-    } else if best_child.cap_koma != 0 {
-        let ktype = best_child.cap_koma % PROMOTED;
-        if dmkey.get(ktype) + tmkey.get(ktype) + 1 == child_mkey.get(ktype)
-            && mvlist.mkey.get(ktype) > 0
-        {
-            mvlist.mkey.dec(ktype);
+type ScoredEvasion = (Reverse<u16>, u16, u64, MKey, Move);
+
+struct CoindCheckBranch<P> {
+    q: P,
+    evasions: SmallVec<[(u64, MKey, Move); 8]>,
+}
+
+#[inline]
+fn is_covered_by_s(s_by_zkey: &HashMap<u64, SmallVec<[MKey; 4]>>, zkey: u64, mkey: MKey) -> bool {
+    s_by_zkey.get(&zkey).is_some_and(|list| {
+        list.iter()
+            .any(|&anc_m| ancestor_dominates_cycle(anc_m, mkey))
+    })
+}
+
+#[inline]
+fn insert_into_s<P>(
+    s_map: &mut HashMap<(u64, MKey), P>,
+    s_by_zkey: &mut HashMap<u64, SmallVec<[MKey; 4]>>,
+    key: (u64, MKey),
+    pos: P,
+) {
+    if let std::collections::hash_map::Entry::Vacant(e) = s_map.entry(key) {
+        e.insert(pos);
+        s_by_zkey.entry(key.0).or_default().push(key.1);
+    }
+}
+
+#[inline]
+fn remove_from_s<P>(
+    s_map: &mut HashMap<(u64, MKey), P>,
+    s_by_zkey: &mut HashMap<u64, SmallVec<[MKey; 4]>>,
+    key: (u64, MKey),
+) {
+    if s_map.remove(&key).is_some() {
+        if let Some(list) = s_by_zkey.get_mut(&key.0) {
+            list.retain(|m| *m != key.1);
+            if list.is_empty() {
+                s_by_zkey.remove(&key.0);
+            }
         }
     }
+}
 
-    mvlist.set_inc(tmkey.compare(mvlist.mkey) == MKeyCmp::Equal);
+fn expand_or_state_coind<P, F>(
+    p: &P,
+    root_tn: Turn,
+    lookup_td: &mut F,
+    checks_buf: &mut Vec<MvItem>,
+    evs_buf: &mut Vec<MvItem>,
+) -> Option<Vec<CoindCheckBranch<P>>>
+where
+    P: PositionBackend,
+    F: FnMut(&KeyState, Turn) -> TData,
+{
+    checks_buf.clear();
+    p.generate_check_fast(checks_buf);
+
+    let mut check_moves: SmallVec<[Move; 32]> = SmallVec::new();
+    for ch_it in checks_buf.iter() {
+        check_moves.extend(ch_it.all_moves());
+    }
+
+    let mut branches = Vec::new();
+    for ch_mv in check_moves {
+        let q_ks = p.key_forward(ch_mv);
+        let q_td = lookup_td(&q_ks, root_tn);
+        if q_td.pn != 0 && q_td.dn == 0 {
+            // Unconditionally refuted in TBase (`ValidDisproofCard`).
+            continue;
+        }
+
+        let q = p.move_forward(ch_mv);
+        evs_buf.clear();
+        // Must use `generate_evasion_simple_fast` (no futile-drop pruning) so all legal evasions are available.
+        q.generate_evasion_simple_fast(evs_buf);
+
+        let mut scored_evs: SmallVec<[ScoredEvasion; 16]> = SmallVec::new();
+        let mut has_any_legal_evasion = false;
+        let mut refuted_by_tt = false;
+
+        for ev_it in evs_buf.iter() {
+            for ev_mv in ev_it.all_moves() {
+                has_any_legal_evasion = true;
+                let next_ks = q.key_forward(ev_mv);
+                let next_td = lookup_td(&next_ks, root_tn);
+                if next_td.pn != 0 && next_td.dn == 0 {
+                    refuted_by_tt = true;
+                    break;
+                }
+                if next_td.pn == 0 {
+                    // Proven mate in TBase (`ValidProofCard`); cannot be part of a refutation set.
+                    continue;
+                }
+                let next_mkey = next_ks.mkey_for(root_tn);
+                scored_evs.push((
+                    Reverse(next_td.pn),
+                    next_td.dn,
+                    next_ks.zkey,
+                    next_mkey,
+                    ev_mv,
+                ));
+            }
+            if refuted_by_tt {
+                break;
+            }
+        }
+
+        if !has_any_legal_evasion {
+            // `ch_mv` is immediate 1-ply checkmate, so `p` cannot be NoMate.
+            return None;
+        }
+        if refuted_by_tt {
+            continue;
+        }
+        if scored_evs.is_empty() {
+            // Every legal evasion reaches a proven mate in TBase.
+            return None;
+        }
+
+        scored_evs.sort_by_key(|&(rpn, dn, _, _, _)| (rpn, dn));
+        let evasions = scored_evs
+            .into_iter()
+            .map(|(_, _, ez, em, mv)| (ez, em, mv))
+            .collect();
+        branches.push(CoindCheckBranch { q, evasions });
+    }
+
+    Some(branches)
+}
+
+/// Bounded greatest-fixpoint verifier for coinductive disproof (`NoMate`) under perpetual-check /
+/// cycle escapes, directly backed by `Fmrs.Proofs.cycle_closed_disproof_sound`.
+///
+/// Returns `true` only when it constructs an explicit finite set `S` of reachable OR states
+/// containing `root` such that for every `p in S` and every legal check `ch` of `p`, either `ch`
+/// is already refuted by a sound `dn == 0` card in `TBase`, or `ch` has a legal evasion reaching
+/// a state dominated by `TBase(dn == 0)` or `S`.
+pub fn verify_coinductive_nomate<P, F>(root: &P, mut lookup_td: F, max_states: usize) -> bool
+where
+    P: PositionBackend,
+    F: FnMut(&KeyState, Turn) -> TData,
+{
+    if max_states == 0 {
+        return false;
+    }
+    let root_tn = root.turn();
+    let root_ks = root.key_state();
+    let root_td = lookup_td(&root_ks, root_tn);
+    if root_td.pn == 0 {
+        return false;
+    }
+    if root_td.dn == 0 {
+        return true;
+    }
+
+    let root_key = (root_ks.zkey, root_ks.mkey_for(root_tn));
+    let mut s_map: HashMap<(u64, MKey), P> = HashMap::new();
+    let mut s_by_zkey: HashMap<u64, SmallVec<[MKey; 4]>> = HashMap::new();
+    let mut failed_or: HashSet<(u64, MKey)> = HashSet::new();
+    let mut expanded: HashMap<(u64, MKey), Vec<CoindCheckBranch<P>>> = HashMap::new();
+    let mut checks_buf: Vec<MvItem> = Vec::with_capacity(32);
+    let mut evs_buf: Vec<MvItem> = Vec::with_capacity(16);
+
+    insert_into_s(&mut s_map, &mut s_by_zkey, root_key, root.clone());
+
+    loop {
+        if !s_map.contains_key(&root_key) {
+            return false;
+        }
+        let mut changed = false;
+        let keys: Vec<(u64, MKey)> = s_map.keys().copied().collect();
+
+        for k_p in keys {
+            if !s_map.contains_key(&k_p) {
+                continue;
+            }
+            if let std::collections::hash_map::Entry::Vacant(exp_entry) = expanded.entry(k_p) {
+                let p = &s_map[&k_p];
+                match expand_or_state_coind(
+                    p,
+                    root_tn,
+                    &mut lookup_td,
+                    &mut checks_buf,
+                    &mut evs_buf,
+                ) {
+                    None => {
+                        remove_from_s(&mut s_map, &mut s_by_zkey, k_p);
+                        failed_or.insert(k_p);
+                        changed = true;
+                        continue;
+                    }
+                    Some(branches) => {
+                        exp_entry.insert(branches);
+                    }
+                }
+            }
+
+            let branches = &expanded[&k_p];
+            let mut p_failed = false;
+            let mut pending_inserts: Vec<((u64, MKey), P)> = Vec::new();
+
+            for br in branches {
+                let covered = br.evasions.iter().any(|&(ez, em, _)| {
+                    !failed_or.contains(&(ez, em))
+                        && (is_covered_by_s(&s_by_zkey, ez, em)
+                            || pending_inserts
+                                .iter()
+                                .any(|&((pz, pm), _)| pz == ez && ancestor_dominates_cycle(pm, em)))
+                });
+                if covered {
+                    continue;
+                }
+                if let Some(&(ez, em, ev_mv)) = br
+                    .evasions
+                    .iter()
+                    .find(|&&(ez, em, _)| !failed_or.contains(&(ez, em)))
+                {
+                    if s_map.len() + failed_or.len() + pending_inserts.len() >= max_states {
+                        return false;
+                    }
+                    let p_next = br.q.move_forward(ev_mv);
+                    pending_inserts.push(((ez, em), p_next));
+                } else {
+                    p_failed = true;
+                    break;
+                }
+            }
+
+            if p_failed {
+                remove_from_s(&mut s_map, &mut s_by_zkey, k_p);
+                failed_or.insert(k_p);
+                changed = true;
+            } else if !pending_inserts.is_empty() {
+                for (k_next, p_next) in pending_inserts {
+                    insert_into_s(&mut s_map, &mut s_by_zkey, k_next, p_next);
+                }
+                changed = true;
+            }
+        }
+
+        if !changed {
+            return s_map.contains_key(&root_key);
+        }
+    }
 }
 
 #[cfg(test)]

@@ -40,6 +40,17 @@ fn black_kernel_rust_and_lean_are_in_sync() {
         "rust/fmrs_core/src/position/advance/evasion_kernel.rs",
         &["Fmrs.Primitives", "Fmrs.Generated.BlackKernel"],
     );
+    check_or_update_kernel(
+        &root.join("rust/fmrs_core/src/futsuu/futsuu_kernel.rs"),
+        &root.join("lean/Fmrs/Generated/FutsuuKernel.lean"),
+        "rust/fmrs_core/src/futsuu/futsuu_kernel.rs",
+        &[
+            "Fmrs.Primitives",
+            "Fmrs.Generated.BlackKernel",
+            "Fmrs.Generated.EvasionKernel",
+            "Fmrs.FutsuuPrimitives",
+        ],
+    );
 }
 
 fn check_or_update_kernel(
@@ -237,8 +248,10 @@ fn transpile_type(ty: &Type) -> String {
             let seg = tp.path.segments.last().unwrap();
             let name = seg.ident.to_string();
             match name.as_str() {
-                "BitBoard" | "Square" | "Color" | "Kind" | "PositionAux" | "Attacker" => name,
+                "BitBoard" | "Square" | "Color" | "Kind" | "PositionAux" | "Attacker" | "MKey"
+                | "Verdict" => name,
                 "bool" => "Bool".to_string(),
+                "u8" => "Nat".to_string(),
                 "Option" => {
                     if let PathArguments::AngleBracketed(ab) = &seg.arguments {
                         if let Some(GenericArgument::Type(inner)) = ab.args.first() {
@@ -589,6 +602,10 @@ fn transpile_path(path: &syn::Path) -> String {
             ("BitBoard", "ray_from") => "BitBoard.rayFrom".to_string(),
             ("BitBoard", c) => format!("BitBoard.{}", c),
             ("Attacker", m) => format!("Attacker.{}", m),
+            ("MKey", c) => format!("MKey.{}", c),
+            ("Verdict", "Unknown") => "Verdict.unknown".to_string(),
+            ("Verdict", "Mate") => "Verdict.mate".to_string(),
+            ("Verdict", "NoMate") => "Verdict.noMate".to_string(),
             _ => panic!("Unsupported 2-segment path: {}::{}", ty, item),
         },
         _ => panic!("Unsupported path: {:?}", segs),
@@ -613,6 +630,13 @@ fn transpile_expr(expr: &Expr, indent: usize) -> String {
         Expr::Binary(b) => {
             let lhs = transpile_expr(&b.left, indent);
             let rhs = transpile_expr(&b.right, indent);
+            match b.op {
+                BinOp::Lt(_) => return format!("(decide ({} < {}))", lhs, rhs),
+                BinOp::Le(_) => return format!("(decide ({} ≤ {}))", lhs, rhs),
+                BinOp::Gt(_) => return format!("(decide ({} > {}))", lhs, rhs),
+                BinOp::Ge(_) => return format!("(decide ({} ≥ {}))", lhs, rhs),
+                _ => {}
+            }
             let op = match b.op {
                 BinOp::BitAnd(_) => "&&&",
                 BinOp::BitOr(_) => "|||",
@@ -621,6 +645,8 @@ fn transpile_expr(expr: &Expr, indent: usize) -> String {
                 BinOp::Or(_) => "||",
                 BinOp::Eq(_) => "==",
                 BinOp::Ne(_) => "!=",
+                BinOp::Add(_) => "+",
+                BinOp::Sub(_) => "-",
                 other => panic!("Unsupported binary op: {}", other.to_token_stream()),
             };
             format!("({} {} {})", lhs, op, rhs)
@@ -628,6 +654,10 @@ fn transpile_expr(expr: &Expr, indent: usize) -> String {
         Expr::MethodCall(mc) => {
             let recv = transpile_expr(&mc.receiver, indent);
             let method = mc.method.to_string();
+            if method == "saturating_sub" {
+                assert_eq!(mc.args.len(), 1);
+                return format!("(({}) - ({}))", recv, transpile_expr(&mc.args[0], indent));
+            }
             let lean_method = match method.as_str() {
                 "with" => "withSq",
                 "and_not" => "andNot",
@@ -640,6 +670,11 @@ fn transpile_expr(expr: &Expr, indent: usize) -> String {
                 "is_some" => "isSome",
                 "is_none" => "isNone",
                 "is_line_piece" => "isLinePiece",
+                "kind_count" => "kindCount",
+                "with_kind_count" => "withKindCount",
+                "inc_kind" => "incKind",
+                "dec_kind" => "decKind",
+                "ge_all" => "geAll",
                 other => other,
             };
             if mc.args.is_empty() {

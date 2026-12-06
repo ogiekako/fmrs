@@ -10,6 +10,7 @@ pub mod backend;
 pub mod cycle_skip;
 pub mod default_weights;
 pub mod fmrs_backend;
+pub mod futsuu_kernel;
 pub mod ml;
 pub mod ni_cache;
 pub mod parallel;

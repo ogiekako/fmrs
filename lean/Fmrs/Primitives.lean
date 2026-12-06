@@ -294,7 +294,138 @@ def col_has_pawn_at (pos : PositionAux) (c : Color) (sq : Square) : Bool :=
 def no_pawn_cols_mask (pos : PositionAux) (c : Color) : BitBoard :=
   BitBoard.buildFromPred (fun sq => !(Spec.colHasPawn pos.spec.board c sq.col))
 
+def after_black_drop_for_white (pos : PositionAux) (sq : Square) (kind : Kind) : PositionAux :=
+  ⟨{ pos.spec with
+     board := fun s => if s == sq then .piece .black kind else pos.spec.board s
+     turn := .white }⟩
+
 end PositionAux
+
+/-- Three-valued game-theoretic verdict mirroring `futsuu::types::Verdict`. -/
+inductive Verdict where
+  | unknown
+  | mate
+  | noMate
+  deriving DecidableEq, Repr, Inhabited
+
+/-- Hand count vector mirroring `futsuu::types::MKey`. -/
+structure MKey where
+  pawn : Nat := 0
+  lance : Nat := 0
+  knight : Nat := 0
+  silver : Nat := 0
+  gold : Nat := 0
+  bishop : Nat := 0
+  rook : Nat := 0
+  deriving DecidableEq, Repr, Inhabited
+
+namespace MKey
+
+def EMPTY : MKey := {}
+
+def kindCount (m : MKey) : Kind → Nat
+  | .pawn => m.pawn
+  | .lance => m.lance
+  | .knight => m.knight
+  | .silver => m.silver
+  | .gold => m.gold
+  | .bishop => m.bishop
+  | .rook => m.rook
+  | _ => 0
+
+def withKindCount (m : MKey) (k : Kind) (v : Nat) : MKey :=
+  match k with
+  | .pawn => { m with pawn := v }
+  | .lance => { m with lance := v }
+  | .knight => { m with knight := v }
+  | .silver => { m with silver := v }
+  | .gold => { m with gold := v }
+  | .bishop => { m with bishop := v }
+  | .rook => { m with rook := v }
+  | _ => m
+
+def incKind (m : MKey) (k : Kind) : MKey :=
+  if k.isHandKind then m.withKindCount k (m.kindCount k + 1) else m
+
+def decKind (m : MKey) (k : Kind) : MKey :=
+  if k.isHandKind then m.withKindCount k (m.kindCount k - 1) else m
+
+def isEmpty (m : MKey) : Bool :=
+  m == EMPTY
+
+def geAll (a b : MKey) : Bool :=
+  decide (a.pawn ≥ b.pawn) &&
+  decide (a.lance ≥ b.lance) &&
+  decide (a.knight ≥ b.knight) &&
+  decide (a.silver ≥ b.silver) &&
+  decide (a.gold ≥ b.gold) &&
+  decide (a.bishop ≥ b.bishop) &&
+  decide (a.rook ≥ b.rook)
+
+def max (a b : MKey) : MKey :=
+  { pawn := Nat.max a.pawn b.pawn
+    lance := Nat.max a.lance b.lance
+    knight := Nat.max a.knight b.knight
+    silver := Nat.max a.silver b.silver
+    gold := Nat.max a.gold b.gold
+    bishop := Nat.max a.bishop b.bishop
+    rook := Nat.max a.rook b.rook }
+
+def min (a b : MKey) : MKey :=
+  { pawn := Nat.min a.pawn b.pawn
+    lance := Nat.min a.lance b.lance
+    knight := Nat.min a.knight b.knight
+    silver := Nat.min a.silver b.silver
+    gold := Nat.min a.gold b.gold
+    bishop := Nat.min a.bishop b.bishop
+    rook := Nat.min a.rook b.rook }
+
+@[ext] theorem ext {a b : MKey} (h : ∀ k : Kind, a.kindCount k = b.kindCount k) : a = b := by
+  cases a; cases b
+  simp only [mk.injEq]
+  exact ⟨h .pawn, h .lance, h .knight, h .silver, h .gold, h .bishop, h .rook⟩
+
+@[simp] theorem kindCount_empty (k : Kind) : EMPTY.kindCount k = 0 := by
+  cases k <;> rfl
+
+@[simp] theorem kindCount_non_hand {m : MKey} {k : Kind} (h : k.isHandKind = false) :
+    m.kindCount k = 0 := by
+  cases k <;> simp [Kind.isHandKind, kindCount] at h ⊢
+
+@[simp] theorem kindCount_withKindCount (m : MKey) (k q : Kind) (v : Nat) :
+    (m.withKindCount k v).kindCount q =
+      if q == k ∧ k.isHandKind = true then v else m.kindCount q := by
+  cases k <;> cases q <;> simp [withKindCount, kindCount, Kind.isHandKind]
+
+@[simp] theorem kindCount_incKind (m : MKey) (k q : Kind) :
+    (m.incKind k).kindCount q =
+      if q == k ∧ k.isHandKind = true then m.kindCount k + 1 else m.kindCount q := by
+  cases k <;> cases q <;> simp [incKind, withKindCount, kindCount, Kind.isHandKind]
+
+@[simp] theorem kindCount_decKind (m : MKey) (k q : Kind) :
+    (m.decKind k).kindCount q =
+      if q == k ∧ k.isHandKind = true then m.kindCount k - 1 else m.kindCount q := by
+  cases k <;> cases q <;> simp [decKind, withKindCount, kindCount, Kind.isHandKind]
+
+@[simp] theorem kindCount_max (a b : MKey) (k : Kind) :
+    (a.max b).kindCount k = Nat.max (a.kindCount k) (b.kindCount k) := by
+  cases k <;> rfl
+
+@[simp] theorem kindCount_min (a b : MKey) (k : Kind) :
+    (a.min b).kindCount k = Nat.min (a.kindCount k) (b.kindCount k) := by
+  cases k <;> rfl
+
+theorem geAll_eq_true_iff (a b : MKey) :
+    a.geAll b = true ↔ ∀ k : Kind, a.kindCount k ≥ b.kindCount k := by
+  unfold geAll
+  simp only [Bool.and_eq_true, decide_eq_true_eq]
+  constructor
+  · rintro ⟨⟨⟨⟨⟨⟨hp, hl⟩, hn⟩, hs⟩, hg⟩, hb⟩, hr⟩ k
+    cases k <;> simp [kindCount] <;> omega
+  · intro hall
+    exact ⟨⟨⟨⟨⟨⟨hall .pawn, hall .lance⟩, hall .knight⟩, hall .silver⟩, hall .gold⟩, hall .bishop⟩, hall .rook⟩
+
+end MKey
 
 structure Attacker where
   pos : Square

@@ -2,6 +2,8 @@
 
 use smallvec::SmallVec;
 
+use crate::piece::Kind;
+
 pub const N_SQUARE: usize = 81;
 pub const N_RANK: usize = 9;
 pub const N_FILE: usize = 9;
@@ -171,6 +173,41 @@ pub const fn is_gote_koma(k: u8) -> bool {
     k > 16
 }
 
+#[inline(always)]
+pub const fn ktype_to_kind(ktype: u8) -> Kind {
+    match ktype {
+        FU => Kind::Pawn,
+        KY => Kind::Lance,
+        KE => Kind::Knight,
+        GI => Kind::Silver,
+        KI => Kind::Gold,
+        KA => Kind::Bishop,
+        HI => Kind::Rook,
+        _ => Kind::King,
+    }
+}
+
+#[inline(always)]
+pub const fn koma_to_kind(koma: u8) -> Kind {
+    match koma & 0x0f {
+        SFU => Kind::Pawn,
+        SKY => Kind::Lance,
+        SKE => Kind::Knight,
+        SGI => Kind::Silver,
+        SKI => Kind::Gold,
+        SKA => Kind::Bishop,
+        SHI => Kind::Rook,
+        SOU => Kind::King,
+        STO => Kind::ProPawn,
+        SNY => Kind::ProLance,
+        SNK => Kind::ProKnight,
+        SNG => Kind::ProSilver,
+        SUM => Kind::ProBishop,
+        SRY => Kind::ProRook,
+        _ => Kind::King,
+    }
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum Turn {
@@ -306,6 +343,14 @@ pub enum MKeyCmp {
     Other,
 }
 
+/// Three-valued game-theoretic verdict for ordinary tsume search and dominance lookup.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Verdict {
+    Unknown,
+    Mate,
+    NoMate,
+}
+
 impl MKey {
     pub const EMPTY: Self = Self(0);
 
@@ -383,6 +428,43 @@ impl MKey {
     #[inline(always)]
     pub const fn get(self, ktype: u8) -> u8 {
         ((self.0 >> ((ktype as u32) * 8)) & 0x7f) as u8
+    }
+
+    #[inline(always)]
+    pub const fn kind_count(self, kind: Kind) -> u8 {
+        if kind.is_hand_piece() {
+            self.get((kind as u8) + 1)
+        } else {
+            0
+        }
+    }
+
+    #[inline(always)]
+    pub const fn with_kind_count(self, kind: Kind, val: u8) -> Self {
+        if kind.is_hand_piece() {
+            let shift = ((kind as u32) + 1) * 8;
+            Self((self.0 & !(0xffu64 << shift)) | (((val & 0x7f) as u64) << shift))
+        } else {
+            self
+        }
+    }
+
+    #[inline(always)]
+    pub const fn inc_kind(self, kind: Kind) -> Self {
+        if kind.is_hand_piece() {
+            self.with_kind_count(kind, self.kind_count(kind).saturating_add(1))
+        } else {
+            self
+        }
+    }
+
+    #[inline(always)]
+    pub const fn dec_kind(self, kind: Kind) -> Self {
+        if kind.is_hand_piece() {
+            self.with_kind_count(kind, self.kind_count(kind).saturating_sub(1))
+        } else {
+            self
+        }
     }
 
     #[inline(always)]

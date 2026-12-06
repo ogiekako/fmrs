@@ -15,6 +15,9 @@ use std::sync::atomic::{fence, AtomicBool, AtomicU16, AtomicU32, AtomicU64, Orde
 
 use smallvec::SmallVec;
 
+use crate::futsuu::futsuu_kernel::{
+    ancestor_dominates_cycle, card_dominates_for_mate, card_dominates_for_nomate,
+};
 use crate::futsuu::types::{
     KeyState, MKey, MKeyCmp, MvItem, TData, Turn, ALL_DEPTH, GC_DELETE_OFFSET, GC_DELETE_RATE,
     GC_TSUMI_RATE, INFINATE,
@@ -726,7 +729,7 @@ impl ShardSlot {
                     equal_unknown = Some(mcard);
                 }
             } else if mkey.ge_all(mcard.mkey) {
-                if head_td.pn == 0 {
+                if card_dominates_for_mate(mkey, mcard.mkey, head_td.pn == 0) {
                     super_tsumi = Some(mcard);
                     break;
                 } else if head_td.dn != 0 {
@@ -748,8 +751,8 @@ impl ShardSlot {
                         tl = ts.w1.load(Ordering::Relaxed) as u16;
                     }
                 }
-            } else if mcard.mkey.ge_all(mkey) {
-                if head_td.pn != 0 && head_td.dn == 0 {
+            } else if ancestor_dominates_cycle(mcard.mkey, mkey) {
+                if card_dominates_for_nomate(mkey, mcard.mkey, head_td.pn != 0 && head_td.dn == 0) {
                     infer_fudumi = Some(mcard);
                     break;
                 } else if head_td.pn != 0 {
@@ -1019,28 +1022,28 @@ impl ShardSlot {
                 dn: tmp_dn,
             });
         }
+        if card_dominates_for_mate(mkey, mcard.mkey, head_td.pn == 0) {
+            return Some(LookupResult::Hit {
+                tdata: head_td,
+                mkey: mcard.mkey,
+                search: true,
+                hinc: mcard.hinc,
+                inc: true,
+                nouse: mcard.nouse,
+                nouse2: mkey
+                    .total()
+                    .saturating_sub(mcard.mkey.total())
+                    .saturating_add(mcard.nouse),
+                cu: false,
+                pr: mcard.protect,
+                set_flag_bits: flag,
+            });
+        }
         if mkey.ge_all(mcard.mkey) {
-            if head_td.pn == 0 {
-                return Some(LookupResult::Hit {
-                    tdata: head_td,
-                    mkey: mcard.mkey,
-                    search: true,
-                    hinc: mcard.hinc,
-                    inc: true,
-                    nouse: mcard.nouse,
-                    nouse2: mkey
-                        .total()
-                        .saturating_sub(mcard.mkey.total())
-                        .saturating_add(mcard.nouse),
-                    cu: false,
-                    pr: mcard.protect,
-                    set_flag_bits: flag,
-                });
-            }
             return Some(LookupResult::Miss { pn: 1, dn: 1 });
         }
-        if mcard.mkey.ge_all(mkey) {
-            if head_td.pn != 0 && head_td.dn == 0 {
+        if ancestor_dominates_cycle(mcard.mkey, mkey) {
+            if card_dominates_for_nomate(mkey, mcard.mkey, head_td.pn != 0 && head_td.dn == 0) {
                 return Some(LookupResult::Hit {
                     tdata: head_td,
                     mkey: mcard.mkey,
@@ -1092,10 +1095,10 @@ impl ShardSlot {
         let mut steps = 0usize;
         while let Some(mcard) = cur_card {
             let td = mcard.head_tdata;
-            if td.pn == 0 && mkey.ge_all(mcard.mkey) {
+            if card_dominates_for_mate(mkey, mcard.mkey, td.pn == 0) {
                 return Some(true);
             }
-            if td.pn != 0 && td.dn == 0 && mcard.mkey.ge_all(mkey) {
+            if card_dominates_for_nomate(mkey, mcard.mkey, td.pn != 0 && td.dn == 0) {
                 return Some(true);
             }
             if next_mc == NONE16 {
@@ -1211,11 +1214,11 @@ impl ShardSlot {
         let mut steps = 0usize;
         while let Some(mcard) = cur_card {
             let td = mcard.head_tdata;
-            if qmk.ge_all(mcard.mkey) && td.pn == 0 {
+            if card_dominates_for_mate(qmk, mcard.mkey, td.pn == 0) {
                 let can_cache = qmk.0 == mcard.mkey.0 && !mcard.hinc;
                 return Some((1, Some((mcard.mkey, td, can_cache))));
             }
-            if mcard.mkey.ge_all(qmk) && td.dn == 0 {
+            if card_dominates_for_nomate(qmk, mcard.mkey, td.pn != 0 && td.dn == 0) {
                 return Some((0, Some((mcard.mkey, td, true))));
             }
             if qmk.0 == mcard.mkey.0 && td.pn != 0 {

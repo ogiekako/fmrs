@@ -1107,3 +1107,114 @@ fn test_rook_reachable_exhaustive() {
         }
     }
 }
+
+#[test]
+fn test_mkey_swar_and_futsuu_primitives_exhaustive() {
+    use crate::futsuu::types::MKey;
+    use crate::position::advance::attack_prevent::{attacker, has_evasion};
+    use crate::position::advance::black_kernel::MoveSink;
+    use crate::position::advance::evasion_kernel::gen_evasions;
+    use crate::position::advance::AdvanceResult;
+    use crate::position::position::PositionAux;
+    use crate::sfen;
+    use rand::{rngs::StdRng, Rng, SeedableRng};
+
+    // 1. Exhaustive single-kind and non-hand-kind MKey operations
+    for k in KINDS {
+        for v in 0u8..=20 {
+            let m = MKey::EMPTY.with_kind_count(k, v);
+            for q in KINDS {
+                let expected = if k.is_hand_piece() && q == k { v } else { 0 };
+                assert_eq!(m.kind_count(q), expected);
+            }
+            let inc = m.inc_kind(k);
+            let dec = m.dec_kind(k);
+            if k.is_hand_piece() {
+                assert_eq!(inc.kind_count(k), v + 1);
+                assert_eq!(dec.kind_count(k), v.saturating_sub(1));
+            } else {
+                assert_eq!(inc, MKey::EMPTY);
+                assert_eq!(dec, MKey::EMPTY);
+            }
+        }
+    }
+
+    // 2. Randomized multi-lane SWAR equivalence (`ge_all`, `max`, `min`, `with_kind_count`, `inc_kind`, `dec_kind`)
+    let mut rng = StdRng::seed_from_u64(0x5eed_cafe_1234_5678);
+    for _ in 0..5_000 {
+        let mut a_arr = [0u8; NUM_HAND_KIND];
+        let mut b_arr = [0u8; NUM_HAND_KIND];
+        for i in 0..NUM_HAND_KIND {
+            a_arr[i] = rng.gen_range(0..=18);
+            b_arr[i] = rng.gen_range(0..=18);
+        }
+        let a = MKey::new(
+            a_arr[0], a_arr[1], a_arr[2], a_arr[3], a_arr[4], a_arr[5], a_arr[6],
+        );
+        let b = MKey::new(
+            b_arr[0], b_arr[1], b_arr[2], b_arr[3], b_arr[4], b_arr[5], b_arr[6],
+        );
+        assert_eq!(a.ge_all(b), (0..NUM_HAND_KIND).all(|i| a_arr[i] >= b_arr[i]));
+        assert_eq!(b.ge_all(a), (0..NUM_HAND_KIND).all(|i| b_arr[i] >= a_arr[i]));
+        assert_eq!(a.is_empty(), a_arr.iter().all(|&x| x == 0));
+
+        let mx = a.max(b);
+        let mn = a.min(b);
+        for (i, &k) in KINDS[..NUM_HAND_KIND].iter().enumerate() {
+            assert_eq!(a.kind_count(k), a_arr[i]);
+            assert_eq!(mx.kind_count(k), a_arr[i].max(b_arr[i]));
+            assert_eq!(mn.kind_count(k), a_arr[i].min(b_arr[i]));
+
+            let nv = rng.gen_range(0..=18);
+            let upd = a.with_kind_count(k, nv);
+            for (j, &qk) in KINDS[..NUM_HAND_KIND].iter().enumerate() {
+                assert_eq!(upd.kind_count(qk), if i == j { nv } else { a_arr[j] });
+            }
+            assert_eq!(a.inc_kind(k).kind_count(k), a_arr[i] + 1);
+            assert_eq!(a.dec_kind(k).kind_count(k), a_arr[i].saturating_sub(1));
+        }
+    }
+
+    // 3. `after_black_drop_for_white` and `has_evasion` parity with `gen_evasions`
+    struct CountSink(usize);
+    impl MoveSink for CountSink {
+        fn emit_drop(&mut self, _: Square, _: Kind) -> AdvanceResult<()> {
+            self.0 += 1;
+            Ok(())
+        }
+        fn emit_move(&mut self, _: Square, _: Kind, _: Square, _: bool) -> AdvanceResult<()> {
+            self.0 += 1;
+            Ok(())
+        }
+    }
+
+    let sample_sfens = [
+        "7gk/7pp/9/8R/9/9/9/9/8K b P 1",
+        "8k/9/8G/9/9/9/9/9/8K b P 1",
+        "7nk/9/7G1/9/9/9/9/9/8K b P 1",
+        "4k4/9/4G4/9/9/9/9/9/4K4 b P 1",
+    ];
+    for sfen_str in sample_sfens {
+        let pos: PositionAux = sfen::decode_position(sfen_str).unwrap();
+        for sq in Square::iter() {
+            if pos.get(sq).is_some() {
+                continue;
+            }
+            let after = pos.after_black_drop_for_white(sq, Kind::Pawn);
+            assert_eq!(after.turn(), Color::WHITE);
+            assert_eq!(after.get(sq), Some((Color::BLACK, Kind::Pawn)));
+            for other in Square::iter() {
+                if other != sq {
+                    assert_eq!(after.get(other), pos.get(other));
+                }
+            }
+            if let Some(att) = attacker(&after, Color::WHITE, false) {
+                for ret_chk in [false, true] {
+                    let mut cnt = CountSink(0);
+                    gen_evasions(&after, att, ret_chk, &mut cnt).unwrap();
+                    assert_eq!(has_evasion(&after, att, ret_chk), cnt.0 > 0);
+                }
+            }
+        }
+    }
+}

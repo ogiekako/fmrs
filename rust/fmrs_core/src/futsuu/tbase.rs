@@ -7,6 +7,9 @@
 //!   instead of pre-zeroing and linking millions of nodes on `new()` / `clear()`.
 
 use crate::futsuu::backend::{HsOracle, PositionBackend};
+use crate::futsuu::futsuu_kernel::{
+    ancestor_dominates_cycle, card_dominates_for_mate, card_dominates_for_nomate,
+};
 use crate::futsuu::proof::sort_and;
 use crate::futsuu::types::{
     KeyState, MKey, MKeyCmp, MvItem, TData, Turn, ALL_DEPTH, GC_DELETE_OFFSET, GC_DELETE_RATE,
@@ -531,7 +534,7 @@ impl TBase {
                     equal_unknown = mc;
                 }
             } else if mkey.ge_all(mcard.mkey) {
-                if head_td.pn == 0 {
+                if card_dominates_for_mate(mkey, mcard.mkey, head_td.pn == 0) {
                     super_tsumi = mc;
                     break;
                 } else if head_td.dn != 0 {
@@ -547,8 +550,8 @@ impl TBase {
                         tl = node.next;
                     }
                 }
-            } else if mcard.mkey.ge_all(mkey) {
-                if head_td.pn != 0 && head_td.dn == 0 {
+            } else if ancestor_dominates_cycle(mcard.mkey, mkey) {
+                if card_dominates_for_nomate(mkey, mcard.mkey, head_td.pn != 0 && head_td.dn == 0) {
                     infer_fudumi = mc;
                     break;
                 } else if head_td.pn != 0 {
@@ -699,10 +702,10 @@ impl TBase {
         while mc != NONE {
             let mcard = self.mpool[mc as usize];
             let head_td = mcard.head_tdata;
-            if mkey.ge_all(mcard.mkey) && head_td.pn == 0 {
+            if card_dominates_for_mate(mkey, mcard.mkey, head_td.pn == 0) {
                 return 1;
             }
-            if mcard.mkey.ge_all(mkey) && head_td.dn == 0 {
+            if card_dominates_for_nomate(mkey, mcard.mkey, head_td.pn != 0 && head_td.dn == 0) {
                 return 0;
             }
             if mkey.0 == mcard.mkey.0 && head_td.pn != 0 {

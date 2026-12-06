@@ -2,8 +2,11 @@ import Fmrs.Basic
 import Fmrs.Spec
 import Fmrs.BitBoard
 import Fmrs.Primitives
+import Fmrs.FutsuuPrimitives
+import Fmrs.FutsuuSpec
 import Fmrs.Generated.BlackKernel
 import Fmrs.Generated.EvasionKernel
+import Fmrs.Generated.FutsuuKernel
 import Fmrs.Proofs.Geometry
 import Fmrs.Proofs.BoardLemmas
 import Fmrs.Proofs.Phases
@@ -12,3 +15,5 @@ import Fmrs.Proofs.EvasionDefs
 import Fmrs.Proofs.EvasionBoardLemmas
 import Fmrs.Proofs.EvasionPhases
 import Fmrs.Proofs.EvasionTheorems
+import Fmrs.Proofs.FutsuuLemmas
+import Fmrs.Proofs.FutsuuTheorems
