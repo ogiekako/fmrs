@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796534602207,
+  "lastUpdate": 1796549542409,
   "repoUrl": "https://github.com/ogiekako/fmrs",
   "entries": {
     "Rust Benchmark": [
@@ -67924,6 +67924,60 @@ window.BENCHMARK_DATA = {
           "url": "https://github.com/ogiekako/fmrs/commit/a6035e5a9e618d8abb4acb889f3b22f8a5a8f171"
         },
         "date": 1796534594552,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "bench_black_advance",
+            "value": 2390,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_white_advance",
+            "value": 5604,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_reachable",
+            "value": 11468,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_attacker",
+            "value": 105982,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_canonicalize",
+            "value": 942,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_near_mate",
+            "value": 81541217,
+            "unit": "Instructions"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "committer": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "distinct": true,
+          "id": "2c5e4e72c9c15b16fab594c2ee3d265898155ce9",
+          "message": "futsuu: 普通詰ソルバのLean 4によるE2E健全性検証と余帰納的不詰検証を実装",
+          "timestamp": "2026-12-06T17:20:47+09:00",
+          "tree_id": "86c27943993b6d4511d6fa4a46628bfd873ece1f",
+          "url": "https://github.com/ogiekako/fmrs/commit/2c5e4e72c9c15b16fab594c2ee3d265898155ce9"
+        },
+        "date": 1796549537611,
         "tool": "customSmallerIsBetter",
         "benches": [
           {
