@@ -1,5 +1,5 @@
 mod backward_search;
-mod futsuu;
+mod saizen;
 mod solver;
 mod utils;
 

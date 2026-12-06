@@ -1,39 +1,37 @@
-import { CancellationToken, FutsuuResponse } from ".";
+import { CancellationToken, SaizenResponse } from ".";
 import { WarmWorker } from "./worker_task";
 
-export type FutsuuSolveRequest = {
+export type SaizenSolveRequest = {
   sfen: string;
-  checkPerfection: boolean;
 };
 
-const futsuuWorker = new WarmWorker(
-  () => new Worker(new URL("./futsuu_worker.ts", import.meta.url))
+const saizenWorker = new WarmWorker(
+  () => new Worker(new URL("./saizen_worker.ts", import.meta.url))
 );
 
-export function warmFutsuuWorker() {
-  futsuuWorker.warm();
+export function warmSaizenWorker() {
+  saizenWorker.warm();
 }
 
-export function disposeFutsuuWorker() {
-  futsuuWorker.dispose();
+export function disposeSaizenWorker() {
+  saizenWorker.dispose();
 }
 
 /**
- * wasm の普通詰将棋ソルバーを Web Worker で実行する (futsuu_worker.ts)。
+ * wasm の最善詰ソルバーを Web Worker で実行する (saizen_worker.ts)。
  * キャンセルされたらその時点で Worker を止めて undefined を返す。
  */
-export async function solveFutsuuWasm(
+export async function solveSaizenWasm(
   sfen: string,
   cancel: CancellationToken,
-  onNodes: (nodes: number) => void,
-  checkPerfection: boolean = false
-): Promise<FutsuuResponse | undefined> {
+  onNodes: (nodes: number) => void
+): Promise<SaizenResponse | undefined> {
   try {
-    return await futsuuWorker.run<
-      FutsuuSolveRequest,
+    return await saizenWorker.run<
+      SaizenSolveRequest,
       number,
-      FutsuuResponse | undefined
-    >({ sfen, checkPerfection }, cancel, onNodes, () => undefined);
+      SaizenResponse | undefined
+    >({ sfen }, cancel, onNodes, () => undefined);
   } catch (e) {
     console.error(e);
     throw new Error(toJapaneseErrorMessage(e));
@@ -56,7 +54,8 @@ function toJapaneseErrorMessage(error: unknown): string {
   if (
     message.includes("両方の玉に王手がかかっています") ||
     message.includes("受方玉にすでに王手がかかっています") ||
-    message.includes("普通詰将棋では石") ||
+    message.includes("最善詰では石") ||
+    message.includes("最善詰は先手") ||
     message.includes("初形が不正です") ||
     message.includes("局面の読み込みに失敗しました") ||
     message.includes("オフラインのため")

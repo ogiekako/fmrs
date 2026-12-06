@@ -9,7 +9,7 @@
 - 通信:
   - `GET /fmrs_alive`
   - `POST /solve?solutions_upto=N` (協力詰)
-  - `POST /solve_futsuu` (普通詰将棋: 既定でハッシュ 2048MB・上限 600 秒・並列スレッド数は CPU 数に自動追従)
+  - `POST /solve_saizen` (最善詰: 既定でハッシュ 2048MB・上限 600 秒・並列スレッド数は CPU 数に自動追従)
 - フロントは `FMRS_API_BASE_URL` が設定されていれば Cloud Run を優先し、未設定なら wasm にフォールバックします
 
 ## このリポジトリに入っているもの
@@ -96,9 +96,9 @@ FMRS_API_BASE_URL=https://fmrs-api-xxxxx-an.a.run.app npm run build
     実利用（月 100 件弱・合計数分）は無料枠に収まる。
     認証なしの公開 API なので Cloud Billing の予算アラートを併用する
 - `timeout=3600`
-  - Cloud Run の上限まで使う（普通詰将棋 `/solve_futsuu` は既定で `FMRS_FUTSUU_TIME_LIMIT_SECS=600` 秒の上限を独立設定）
+  - Cloud Run の上限まで使う（最善詰 `/solve_saizen` は既定で `FMRS_SAIZEN_TIME_LIMIT_SECS=600` 秒の上限を独立設定）
 - `memory=8Gi`
-  - ブラウザの 4GB 制限を超える問題を受ける最小ライン（普通詰将棋の既定ハッシュは `FMRS_FUTSUU_HASH_MB=2048`）
+  - ブラウザの 4GB 制限を超える問題を受ける最小ライン（最善詰の既定ハッシュは `FMRS_SAIZEN_HASH_MB=2048`）
 - `cpu=4`
   - 普通詰将棋の 4 スレッド並列解図を活かしつつ、8GiB メモリの無料枠比率 (1:2) と一致させる
 

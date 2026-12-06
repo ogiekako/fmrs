@@ -6,7 +6,7 @@ pub mod codegen;
 pub mod config;
 pub mod converter;
 pub mod direction;
-pub mod futsuu;
+pub mod saizen;
 pub mod jkf;
 pub mod magic;
 pub mod memo;

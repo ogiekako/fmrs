@@ -14,13 +14,12 @@ export default function SolveButton(props: {
   solutionLimit: number;
   oneWayMateMode: boolean;
   useServer: boolean;
-  checkPerfection: boolean;
   dispatch: types.Dispatcher;
   onSolutionLoaded?: (container: HTMLElement) => void;
 }) {
   const buttonText = props.solving ? "Cancel" : "Solve";
   const buttonVariant = props.solving ? "danger" : "primary";
-  const isFutsuu = props.mode === "futsuu";
+  const isSaizen = props.mode === "saizen";
 
   const solveButtonWithProgress = (
     <div className="d-flex py-2" style={{ gap: "5px" }}>
@@ -37,7 +36,7 @@ export default function SolveButton(props: {
 
           props.dispatch({
             ty: "set-solving",
-            solving: { cancelToken, step: 0, nodes: isFutsuu ? 0 : undefined },
+            solving: { cancelToken, step: 0, nodes: isSaizen ? 0 : undefined },
           });
           props.dispatch({ ty: "set-solve-response", response: undefined });
 
@@ -71,21 +70,20 @@ export default function SolveButton(props: {
               solving: {
                 cancelToken,
                 step: lastStep,
-                nodes: isFutsuu ? lastNodes : undefined,
+                nodes: isSaizen ? lastNodes : undefined,
                 fallback,
               },
             });
           };
           const start = new Date();
           try {
-            if (isFutsuu) {
-              const res = await solve.solveFutsuu(
+            if (isSaizen) {
+              const res = await solve.solveSaizen(
                 props.position,
                 cancelToken,
                 onNodes,
                 onFallback,
-                props.useServer,
-                props.checkPerfection
+                props.useServer
               );
               const stone = positionStone(props.position);
               const millis = new Date().getTime() - start.getTime();
@@ -97,14 +95,13 @@ export default function SolveButton(props: {
                   response: {
                     ty: "solved",
                     response: {
-                      redundant: res.redundant,
+                      redundant: false,
                       solutions: 1,
                       kif: res.kif,
                       sfen: res.sfen,
                       fromWhite: false,
-                      futsuuSteps: res.steps,
-                      futsuuNodes: res.nodes,
-                      futsuuPerfection: res.perfection,
+                      saizenSteps: res.steps,
+                      saizenNodes: res.nodes,
                     },
                     stone,
                     millis,
@@ -186,7 +183,7 @@ export default function SolveButton(props: {
       >
         {buttonText}
       </Button>
-      {!isFutsuu && (
+      {!isSaizen && (
         <BackwardSearchButton
           position={props.position}
           solveResponse={props.solveResponse}
@@ -196,7 +193,7 @@ export default function SolveButton(props: {
       )}
       {props.solving ? (
         <>
-          {isFutsuu ? (
+          {isSaizen ? (
             <span style={{ fontSize: "0.8em" }}>
               Nodes
               <br />
@@ -242,7 +239,7 @@ export default function SolveButton(props: {
         type="checkbox"
         id="use-server-checkbox"
         label={
-          isFutsuu
+          isSaizen
             ? "サーバーで解図する（高速・最大10分）"
             : "サーバーで解図する（最大5分）"
         }
@@ -256,23 +253,7 @@ export default function SolveButton(props: {
         disabled={!!props.solving}
         className="mb-2"
       />
-      {isFutsuu && (
-        <Form.Check
-          type="checkbox"
-          id="check-perfection-checkbox"
-          label="余詰・早詰を検査する"
-          checked={props.checkPerfection}
-          onChange={(e) => {
-            props.dispatch({
-              ty: "set-check-perfection",
-              checkPerfection: e.target.checked,
-            });
-          }}
-          disabled={!!props.solving}
-          className="mb-2"
-        />
-      )}
-      {!isFutsuu && (
+      {!isSaizen && (
         <>
           <InputGroup className="mb-3" style={{ width: "200px" }}>
             <InputGroup.Text>最大検出解数</InputGroup.Text>

@@ -1,28 +1,28 @@
 import * as model from "../model";
 import { getPrecomputedSolveResponseBySfen } from "../ogiekako_problems";
 import { ServerUnavailableError, solveServer } from "./server_solver";
-import { solveFutsuuServer } from "./server_futsuu_solver";
+import { solveSaizenServer } from "./server_saizen_solver";
 import {
   disposeSolveWorker,
   solveWasm,
   warmSolveWorker,
 } from "./wasm_solver";
 import {
-  disposeFutsuuWorker,
-  solveFutsuuWasm,
-  warmFutsuuWorker,
-} from "./wasm_futsuu_solver";
+  disposeSaizenWorker,
+  solveSaizenWasm,
+  warmSaizenWorker,
+} from "./wasm_saizen_solver";
 
 /**
  * 現在開いているモードの WASM Worker を先読みし、もう一方の待機 Worker を解放する。
  * ページ表示後にオフラインになってもブラウザ内解図を開始できるようにする。
  */
 export function warmWorkerForMode(mode: model.SolverMode) {
-  if (mode === "futsuu") {
+  if (mode === "saizen") {
     disposeSolveWorker();
-    warmFutsuuWorker();
+    warmSaizenWorker();
   } else {
-    disposeFutsuuWorker();
+    disposeSaizenWorker();
     warmSolveWorker();
   }
 }
@@ -96,22 +96,6 @@ export async function isServerAvailable(
   }
 }
 
-export type FutsuuPerfectionStatus =
-  | "perfect"
-  | "early_shortcut"
-  | "equal_shortcut"
-  | "redundant"
-  | "timeout";
-
-export type FutsuuPerfectionInfo = {
-  status: FutsuuPerfectionStatus;
-  shortcutPly?: number;
-  shortcutTotalSteps?: number;
-  shortcutMoveKif?: string;
-  intendedMoveKif?: string;
-  minorFlawCount: number;
-};
-
 export type Response = {
   redundant: boolean;
   solutions: number;
@@ -120,23 +104,19 @@ export type Response = {
   sfen: string;
   fromWhite: boolean;
   knownProblem?: boolean;
-  /** 普通詰将棋の詰手数（協力詰では undefined）。 */
-  futsuuSteps?: number;
-  /** 普通詰将棋の探索ノード数（協力詰では undefined）。 */
-  futsuuNodes?: number;
-  /** 普通詰将棋の余詰・早詰検査結果（未実行時および協力詰では undefined）。 */
-  futsuuPerfection?: FutsuuPerfectionInfo;
+  /** 最善詰の厳密最短詰手数（協力詰では undefined）。 */
+  saizenSteps?: number;
+  /** 最善詰の探索ノード数（協力詰では undefined）。 */
+  saizenNodes?: number;
 };
 
-export type FutsuuResponse =
+export type SaizenResponse =
   | {
       ty: "mate";
       steps: number;
-      redundant: boolean;
       nodes: number;
       kif: string;
       sfen: string;
-      perfection?: FutsuuPerfectionInfo;
     }
   | {
       ty: "no-mate";
@@ -147,17 +127,16 @@ export type FutsuuResponse =
       nodes: number;
     };
 
-export async function solveFutsuu(
+export async function solveSaizen(
   position: model.Position,
   cancelToken: CancellationToken,
   onNodes: (nodes: number) => void,
   onFallback?: () => void,
-  useServer: boolean = true,
-  checkPerfection: boolean = false
-): Promise<FutsuuResponse | undefined> {
+  useServer: boolean = true
+): Promise<SaizenResponse | undefined> {
   const sfen = model.encodeSfen(position);
   if (!useServer) {
-    return await solveFutsuuWasm(sfen, cancelToken, onNodes, checkPerfection);
+    return await solveSaizenWasm(sfen, cancelToken, onNodes);
   }
   const requireServer = isLocalDevServerBackedPage();
   const deadline =
@@ -167,26 +146,12 @@ export async function solveFutsuu(
       : SERVER_RESPONSE_BUDGET_MS);
   if (await isServerAvailable(deadline - Date.now())) {
     try {
-      const srvRes = await solveFutsuuServer(
+      return await solveSaizenServer(
         sfen,
         cancelToken,
         onNodes,
-        deadline - Date.now(),
-        checkPerfection
+        deadline - Date.now()
       );
-      if (
-        checkPerfection &&
-        srvRes?.ty === "mate" &&
-        srvRes.perfection === undefined &&
-        !requireServer
-      ) {
-        console.warn(
-          "server did not return perfection report, falling back to wasm"
-        );
-        onFallback?.();
-      } else {
-        return srvRes;
-      }
     } catch (e) {
       if (!(e instanceof ServerUnavailableError)) {
         throw e;
@@ -194,7 +159,7 @@ export async function solveFutsuu(
       if (requireServer) {
         throw e;
       }
-      console.warn("server futsuu solve unavailable, falling back to wasm", e);
+      console.warn("server saizen solve unavailable, falling back to wasm", e);
       onFallback?.();
     }
   } else if (requireServer) {
@@ -204,7 +169,7 @@ export async function solveFutsuu(
   } else {
     onFallback?.();
   }
-  return await solveFutsuuWasm(sfen, cancelToken, onNodes, checkPerfection);
+  return await solveSaizenWasm(sfen, cancelToken, onNodes);
 }
 
 export async function solve(

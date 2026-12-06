@@ -3,14 +3,13 @@ import * as types from "../types";
 import * as position from "./position";
 import * as model from "../../model";
 import { KINDS } from "../../model";
-import { FUTSUU_PRESET_PROBLEMS, PRESET_PROBLEMS } from "../../problem";
+import { SAIZEN_PRESET_PROBLEMS, PRESET_PROBLEMS } from "../../problem";
 import { positionPieceBox, positionStone } from "../../model/position";
 import { getPrecomputedSolveResponseBySfen } from "../../ogiekako_problems";
 
 const SAVED_POSITIONS_KEY = "fmrs_saved_positions";
-const FUTSUU_SAVED_POSITIONS_KEY = "fmrs_futsuu_saved_positions";
+const SAIZEN_SAVED_POSITIONS_KEY = "fmrs_saizen_saved_positions";
 const USE_SERVER_KEY = "fmrs_use_server";
-const CHECK_PERFECTION_KEY = "fmrs_futsuu_check_perfection";
 const MAX_SAVED_POSITIONS = 20;
 
 function loadUseServer(): boolean {
@@ -28,32 +27,14 @@ function saveUseServer(useServer: boolean) {
   } catch {}
 }
 
-function loadCheckPerfection(): boolean {
-  try {
-    const raw = localStorage.getItem(CHECK_PERFECTION_KEY);
-    if (raw === "true") return true;
-    if (raw === "false") return false;
-  } catch {}
-  return false;
-}
-
-function saveCheckPerfection(checkPerfection: boolean) {
-  try {
-    localStorage.setItem(
-      CHECK_PERFECTION_KEY,
-      checkPerfection ? "true" : "false"
-    );
-  } catch {}
-}
-
 function savedPositionsKey(mode: model.SolverMode): string {
-  return mode === "futsuu" ? FUTSUU_SAVED_POSITIONS_KEY : SAVED_POSITIONS_KEY;
+  return mode === "saizen" ? SAIZEN_SAVED_POSITIONS_KEY : SAVED_POSITIONS_KEY;
 }
 
 export function presetProblems(
   mode: model.SolverMode = "helpmate"
 ): Array<types.Problem> {
-  const list = mode === "futsuu" ? FUTSUU_PRESET_PROBLEMS : PRESET_PROBLEMS;
+  const list = mode === "saizen" ? SAIZEN_PRESET_PROBLEMS : PRESET_PROBLEMS;
   return list.map(([sfen, name]) => [model.decodeSfen(sfen), name]);
 }
 
@@ -81,8 +62,8 @@ function saveProblems(
 }
 
 function defaultPositionForMode(mode: model.SolverMode): model.Position {
-  if (mode === "futsuu") {
-    // SFEN の無い /futsuu は空の盤で開く（プリセット局面は読み込まず、URL も書き換えない）。
+  if (mode === "saizen") {
+    // SFEN の無い /saizen は空の盤で開く（プリセット局面は読み込まず、URL も書き換えない）。
     return model.emptyPosition();
   }
   return position.create();
@@ -124,7 +105,6 @@ export function newState(): types.State {
     solutionLimit: 5,
     oneWayMateMode: false,
     useServer: loadUseServer(),
-    checkPerfection: loadCheckPerfection(),
   };
 }
 
@@ -184,11 +164,6 @@ export function reduce(orig: types.State, event: types.Event): types.State {
       state = cloneState(orig);
       state.useServer = event.useServer;
       saveUseServer(event.useServer);
-      return state;
-    case "set-check-perfection":
-      state = cloneState(orig);
-      state.checkPerfection = event.checkPerfection;
-      saveCheckPerfection(event.checkPerfection);
       return state;
     case "set-mode":
       state = cloneState(orig);
@@ -355,7 +330,7 @@ function handleRightClick(
   maybeClearSolveResponse(state);
   const mutablePiece = state.position.board[pos[0]][pos[1]];
   if (!mutablePiece) {
-    if (state.mode !== "futsuu") {
+    if (state.mode !== "saizen") {
       state.position.board[pos[0]][pos[1]] = "O";
     }
     return state;

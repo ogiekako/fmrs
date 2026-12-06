@@ -60,13 +60,13 @@ module.exports = (env, argv) => {
         minify: false,
       }),
       new HtmlWebpackPlugin({
-        template: "./app/public/futsuu.html",
-        filename: "futsuu.html",
+        template: "./app/public/saizen.html",
+        filename: "saizen.html",
         minify: false,
       }),
       new HtmlWebpackPlugin({
-        template: "./app/public/futsuu.html",
-        filename: "futsuu/index.html",
+        template: "./app/public/saizen.html",
+        filename: "saizen/index.html",
         minify: false,
       }),
       {
@@ -103,7 +103,7 @@ module.exports = (env, argv) => {
       historyApiFallback: true,
       proxy: [
         {
-          context: ["/solve", "/solve_futsuu", "/fmrs_alive"],
+          context: ["/solve", "/solve_saizen", "/fmrs_alive"],
           target: "http://127.0.0.1:1234",
           onProxyReq(proxyReq) {
             proxyReq.removeHeader("accept-encoding");

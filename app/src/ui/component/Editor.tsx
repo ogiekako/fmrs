@@ -15,10 +15,10 @@ import {
   isOldFormatUrl,
   isNamedPositionUrl,
   helpmatePagePath,
-  futsuuPagePath,
+  saizenPagePath,
   ogiekakoPagePath,
   isOgiekakoPageUrl,
-  isRootFutsuuUrl,
+  isRootSaizenUrl,
   solverModeFromUrl,
   isSolvedFromUrl,
   isEmptyPosition,
@@ -42,10 +42,10 @@ export function Editor(props: {}) {
   );
 
   const sfen = encodeSfen(state.position);
-  // 普通詰ページは、開いたときの URL を書き換えない。URL が局面に追従するのは、
+  // 最善詰ページは、開いたときの URL を書き換えない。URL が局面に追従するのは、
   // 利用者が局面を変えてから（ここに開いたときの局面を覚えておき、変わったら null にする）。
-  const futsuuLoadedSfen = useRef<string | null>(
-    state.mode === "futsuu" ? sfen : null
+  const saizenLoadedSfen = useRef<string | null>(
+    state.mode === "saizen" ? sfen : null
   );
   const isSolvedOgiekako =
     state.mode === "helpmate" &&
@@ -64,8 +64,8 @@ export function Editor(props: {}) {
   useEffect(() => {
     document.title = showOgiekako
       ? "ogiekako 協力詰作品集"
-      : state.mode === "futsuu"
-        ? "Tsume Shogi Solver"
+      : state.mode === "saizen"
+        ? "最善詰ソルバー"
         : "Shogi Helpmate Solver";
   }, [showOgiekako, state.mode]);
 
@@ -88,19 +88,19 @@ export function Editor(props: {}) {
       return;
     }
 
-    if (state.mode !== "futsuu") {
-      futsuuLoadedSfen.current = null;
-    } else if (futsuuLoadedSfen.current !== null) {
-      if (sfen === futsuuLoadedSfen.current) {
+    if (state.mode !== "saizen") {
+      saizenLoadedSfen.current = null;
+    } else if (saizenLoadedSfen.current !== null) {
+      if (sfen === saizenLoadedSfen.current) {
         return;
       }
-      futsuuLoadedSfen.current = null;
+      saizenLoadedSfen.current = null;
     }
 
-    // 駒の無い普通詰の局面は SFEN 無しの /futsuu で表す。
+    // 駒の無い最善詰の局面は SFEN 無しの /saizen で表す。
     const targetPath =
-      state.mode === "futsuu" && isEmptyPosition(state.position)
-        ? futsuuPagePath()
+      state.mode === "saizen" && isEmptyPosition(state.position)
+        ? saizenPagePath()
         : sfenToPath(sfen, state.mode);
     const targetSearch = isSolvedOgiekako ? "?solved=1" : "";
     if (url.pathname !== targetPath || url.search !== targetSearch) {
@@ -109,7 +109,7 @@ export function Editor(props: {}) {
       if (
         isOldFormatUrl() ||
         isNamedPositionUrl() ||
-        isRootFutsuuUrl() ||
+        isRootSaizenUrl() ||
         url.pathname === targetPath
       ) {
         window.history.replaceState({}, "", newHref);
@@ -208,12 +208,12 @@ export function Editor(props: {}) {
     <div>
       <div className="d-flex justify-content-between align-items-baseline flex-wrap gap-2 my-2">
         <h1 className="mb-0">
-          {state.mode === "futsuu"
-            ? "Tsume Shogi Solver"
+          {state.mode === "saizen"
+            ? "最善詰ソルバー"
             : "Shogi Helpmate Solver"}
         </h1>
         <div className="d-flex gap-3 ms-auto" style={{ fontSize: "0.95rem" }}>
-          {state.mode === "futsuu" ? (
+          {state.mode === "saizen" ? (
             <a
               href={helpmatePagePath()}
               className="text-secondary text-decoration-none"
@@ -228,15 +228,15 @@ export function Editor(props: {}) {
           ) : (
             <>
               <a
-                href={futsuuPagePath()}
+                href={saizenPagePath()}
                 className="text-secondary text-decoration-none"
                 onClick={(e) => {
                   e.preventDefault();
                   if (state.solving) return;
-                  dispatch({ ty: "set-mode", mode: "futsuu" });
+                  dispatch({ ty: "set-mode", mode: "saizen" });
                 }}
               >
-                普通詰将棋ソルバー →
+                最善詰ソルバー →
               </a>
               <a
                 href={ogiekakoPagePath()}
@@ -290,7 +290,6 @@ export function Editor(props: {}) {
         solutionLimit={state.solutionLimit}
         oneWayMateMode={state.oneWayMateMode}
         useServer={state.useServer}
-        checkPerfection={state.checkPerfection}
         dispatch={dispatch}
         onSolutionLoaded={(container) => {
           if (!scrollToSolutionOnLoad.current) {

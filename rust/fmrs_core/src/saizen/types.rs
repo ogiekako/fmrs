@@ -767,9 +767,9 @@ impl Default for SearchConfig {
             use_ml_ordering: true,
             eps_pn_shift: 0,
             eps_dn_shift: 0,
-            simple_mate: false,
+            simple_mate: true,
             threads: 1,
-            use_ni_cache: true,
+            use_ni_cache: false,
             use_cycle_skip: false,
         }
     }

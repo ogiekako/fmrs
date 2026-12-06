@@ -1,0 +1,82 @@
+//! Benchmark CLI for the 最善詰 (exact minimax shortest-mate) solver (`fmrs_core::saizen`).
+
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+use fmrs_core::saizen::{FmrsPos, PositionBackend, SearchConfig, Solver};
+
+struct Problem {
+    name: &'static str,
+    sfen: &'static str,
+}
+
+const PROBLEMS: &[Problem] = &[
+    Problem {
+        name: "sample_classic_3",
+        sfen: "3sks3/9/4S4/9/9/B8/9/9/9 b S2rb4g4n4l18p 1",
+    },
+    Problem {
+        name: "yane_2_5",
+        sfen: "7nl/7k1/6p2/6S1p/9/9/9/9/9 b GS2r2b3g2s3n3l16p 1",
+    },
+    Problem {
+        name: "lances_11",
+        sfen: "4k4/9/PPPPPPPPP/9/9/9/9/9/9 b B4L2rb4g4s4n9p 1",
+    },
+    Problem {
+        name: "13ply_eq",
+        sfen: "9/6k2/4n4/3L5/4+P2K1/9/9/9/9 b 2BS 1",
+    },
+    Problem {
+        name: "37ply_classic",
+        sfen: "7n1/7kP/8s/7+B1/9/9/9/9/9 b R6Prb4g3s3n4l11p 1",
+    },
+];
+
+fn main() {
+    let mut hash_mb = 256usize;
+    let mut threads = 1usize;
+    let mut timeout_secs = 30.0f64;
+
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--hash-mb" => {
+                i += 1;
+                hash_mb = args[i].parse().expect("invalid --hash-mb");
+            }
+            "--threads" => {
+                i += 1;
+                threads = args[i].parse().expect("invalid --threads");
+            }
+            "--timeout" => {
+                i += 1;
+                timeout_secs = args[i].parse().expect("invalid --timeout");
+            }
+            other => panic!("unknown arg: {other}"),
+        }
+        i += 1;
+    }
+
+    let mut solver = Solver::new(SearchConfig {
+        hash_mb,
+        threads,
+        time_limit_secs: Some(timeout_secs),
+        use_ml_ordering: true,
+        ..Default::default()
+    });
+
+    for p in PROBLEMS {
+        let root = FmrsPos::from_sfen(p.sfen).expect(p.name);
+        let res = solver.solve(&root);
+        println!(
+            "{:<20} mate={:<11} steps={:<4} nodes={:<10} time={:.3}s",
+            p.name,
+            format!("{:?}", res.mate),
+            res.mate_steps,
+            res.nodes,
+            res.elapsed_secs
+        );
+    }
+}
