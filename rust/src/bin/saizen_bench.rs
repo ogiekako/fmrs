@@ -37,6 +37,7 @@ fn main() {
     let mut hash_mb = 256usize;
     let mut threads = 1usize;
     let mut timeout_secs = 30.0f64;
+    let mut custom_sfen: Option<String> = None;
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -54,6 +55,10 @@ fn main() {
                 i += 1;
                 timeout_secs = args[i].parse().expect("invalid --timeout");
             }
+            "--sfen" => {
+                i += 1;
+                custom_sfen = Some(args[i].clone());
+            }
             other => panic!("unknown arg: {other}"),
         }
         i += 1;
@@ -66,6 +71,22 @@ fn main() {
         use_ml_ordering: true,
         ..Default::default()
     });
+
+    if let Some(sfen) = custom_sfen {
+        let root = FmrsPos::from_sfen(&sfen).expect("invalid sfen");
+        let res = solver.solve(&root);
+        println!(
+            "custom               mate={:<11} steps={:<4} nodes={:<10} bn_nodes={:<10} bn_secs={:.3}s mt_secs={:.3}s total={:.3}s",
+            format!("{:?}", res.mate),
+            res.mate_steps,
+            res.nodes,
+            solver.last_bn_nodes,
+            solver.last_bn_secs,
+            solver.last_make_tree_secs,
+            res.elapsed_secs
+        );
+        return;
+    }
 
     for p in PROBLEMS {
         let root = FmrsPos::from_sfen(p.sfen).expect(p.name);

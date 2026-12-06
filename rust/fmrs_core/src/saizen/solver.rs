@@ -776,7 +776,7 @@ impl Solver {
     }
 
     /// Phase 2: Certify the exact minimax shortest mate (`攻方最短・受方最長`, allowing 駒余り・無駄合)
-    /// using depth-bounded df-pn with sound hand-dominance tables.
+    /// using depth-bounded df-pn with sound hand-dominance tables and retrograde PV-spine certification.
     fn certify_exact_minimax<P: PositionBackend>(
         &mut self,
         root: &P,
@@ -786,16 +786,65 @@ impl Solver {
         if res.mate != Some(true) || res.error {
             return res;
         }
-        let mut exact = crate::saizen::exact_minimax::ExactMinimaxSolver::new(
-            self.config.hash_mb,
-            res.nodes,
-            solve_start,
-            self.config.time_limit_secs,
-            self.config.node_limit,
-            self.abort_flag.clone(),
-            self.progress_cb.clone(),
-        );
-        match exact.solve_exact(root, res.mate_steps) {
+        let hash_mb = self.config.hash_mb;
+        let base_nodes = res.nodes;
+        let time_limit_secs = self.config.time_limit_secs;
+        let node_limit = self.config.node_limit;
+        let abort_flag = self.abort_flag.clone();
+        let progress_cb = self.progress_cb.clone();
+        let initial_ub = res.mate_steps;
+        let hint_pv = &res.pv;
+
+        #[cfg(not(target_arch = "wasm32"))]
+        let outcome = if initial_ub >= 128 {
+            std::thread::scope(|s| {
+                std::thread::Builder::new()
+                    .name("saizen-exact".to_string())
+                    .stack_size(64 * 1024 * 1024)
+                    .spawn_scoped(s, || {
+                        let mut exact = crate::saizen::exact_minimax::ExactMinimaxSolver::new(
+                            hash_mb,
+                            base_nodes,
+                            solve_start,
+                            time_limit_secs,
+                            node_limit,
+                            abort_flag,
+                            progress_cb,
+                        );
+                        exact.solve_exact_with_pv(root, initial_ub, hint_pv)
+                    })
+                    .expect("failed to spawn saizen-exact thread")
+                    .join()
+                    .expect("saizen-exact thread panicked")
+            })
+        } else {
+            let mut exact = crate::saizen::exact_minimax::ExactMinimaxSolver::new(
+                hash_mb,
+                base_nodes,
+                solve_start,
+                time_limit_secs,
+                node_limit,
+                abort_flag,
+                progress_cb,
+            );
+            exact.solve_exact_with_pv(root, initial_ub, hint_pv)
+        };
+
+        #[cfg(target_arch = "wasm32")]
+        let outcome = {
+            let mut exact = crate::saizen::exact_minimax::ExactMinimaxSolver::new(
+                hash_mb,
+                base_nodes,
+                solve_start,
+                time_limit_secs,
+                node_limit,
+                abort_flag,
+                progress_cb,
+            );
+            exact.solve_exact_with_pv(root, initial_ub, hint_pv)
+        };
+
+        match outcome {
             crate::saizen::exact_minimax::ExactMinimaxOutcome::Mate { steps, pv, nodes } => {
                 res.mate = Some(true);
                 res.mate_steps = steps;
