@@ -1448,4 +1448,117 @@ theorem mate_two_sided_monotone :
   exact ⟨fun p hM => @IsMateOr.rec motiveOr motiveAnd stepOr stepAnd p hM,
          fun q hM => @IsMateAnd.rec motiveOr motiveAnd stepOr stepAnd q hM⟩
 
+-- ============================================================================
+-- 8. Exact Full-Position Equality (`Generated.same_board_pos`, `Generated.same_full_position`)
+-- ============================================================================
+
+private theorem cell_eq_of_layer_preds {c1 c2 : Cell}
+    (hOcc : c1.isOccupied = c2.isOccupied)
+    (hBlk : c1.isBlack = c2.isBlack)
+    (hWht : c1.isWhite = c2.isWhite)
+    (hKind : ∀ k : Kind, (c1.kind? == some k) = (c2.kind? == some k)) :
+    c1 = c2 := by
+  cases c1 with
+  | empty =>
+      cases c2 with
+      | empty => rfl
+      | stone => cases hOcc
+      | piece _ _ => cases hOcc
+  | stone =>
+      cases c2 with
+      | empty => cases hOcc
+      | stone => rfl
+      | piece col2 _ =>
+          cases col2
+          · cases hBlk
+          · cases hWht
+  | piece col1 k1 =>
+      cases c2 with
+      | empty => cases hOcc
+      | stone =>
+          cases col1
+          · cases hBlk
+          · cases hWht
+      | piece col2 k2 =>
+          have hColEq : col1 = col2 := by
+            cases col1 <;> cases col2 <;> first | rfl | cases hBlk
+          have hKEq : k1 = k2 := by
+            have hk := hKind k1
+            simp only [Cell.kind?, beq_self_eq_true] at hk
+            exact (Option.some.inj (eq_of_beq hk.symm)).symm
+          rw [hColEq, hKEq]
+
+/-- `Generated.same_board_pos` holds iff the two 81-square boards are extensionally equal. -/
+theorem same_board_pos_iff_board_eq (p q : FutsuuPos) :
+    Generated.same_board_pos p.toPosAux q.toPosAux = true ↔ p.board = q.board := by
+  constructor
+  · intro h
+    simp only [Generated.same_board_pos, Bool.and_eq_true, beq_iff_eq] at h
+    rcases h with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hOcc, hBlk⟩, hWht⟩, hPa⟩, hLa⟩, hKn⟩, hSi⟩, hGo⟩, hBi⟩, hRo⟩, hKi⟩,
+      hPPa⟩, hPLa⟩, hPKn⟩, hPSi⟩, hPBi⟩, hPRo⟩
+    funext sq
+    have bbEq {f : PositionAux → BitBoard} (hf : f p.toPosAux = f q.toPosAux) :
+        (f p.toPosAux).contains sq = (f q.toPosAux).contains sq :=
+      congrArg (fun bb => bb.contains sq) hf
+    have hOccSq := bbEq hOcc
+    have hBlkSq := bbEq hBlk
+    have hWhtSq := bbEq hWht
+    simp only [PositionAux.occupied_bb, PositionAux.black_bb, PositionAux.white_bb,
+      FutsuuPos.toPosAux, FutsuuPos.toSpecPos_board, BitBoard.contains_buildFromPred] at hOccSq hBlkSq hWhtSq
+    apply cell_eq_of_layer_preds hOccSq hBlkSq hWhtSq
+    intro k
+    have hkBb : p.toPosAux.kind_bb k = q.toPosAux.kind_bb k := by
+      cases k
+      · exact hPa
+      · exact hLa
+      · exact hKn
+      · exact hSi
+      · exact hGo
+      · exact hBi
+      · exact hRo
+      · exact hKi
+      · exact hPPa
+      · exact hPLa
+      · exact hPKn
+      · exact hPSi
+      · exact hPBi
+      · exact hPRo
+    have hkSq := congrArg (fun bb => bb.contains sq) hkBb
+    simpa only [PositionAux.kind_bb, FutsuuPos.toPosAux, FutsuuPos.toSpecPos_board,
+      BitBoard.contains_buildFromPred] using hkSq
+  · intro hB
+    have hOcc : p.toPosAux.occupied_bb = q.toPosAux.occupied_bb := by
+      simp [PositionAux.occupied_bb, FutsuuPos.toPosAux, hB]
+    have hBlk : p.toPosAux.black_bb = q.toPosAux.black_bb := by
+      simp [PositionAux.black_bb, FutsuuPos.toPosAux, hB]
+    have hWht : p.toPosAux.white_bb = q.toPosAux.white_bb := by
+      simp [PositionAux.white_bb, FutsuuPos.toPosAux, hB]
+    have hK : ∀ k, p.toPosAux.kind_bb k = q.toPosAux.kind_bb k := by
+      intro k; simp [PositionAux.kind_bb, FutsuuPos.toPosAux, hB]
+    simp [Generated.same_board_pos, hOcc, hBlk, hWht, hK]
+
+/-- `Generated.same_full_position` (transpiled directly from `futsuu_kernel.rs`) returns `true`
+    iff `p = q` as complete `FutsuuPos` states `(board, blackHand, whiteHand, turn)`. -/
+theorem same_full_position_iff_eq (p q : FutsuuPos) :
+    Generated.same_full_position p.toPosAux p.blackHand p.whiteHand
+      q.toPosAux q.blackHand q.whiteHand = true ↔ p = q := by
+  constructor
+  · intro h
+    simp only [Generated.same_full_position, Bool.and_eq_true] at h
+    rcases h with ⟨⟨⟨hTurnB, hBhB⟩, hWhB⟩, hBoardB⟩
+    have hTurn : p.turn = q.turn := by
+      have ht := eq_of_beq hTurnB
+      simpa [PositionAux.turn, FutsuuPos.toPosAux] using ht
+    have hBh : p.blackHand = q.blackHand := eq_of_beq hBhB
+    have hWh : p.whiteHand = q.whiteHand := eq_of_beq hWhB
+    have hBoard : p.board = q.board := (same_board_pos_iff_board_eq p q).mp hBoardB
+    cases p; cases q
+    dsimp only at hBoard hBh hWh hTurn
+    subst hBoard; subst hBh; subst hWh; subst hTurn
+    rfl
+  · rintro rfl
+    have hBoardB : Generated.same_board_pos p.toPosAux p.toPosAux = true :=
+      (same_board_pos_iff_board_eq p p).mpr rfl
+    simp [Generated.same_full_position, hBoardB]
+
 end Fmrs.Proofs

@@ -67,6 +67,15 @@ pub trait PositionBackend: Clone + Send + Sync {
     /// Piece on square `sq` (0..81, shtsume indexing: `rank * 9 + file`, 0 = 1一).
     fn board_at(&self, sq: usize) -> u8;
 
+    /// Exact full-position equality `(board, blackHand, whiteHand, turn)`, free of Zobrist collisions.
+    #[inline]
+    fn same_full_pos(&self, other: &Self) -> bool {
+        self.turn() == other.turn()
+            && self.mkey(Turn::Sente) == other.mkey(Turn::Sente)
+            && self.mkey(Turn::Gote) == other.mkey(Turn::Gote)
+            && (0..81).all(|sq| self.board_at(sq) == other.board_at(sq))
+    }
+
     /// Defender's (opponent's) king square.
     fn enemy_ou(&self) -> usize;
 

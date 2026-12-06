@@ -1314,6 +1314,18 @@ impl PositionBackend for FmrsPos {
     }
 
     #[inline(always)]
+    fn same_full_pos(&self, other: &Self) -> bool {
+        crate::futsuu::futsuu_kernel::same_full_position(
+            &self.pos,
+            self.mkey[Turn::Sente.index()],
+            self.mkey[Turn::Gote.index()],
+            &other.pos,
+            other.mkey[Turn::Sente.index()],
+            other.mkey[Turn::Gote.index()],
+        )
+    }
+
+    #[inline(always)]
     fn enemy_ou(&self) -> usize {
         if self.pos.turn().is_black() {
             self.white_ou as usize

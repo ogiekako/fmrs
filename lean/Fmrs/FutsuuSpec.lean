@@ -281,4 +281,44 @@ theorem coinductive_nomate_principle
   exact ⟨fun p hM => @IsMateOr.rec (fun x _ => ¬ BadOr x) (fun y _ => ¬ BadAnd y) stepOr stepAnd p hM,
          fun q hM => @IsMateAnd.rec (fun x _ => ¬ BadOr x) (fun y _ => ¬ BadAnd y) stepOr stepAnd q hM⟩
 
+-- ============================================================================
+-- Principal Variation (`pv`) Trajectory & Checkmate Specification
+-- ============================================================================
+
+/-- Single-ply legal step in ordinary tsume according to `cur.turn`:
+    at Black's turn applies `applyBlackFutsuuCheck`, and at White's turn applies
+    `applyWhiteFutsuuEvasion`. -/
+def applyFutsuuStep (cur : FutsuuPos) (m : Movement) : Option FutsuuPos :=
+  if cur.turn.isBlack then applyBlackFutsuuCheck cur m
+  else applyWhiteFutsuuEvasion cur m
+
+/-- Execute a move sequence `pv` from `cur`, returning all `pv.length + 1` visited
+    full `FutsuuPos` states `[s_0, s_1, ..., s_k]` iff every step is legal. -/
+def pvStatesFrom (cur : FutsuuPos) : List Movement → Option (List FutsuuPos)
+  | [] => some [cur]
+  | m :: rest =>
+      match applyFutsuuStep cur m with
+      | none => none
+      | some nxt =>
+          match pvStatesFrom nxt rest with
+          | none => none
+          | some tail => some (cur :: tail)
+
+/-- Decidable checkmate check on a White-to-move `FutsuuPos`. -/
+def isCheckmateWhitePosB (q : FutsuuPos) : Bool :=
+  (q.turn == .white) && (Spec.allLegalEvasions q.toSpecPos false).isEmpty
+
+/-- Ground-truth specification of a valid checkmating output procedure `pv` from `root`:
+    1. `root` is Black to move (`root.turn = .black`),
+    2. Every move in `pv` is a legal check (even plies) or legal evasion (odd plies),
+       producing the full visited state list `states` (`states.length = pv.length + 1`),
+    3. The final reached position `lastPos` is White to move and has zero legal evasions
+       (checkmate). -/
+def IsValidCheckmatingPv (root : FutsuuPos) (pv : List Movement) (states : List FutsuuPos) : Prop :=
+  root.turn = .black ∧
+  pvStatesFrom root pv = some states ∧
+  ∃ lastPos, states.getLast? = some lastPos ∧
+    lastPos.turn = .white ∧
+    (∀ m p', applyWhiteFutsuuEvasion lastPos m ≠ some p')
+
 end Fmrs.FutsuuSpec

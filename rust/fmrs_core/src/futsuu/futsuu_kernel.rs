@@ -356,3 +356,40 @@ pub fn disproof_koma_and_mkey(
         child_mkey
     }
 }
+
+// ============================================================================
+// 5. Exact Full-Position Equality (`same_board_pos`, `same_full_position`)
+// ============================================================================
+
+#[inline(always)]
+pub fn same_board_pos(a: &PositionAux, b: &PositionAux) -> bool {
+    a.occupied_bb() == b.occupied_bb()
+        && a.black_bb() == b.black_bb()
+        && a.white_bb() == b.white_bb()
+        && a.kind_bb(Kind::Pawn) == b.kind_bb(Kind::Pawn)
+        && a.kind_bb(Kind::Lance) == b.kind_bb(Kind::Lance)
+        && a.kind_bb(Kind::Knight) == b.kind_bb(Kind::Knight)
+        && a.kind_bb(Kind::Silver) == b.kind_bb(Kind::Silver)
+        && a.kind_bb(Kind::Gold) == b.kind_bb(Kind::Gold)
+        && a.kind_bb(Kind::Bishop) == b.kind_bb(Kind::Bishop)
+        && a.kind_bb(Kind::Rook) == b.kind_bb(Kind::Rook)
+        && a.kind_bb(Kind::King) == b.kind_bb(Kind::King)
+        && a.kind_bb(Kind::ProPawn) == b.kind_bb(Kind::ProPawn)
+        && a.kind_bb(Kind::ProLance) == b.kind_bb(Kind::ProLance)
+        && a.kind_bb(Kind::ProKnight) == b.kind_bb(Kind::ProKnight)
+        && a.kind_bb(Kind::ProSilver) == b.kind_bb(Kind::ProSilver)
+        && a.kind_bb(Kind::ProBishop) == b.kind_bb(Kind::ProBishop)
+        && a.kind_bb(Kind::ProRook) == b.kind_bb(Kind::ProRook)
+}
+
+#[inline(always)]
+pub fn same_full_position(
+    a: &PositionAux,
+    a_black: MKey,
+    a_white: MKey,
+    b: &PositionAux,
+    b_black: MKey,
+    b_white: MKey,
+) -> bool {
+    a.turn() == b.turn() && a_black == b_black && a_white == b_white && same_board_pos(a, b)
+}

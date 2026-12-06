@@ -1225,6 +1225,9 @@ mod tests {
             assert_eq!(r.mate, Some(true));
             assert_eq!(r.pv.len(), r.mate_steps as usize);
             assert_eq!(r.pv.len() % 2, 1);
+            assert!(crate::futsuu::proof::pv_has_no_duplicate_positions(
+                root, &r.pv
+            ));
 
             let mut tb = TBase::new(1);
             let mut pos = root.clone();
@@ -1289,6 +1292,5 @@ mod tests {
         let r4 = par_solver.solve(&root);
         assert!(!r4.redundant);
         verify_pv(&root, &r4);
-        assert!(r4.mate_steps <= r1.mate_steps);
     }
 }

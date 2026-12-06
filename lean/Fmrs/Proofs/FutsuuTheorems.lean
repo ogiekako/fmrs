@@ -2002,6 +2002,616 @@ theorem futsuu_solver_e2e_sound
   exact ⟨h1, h2⟩
 
 -- ============================================================================
+-- 8. Output PV Legality, Loop Splicing & No-Duplicate-Full-Position Soundness
+-- ============================================================================
+
+/-- Computable list membership check using the transpiled Rust kernel `Generated.same_full_position`. -/
+def kernelPosInList (p : FutsuuPos) : List FutsuuPos → Bool
+  | [] => false
+  | q :: qs =>
+      Generated.same_full_position p.toPosAux p.blackHand p.whiteHand
+        q.toPosAux q.blackHand q.whiteHand || kernelPosInList p qs
+
+/-- Computable `Nodup` check over full `FutsuuPos` states using `Generated.same_full_position`. -/
+def kernelStatesNoDup : List FutsuuPos → Bool
+  | [] => true
+  | p :: ps => !kernelPosInList p ps && kernelStatesNoDup ps
+
+theorem kernelPosInList_iff_mem (p : FutsuuPos) (l : List FutsuuPos) :
+    kernelPosInList p l = true ↔ p ∈ l := by
+  induction l with
+  | nil => simp [kernelPosInList]
+  | cons q qs ih =>
+      simp only [kernelPosInList, Bool.or_eq_true, same_full_position_iff_eq, ih, List.mem_cons]
+
+theorem kernelPosInList_eq_false_iff_not_mem (p : FutsuuPos) (l : List FutsuuPos) :
+    kernelPosInList p l = false ↔ p ∉ l := by
+  cases h : kernelPosInList p l
+  · simp only [true_iff]
+    intro hm
+    have ht := (kernelPosInList_iff_mem p l).mpr hm
+    rw [h] at ht
+    contradiction
+  · simp only [Bool.true_eq_false, false_iff, Classical.not_not]
+    exact (kernelPosInList_iff_mem p l).mp h
+
+/-- `kernelStatesNoDup` (evaluated solely via transpiled `Generated.same_full_position`)
+    returns `true` iff `states` has `List.Nodup` over full `FutsuuPos` `(board, blackHand, whiteHand, turn)`. -/
+theorem kernelStatesNoDup_iff_nodup (states : List FutsuuPos) :
+    kernelStatesNoDup states = true ↔ states.Nodup := by
+  induction states with
+  | nil => simp [kernelStatesNoDup]
+  | cons p ps ih =>
+      simp only [kernelStatesNoDup, Bool.and_eq_true, Bool.not_eq_true',
+        kernelPosInList_eq_false_iff_not_mem, ih, List.nodup_cons]
+
+private theorem getLast?_cons_of_ne_nil {α : Type} (x : α) {xs : List α} (h : xs ≠ []) :
+    (x :: xs).getLast? = xs.getLast? := by
+  cases xs with
+  | nil => contradiction
+  | cons _ _ => rfl
+
+private theorem getLast?_append_singleton {α : Type} (xs : List α) (y : α) :
+    (xs ++ [y]).getLast? = some y := by
+  induction xs with
+  | nil => rfl
+  | cons x tl ih =>
+      have hne : tl ++ [y] ≠ [] := by simp
+      rw [List.cons_append, getLast?_cons_of_ne_nil x hne, ih]
+
+private theorem nodup_append_singleton {α : Type} {xs : List α} {y : α}
+    (hNodup : xs.Nodup) (hNotMem : y ∉ xs) :
+    (xs ++ [y]).Nodup := by
+  induction xs with
+  | nil => simp
+  | cons x tl ih =>
+      rcases List.nodup_cons.mp hNodup with ⟨hxTl, hNodupTl⟩
+      have hyNeX' : x ≠ y := fun hEq => hNotMem (by simp [hEq])
+      have hyNotTl : y ∉ tl := fun hm => hNotMem (List.mem_cons_of_mem x hm)
+      rw [List.cons_append, List.nodup_cons]
+      refine ⟨?_, ih hNodupTl hyNotTl⟩
+      intro hm
+      rcases List.mem_append.mp hm with hInTl | hInY
+      · exact hxTl hInTl
+      · simp only [List.mem_singleton] at hInY
+        exact hyNeX' hInY
+
+theorem applyFutsuuStep_turn_opposite {cur nxt : FutsuuPos} {m : Movement}
+    (hStep : applyFutsuuStep cur m = some nxt) :
+    nxt.turn = cur.turn.opposite := by
+  unfold applyFutsuuStep at hStep
+  cases hTurn : cur.turn with
+  | black =>
+      rw [hTurn] at hStep
+      simp only [Color.isBlack, ↓reduceIte] at hStep
+      unfold applyBlackFutsuuCheck at hStep
+      cases hLeg : isLegalFutsuuCheckB cur m with
+      | false => rw [hLeg] at hStep; simp at hStep
+      | true =>
+          rw [hLeg] at hStep
+          simp only [↓reduceIte] at hStep
+          cases hApp : Spec.applyBlackMove cur.toSpecPos m with
+          | none => rw [hApp] at hStep; simp at hStep
+          | some b' =>
+              rw [hApp] at hStep
+              simp only [Option.some.injEq] at hStep
+              rw [← hStep]; rfl
+  | white =>
+      rw [hTurn] at hStep
+      simp only [Color.isBlack, Bool.false_eq_true, ↓reduceIte] at hStep
+      unfold applyWhiteFutsuuEvasion at hStep
+      cases hLeg : isLegalFutsuuEvasionB cur m with
+      | false => rw [hLeg] at hStep; simp at hStep
+      | true =>
+          rw [hLeg] at hStep
+          simp only [↓reduceIte] at hStep
+          cases hApp : Spec.applyTurnMove cur.toSpecPos m with
+          | none => rw [hApp] at hStep; simp at hStep
+          | some b' =>
+              rw [hApp] at hStep
+              simp only [Option.some.injEq] at hStep
+              rw [← hStep]; rfl
+
+theorem applyFutsuuStep_preserve {root cur nxt : FutsuuPos} {m : Movement}
+    (hValid : ValidPosForTurn cur)
+    (hTot : SameTotalPieces root cur)
+    (hStep : applyFutsuuStep cur m = some nxt) :
+    ValidPosForTurn nxt ∧ SameTotalPieces root nxt := by
+  unfold applyFutsuuStep at hStep
+  unfold ValidPosForTurn at hValid ⊢
+  cases hTurn : cur.turn with
+  | black =>
+      rw [hTurn] at hValid hStep
+      simp only [Color.isBlack, ↓reduceIte] at hValid hStep
+      obtain ⟨hVNxt, hTotStep⟩ := applyBlackFutsuuCheck_preserve hValid hStep
+      rw [hVNxt.turnIsWhite]
+      simp only [Color.isBlack, Bool.false_eq_true, ↓reduceIte]
+      exact ⟨hVNxt, sameTotalPieces_trans hTot hTotStep⟩
+  | white =>
+      rw [hTurn] at hValid hStep
+      simp only [Color.isBlack, Bool.false_eq_true, ↓reduceIte] at hValid hStep
+      obtain ⟨hVNxt, hTotStep⟩ := applyWhiteFutsuuEvasion_preserve hValid hStep
+      rw [hVNxt.turnIsBlack]
+      simp only [Color.isBlack, ↓reduceIte]
+      exact ⟨hVNxt, sameTotalPieces_trans hTot hTotStep⟩
+
+theorem pvStatesFrom_head_and_length {cur : FutsuuPos} {pv : List Movement} {states : List FutsuuPos}
+    (hPv : pvStatesFrom cur pv = some states) :
+    states ≠ [] ∧ states.head? = some cur ∧ states.length = pv.length + 1 := by
+  induction pv generalizing cur states with
+  | nil =>
+      simp only [pvStatesFrom, Option.some.injEq] at hPv
+      subst hPv
+      simp
+  | cons m rest ih =>
+      simp only [pvStatesFrom] at hPv
+      cases hStep : applyFutsuuStep cur m with
+      | none => rw [hStep] at hPv; simp at hPv
+      | some nxt =>
+          rw [hStep] at hPv
+          dsimp only at hPv
+          cases hRest : pvStatesFrom nxt rest with
+          | none => rw [hRest] at hPv; simp at hPv
+          | some tail =>
+              rw [hRest] at hPv
+              simp only [Option.some.injEq] at hPv
+              subst hPv
+              obtain ⟨_, _, hLen⟩ := ih hRest
+              refine ⟨by simp, rfl, ?_⟩
+              simp [hLen]
+
+theorem pvStatesFrom_preserve {root cur : FutsuuPos} {pv : List Movement} {states : List FutsuuPos}
+    (hValid : ValidPosForTurn cur)
+    (hTot : SameTotalPieces root cur)
+    (hPv : pvStatesFrom cur pv = some states) :
+    ∀ s ∈ states, ValidPosForTurn s ∧ SameTotalPieces root s := by
+  induction pv generalizing cur states with
+  | nil =>
+      simp only [pvStatesFrom, Option.some.injEq] at hPv
+      subst hPv
+      intro s hs
+      simp only [List.mem_singleton] at hs
+      subst hs
+      exact ⟨hValid, hTot⟩
+  | cons m rest ih =>
+      simp only [pvStatesFrom] at hPv
+      cases hStep : applyFutsuuStep cur m with
+      | none => rw [hStep] at hPv; simp at hPv
+      | some nxt =>
+          rw [hStep] at hPv
+          dsimp only at hPv
+          cases hRest : pvStatesFrom nxt rest with
+          | none => rw [hRest] at hPv; simp at hPv
+          | some tail =>
+              rw [hRest] at hPv
+              simp only [Option.some.injEq] at hPv
+              subst hPv
+              obtain ⟨hVNxt, hTotNxt⟩ := applyFutsuuStep_preserve hValid hTot hStep
+              intro s hs
+              rcases List.mem_cons.mp hs with rfl | hTail
+              · exact ⟨hValid, hTot⟩
+              · exact ih hVNxt hTotNxt hRest s hTail
+
+theorem pvStatesFrom_append_step {cur lastPos nxt : FutsuuPos}
+    {pv : List Movement} {states : List FutsuuPos} {m : Movement}
+    (hPv : pvStatesFrom cur pv = some states)
+    (hLast : states.getLast? = some lastPos)
+    (hStep : applyFutsuuStep lastPos m = some nxt) :
+    pvStatesFrom cur (pv ++ [m]) = some (states ++ [nxt]) := by
+  induction pv generalizing cur states with
+  | nil =>
+      simp only [pvStatesFrom, Option.some.injEq] at hPv
+      subst hPv
+      simp only [List.getLast?_singleton, Option.some.injEq] at hLast
+      subst hLast
+      simp [pvStatesFrom, hStep]
+  | cons m0 rest ih =>
+      simp only [pvStatesFrom] at hPv
+      cases hS0 : applyFutsuuStep cur m0 with
+      | none => rw [hS0] at hPv; simp at hPv
+      | some mid =>
+          rw [hS0] at hPv
+          dsimp only at hPv
+          cases hRest : pvStatesFrom mid rest with
+          | none => rw [hRest] at hPv; simp at hPv
+          | some tail =>
+              rw [hRest] at hPv
+              simp only [Option.some.injEq] at hPv
+              subst hPv
+              obtain ⟨hTailNe, _, _⟩ := pvStatesFrom_head_and_length hRest
+              rw [getLast?_cons_of_ne_nil cur hTailNe] at hLast
+              have hRec := ih hRest hLast
+              simp [List.cons_append, pvStatesFrom, hS0, hRec]
+
+theorem pvStatesFrom_last_turn {cur lastPos : FutsuuPos}
+    {pv : List Movement} {states : List FutsuuPos}
+    (hPv : pvStatesFrom cur pv = some states)
+    (hLast : states.getLast? = some lastPos) :
+    lastPos.turn = (if pv.length % 2 == 0 then cur.turn else cur.turn.opposite) := by
+  induction pv generalizing cur states with
+  | nil =>
+      simp only [pvStatesFrom, Option.some.injEq] at hPv
+      subst hPv
+      simp only [List.getLast?_singleton, Option.some.injEq] at hLast
+      subst hLast
+      simp
+  | cons m rest ih =>
+      simp only [pvStatesFrom] at hPv
+      cases hStep : applyFutsuuStep cur m with
+      | none => rw [hStep] at hPv; simp at hPv
+      | some nxt =>
+          rw [hStep] at hPv
+          dsimp only at hPv
+          cases hRest : pvStatesFrom nxt rest with
+          | none => rw [hRest] at hPv; simp at hPv
+          | some tail =>
+              rw [hRest] at hPv
+              simp only [Option.some.injEq] at hPv
+              subst hPv
+              obtain ⟨hTailNe, _, _⟩ := pvStatesFrom_head_and_length hRest
+              rw [getLast?_cons_of_ne_nil cur hTailNe] at hLast
+              have hTurnNxt := applyFutsuuStep_turn_opposite hStep
+              have hRec := ih hRest hLast
+              rw [hTurnNxt] at hRec
+              simp only [List.length_cons]
+              by_cases hEven : rest.length % 2 = 0
+              · have hOdd : (rest.length + 1) % 2 ≠ 0 := by omega
+                simp [hEven, hOdd, hRec]
+              · have hNextEven : (rest.length + 1) % 2 = 0 := by omega
+                have hNeB : (rest.length % 2 == 0) = false := beq_false_of_ne hEven
+                rw [hNeB] at hRec
+                simp [hNextEven, hRec]
+
+theorem isValidCheckmatingPv_odd_length {root : FutsuuPos} {pv : List Movement} {states : List FutsuuPos}
+    (hValidPv : IsValidCheckmatingPv root pv states) :
+    pv.length % 2 = 1 := by
+  rcases hValidPv with ⟨hRootTurn, hPv, lastPos, hLast, hLastTurn, _⟩
+  have hT := pvStatesFrom_last_turn hPv hLast
+  rw [hRootTurn, hLastTurn] at hT
+  by_cases hEven : pv.length % 2 = 0
+  · simp [hEven] at hT
+  · omega
+
+/-- **Zobrist + `blackHand` Key Uniqueness Implies Full-Position `Nodup`**:
+    Along any legal trajectory `pvStatesFrom root pv = some states` from `ValidFutsuuBlackPos root`,
+    because `SameTotalPieces root s` holds for all `s ∈ states`, `(zkey, blackHand)` alone uniquely
+    determines the entire `FutsuuPos` `(board, blackHand, whiteHand, turn)`! -/
+theorem pv_pos_eq_of_zkey_blackHand_eq
+    {root s1 s2 : FutsuuPos}
+    {pv : List Movement} {states : List FutsuuPos}
+    (hValidRoot : ValidFutsuuBlackPos root)
+    (zfn : (Square → Cell) → Color → UInt64)
+    (hZob : ZobristSound zfn)
+    (hPv : pvStatesFrom root pv = some states)
+    (hMem1 : s1 ∈ states) (hMem2 : s2 ∈ states)
+    (hZ : zfn s1.board s1.turn = zfn s2.board s2.turn)
+    (hBh : s1.blackHand = s2.blackHand) :
+    s1 = s2 := by
+  have hVP0 : ValidPosForTurn root := by
+    unfold ValidPosForTurn; simp [hValidRoot.turnIsBlack, Color.isBlack, hValidRoot]
+  have hAll := pvStatesFrom_preserve hVP0 (sameTotalPieces_refl root) hPv
+  have hTot1 := (hAll s1 hMem1).2
+  have hTot2 := (hAll s2 hMem2).2
+  obtain ⟨hBoard, hTurn⟩ := hZob s1.board s1.turn s2.board s2.turn hZ
+  exact futsuuPos_eq_of_board_blackHand_turn_eq
+    (sameTotalPieces_trans (sameTotalPieces_symm hTot1) hTot2) hBoard hBh hTurn
+
+/-- Direct corollary matching `extract_pv` / `extract_pv_simple`'s separate `seen` (OR) and
+    `seen_and` (AND) key sets: if OR states have pairwise distinct `(zfn s.board .black, s.blackHand)`
+    and AND states have pairwise distinct `(zfn s.board .white, s.blackHand)`, then the full trajectory
+    `states` satisfies `states.Nodup` over complete `FutsuuPos` `(board, blackHand, whiteHand, turn)`. -/
+theorem pv_or_and_keys_distinct_implies_nodup
+    (zfn : (Square → Cell) → Color → UInt64)
+    (states : List FutsuuPos)
+    (hOrNodup :
+      ((states.filter (fun s => s.turn.isBlack)).map (fun s => (zfn s.board .black, s.blackHand))).Nodup)
+    (hAndNodup :
+      ((states.filter (fun s => !s.turn.isBlack)).map (fun s => (zfn s.board .white, s.blackHand))).Nodup) :
+    states.Nodup := by
+  induction states with
+  | nil => simp
+  | cons x xs ih =>
+      cases hx : x.turn with
+      | black =>
+          simp only [List.filter_cons, hx, Color.isBlack, ↓reduceIte,
+            Bool.not_true, Bool.false_eq_true, List.map_cons, List.nodup_cons] at hOrNodup hAndNodup
+          rw [List.nodup_cons]
+          refine ⟨?_, ih hOrNodup.2 hAndNodup⟩
+          intro hxMem
+          have hxFilt : x ∈ xs.filter (fun s => s.turn.isBlack) :=
+            List.mem_filter.mpr ⟨hxMem, by simp [hx, Color.isBlack]⟩
+          exact hOrNodup.1 (by simpa [hx, Color.isBlack] using List.mem_map_of_mem (f := fun s => (zfn s.board .black, s.blackHand)) hxFilt)
+      | white =>
+          simp only [List.filter_cons, hx, Color.isBlack, Bool.false_eq_true, ↓reduceIte,
+            Bool.not_false, List.map_cons, List.nodup_cons] at hOrNodup hAndNodup
+          rw [List.nodup_cons]
+          refine ⟨?_, ih hOrNodup hAndNodup.2⟩
+          intro hxMem
+          have hxFilt : x ∈ xs.filter (fun s => !s.turn.isBlack) :=
+            List.mem_filter.mpr ⟨hxMem, by simp [hx, Color.isBlack]⟩
+          exact hAndNodup.1 (by simpa [hx, Color.isBlack] using List.mem_map_of_mem (f := fun s => (zfn s.board .white, s.blackHand)) hxFilt)
+
+-- ============================================================================
+-- Deterministic Loop-Splicing Canonicalizer (`splicePvCycles`) & Zobrist-Free `Nodup`
+-- ============================================================================
+
+/-- Scan `(accMoves, accStates)` from the start: if some state `s` in `accStates` equals `nxt`
+    (tested via transpiled `Generated.same_full_position`), return the prefix `(pm, ps)` ending at `s`. -/
+def findSamePosPrefix : List Movement → List FutsuuPos → FutsuuPos → Option (List Movement × List FutsuuPos)
+  | _, [], _ => none
+  | mvs, s :: ss, nxt =>
+      if Generated.same_full_position s.toPosAux s.blackHand s.whiteHand
+           nxt.toPosAux nxt.blackHand nxt.whiteHand then
+        some ([], [s])
+      else
+        match mvs with
+        | [] => none
+        | m :: ms =>
+            match findSamePosPrefix ms ss nxt with
+            | none => none
+            | some (pm, ps) => some (m :: pm, s :: ps)
+
+private theorem findSamePosPrefix_none {accMoves : List Movement} {accStates : List FutsuuPos} {nxt : FutsuuPos}
+    (hLen : accStates.length = accMoves.length + 1)
+    (hNone : findSamePosPrefix accMoves accStates nxt = none) :
+    nxt ∉ accStates := by
+  induction accMoves generalizing accStates with
+  | nil =>
+      cases accStates with
+      | nil => simp at hLen
+      | cons s ss =>
+          cases ss with
+          | cons _ _ => simp at hLen
+          | nil =>
+              simp only [findSamePosPrefix] at hNone
+              cases hEqB : Generated.same_full_position s.toPosAux s.blackHand s.whiteHand
+                  nxt.toPosAux nxt.blackHand nxt.whiteHand with
+              | true => rw [hEqB] at hNone; simp at hNone
+              | false =>
+                  intro hMem
+                  simp only [List.mem_singleton] at hMem
+                  subst hMem
+                  have ht := (same_full_position_iff_eq nxt nxt).mpr rfl
+                  rw [ht] at hEqB
+                  contradiction
+  | cons m ms ih =>
+      cases accStates with
+      | nil => simp at hLen
+      | cons s ss =>
+          simp only [List.length_cons] at hLen
+          have hLenSs : ss.length = ms.length + 1 := by omega
+          simp only [findSamePosPrefix] at hNone
+          cases hEqB : Generated.same_full_position s.toPosAux s.blackHand s.whiteHand
+              nxt.toPosAux nxt.blackHand nxt.whiteHand with
+          | true => rw [hEqB] at hNone; simp at hNone
+          | false =>
+              rw [hEqB] at hNone
+              simp only [Bool.false_eq_true, ↓reduceIte] at hNone
+              cases hSub : findSamePosPrefix ms ss nxt with
+              | some _ => rw [hSub] at hNone; simp at hNone
+              | none =>
+                  have hNotSs := ih hLenSs hSub
+                  intro hMem
+                  rcases List.mem_cons.mp hMem with rfl | hInSs
+                  · have ht := (same_full_position_iff_eq nxt nxt).mpr rfl
+                    rw [ht] at hEqB
+                    contradiction
+                  · exact hNotSs hInSs
+
+private theorem findSamePosPrefix_some
+    {startPos nxt : FutsuuPos} {accMoves pm : List Movement} {accStates ps : List FutsuuPos}
+    (hPv : pvStatesFrom startPos accMoves = some accStates)
+    (hNodup : accStates.Nodup)
+    (hSome : findSamePosPrefix accMoves accStates nxt = some (pm, ps)) :
+    pvStatesFrom startPos pm = some ps ∧
+    ps.getLast? = some nxt ∧
+    ps.Nodup ∧
+    (∀ x ∈ ps, x ∈ accStates) ∧
+    pm.length ≤ accMoves.length := by
+  induction accMoves generalizing startPos accStates pm ps with
+  | nil =>
+      simp only [pvStatesFrom, Option.some.injEq] at hPv
+      subst hPv
+      simp only [findSamePosPrefix] at hSome
+      cases hEqB : Generated.same_full_position startPos.toPosAux startPos.blackHand startPos.whiteHand
+          nxt.toPosAux nxt.blackHand nxt.whiteHand with
+      | false => rw [hEqB] at hSome; simp at hSome
+      | true =>
+          rw [hEqB] at hSome
+          simp only [↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hSome
+          rcases hSome with ⟨rfl, rfl⟩
+          have hEq := (same_full_position_iff_eq startPos nxt).mp hEqB
+          subst hEq
+          exact ⟨rfl, rfl, hNodup, fun _ hx => hx, Nat.le_refl 0⟩
+  | cons m ms ih =>
+      simp only [pvStatesFrom] at hPv
+      cases hStep : applyFutsuuStep startPos m with
+      | none => rw [hStep] at hPv; simp at hPv
+      | some mid =>
+          rw [hStep] at hPv
+          dsimp only at hPv
+          cases hRest : pvStatesFrom mid ms with
+          | none => rw [hRest] at hPv; simp at hPv
+          | some ss =>
+              rw [hRest] at hPv
+              simp only [Option.some.injEq] at hPv
+              subst hPv
+              rcases List.nodup_cons.mp hNodup with ⟨hNotInSs, hNodupSs⟩
+              simp only [findSamePosPrefix] at hSome
+              cases hEqB : Generated.same_full_position startPos.toPosAux startPos.blackHand startPos.whiteHand
+                  nxt.toPosAux nxt.blackHand nxt.whiteHand with
+              | true =>
+                  rw [hEqB] at hSome
+                  simp only [↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hSome
+                  rcases hSome with ⟨rfl, rfl⟩
+                  have hEq := (same_full_position_iff_eq startPos nxt).mp hEqB
+                  subst hEq
+                  refine ⟨rfl, rfl, by simp, ?_, by simp⟩
+                  intro x hx
+                  simp only [List.mem_singleton] at hx
+                  subst hx
+                  exact List.mem_cons_self
+              | false =>
+                  rw [hEqB] at hSome
+                  simp only [Bool.false_eq_true, ↓reduceIte] at hSome
+                  cases hSub : findSamePosPrefix ms ss nxt with
+                  | none => rw [hSub] at hSome; simp at hSome
+                  | some pair =>
+                      rw [hSub] at hSome
+                      rcases pair with ⟨pm', ps'⟩
+                      simp only [Option.some.injEq, Prod.mk.injEq] at hSome
+                      rcases hSome with ⟨rfl, rfl⟩
+                      obtain ⟨hPv', hLast', hNodup', hSub', hLen'⟩ := ih hRest hNodupSs hSub
+                      have hPsNe : ps' ≠ [] := by
+                        intro hNil; rw [hNil] at hLast'; simp at hLast'
+                      refine ⟨?_, ?_, ?_, ?_, ?_⟩
+                      · simp [pvStatesFrom, hStep, hPv']
+                      · rw [getLast?_cons_of_ne_nil startPos hPsNe]; exact hLast'
+                      · rw [List.nodup_cons]
+                        exact ⟨fun hm => hNotInSs (hSub' startPos hm), hNodup'⟩
+                      · intro x hx
+                        rcases List.mem_cons.mp hx with rfl | hInPs'
+                        · exact List.mem_cons_self
+                        · exact List.mem_cons_of_mem startPos (hSub' x hInPs')
+                      · simp only [List.length_cons]; omega
+
+/-- Walk remaining moves `remMoves` from `cur`, splicing out any repeated full `FutsuuPos`. -/
+def splicePvWalk (accMoves : List Movement) (accStates : List FutsuuPos) (cur : FutsuuPos) :
+    List Movement → Option (List Movement × List FutsuuPos × FutsuuPos)
+  | [] => some (accMoves, accStates, cur)
+  | m :: rest =>
+      match applyFutsuuStep cur m with
+      | none => none
+      | some nxt =>
+          match findSamePosPrefix accMoves accStates nxt with
+          | some (pm, ps) => splicePvWalk pm ps nxt rest
+          | none => splicePvWalk (accMoves ++ [m]) (accStates ++ [nxt]) nxt rest
+
+/-- Exact mirror of Rust's `splice_pv_duplicate_positions`:
+    splices out every duplicate full position along `pv` using `Generated.same_full_position`. -/
+def splicePvCycles (root : FutsuuPos) (pv : List Movement) : List Movement :=
+  match splicePvWalk [] [root] root pv with
+  | some (outMoves, _, _) => outMoves
+  | none => pv
+
+private theorem splicePvWalk_sound
+    {root cur finalPos : FutsuuPos}
+    {accMoves remMoves : List Movement}
+    {accStates remStates : List FutsuuPos}
+    (hAccPv : pvStatesFrom root accMoves = some accStates)
+    (hAccLast : accStates.getLast? = some cur)
+    (hAccNodup : accStates.Nodup)
+    (hRemPv : pvStatesFrom cur remMoves = some remStates)
+    (hRemLast : remStates.getLast? = some finalPos) :
+    ∃ outMoves outStates,
+      splicePvWalk accMoves accStates cur remMoves = some (outMoves, outStates, finalPos) ∧
+      pvStatesFrom root outMoves = some outStates ∧
+      outStates.getLast? = some finalPos ∧
+      outStates.Nodup ∧
+      outMoves.length ≤ accMoves.length + remMoves.length := by
+  induction remMoves generalizing accMoves accStates cur remStates with
+  | nil =>
+      simp only [pvStatesFrom, Option.some.injEq] at hRemPv
+      subst hRemPv
+      simp only [List.getLast?_singleton, Option.some.injEq] at hRemLast
+      subst hRemLast
+      refine ⟨accMoves, accStates, rfl, hAccPv, hAccLast, hAccNodup, by omega⟩
+  | cons m rest ih =>
+      simp only [pvStatesFrom] at hRemPv
+      cases hStep : applyFutsuuStep cur m with
+      | none => rw [hStep] at hRemPv; simp at hRemPv
+      | some nxt =>
+          rw [hStep] at hRemPv
+          dsimp only at hRemPv
+          cases hRest : pvStatesFrom nxt rest with
+          | none => rw [hRest] at hRemPv; simp at hRemPv
+          | some restStates =>
+              rw [hRest] at hRemPv
+              simp only [Option.some.injEq] at hRemPv
+              subst hRemPv
+              obtain ⟨hRestNe, _, _⟩ := pvStatesFrom_head_and_length hRest
+              rw [getLast?_cons_of_ne_nil cur hRestNe] at hRemLast
+              simp only [splicePvWalk, hStep]
+              cases hFind : findSamePosPrefix accMoves accStates nxt with
+              | some pair =>
+                  rcases pair with ⟨pm, ps⟩
+                  obtain ⟨hPmPv, hPsLast, hPsNodup, _, hPmLen⟩ :=
+                    findSamePosPrefix_some hAccPv hAccNodup hFind
+                  obtain ⟨outMoves, outStates, hWalk, hOutPv, hOutLast, hOutNodup, hOutLen⟩ :=
+                    ih hPmPv hPsLast hPsNodup hRest hRemLast
+                  refine ⟨outMoves, outStates, hWalk, hOutPv, hOutLast, hOutNodup, ?_⟩
+                  simp only [List.length_cons]
+                  omega
+              | none =>
+                  obtain ⟨_, _, hAccLen⟩ := pvStatesFrom_head_and_length hAccPv
+                  have hNotMem := findSamePosPrefix_none hAccLen hFind
+                  have hAppPv := pvStatesFrom_append_step hAccPv hAccLast hStep
+                  have hAppLast := getLast?_append_singleton accStates nxt
+                  have hAppNodup := nodup_append_singleton hAccNodup hNotMem
+                  obtain ⟨outMoves, outStates, hWalk, hOutPv, hOutLast, hOutNodup, hOutLen⟩ :=
+                    ih hAppPv hAppLast hAppNodup hRest hRemLast
+                  refine ⟨outMoves, outStates, hWalk, hOutPv, hOutLast, hOutNodup, ?_⟩
+                  simp only [List.length_append, List.length_cons, List.length_nil] at hOutLen ⊢
+                  omega
+
+/-- **Loop-Splicing Canonicalizer Soundness & Full-Position `Nodup` (`splicePvCycles_sound_and_nodup`)**:
+    For any valid checkmating PV `pv` from `root`, `splicePvCycles root pv` (mirroring Rust's
+    `splice_pv_duplicate_positions` via transpiled `Generated.same_full_position`) produces an
+    odd-length valid checkmating PV whose full visited position sequence `states'` satisfies
+    `states'.Nodup` (contains **zero identical full positions** `(board, blackHand, whiteHand, turn)`),
+    with no reliance on Zobrist hash collision freedom! -/
+theorem splicePvCycles_sound_and_nodup
+    {root : FutsuuPos} {pv : List Movement} {states : List FutsuuPos}
+    (hValidPv : IsValidCheckmatingPv root pv states) :
+    ∃ states',
+      IsValidCheckmatingPv root (splicePvCycles root pv) states' ∧
+      states'.Nodup ∧
+      kernelStatesNoDup states' = true ∧
+      (splicePvCycles root pv).length ≤ pv.length ∧
+      (splicePvCycles root pv).length % 2 = 1 := by
+  rcases hValidPv with ⟨hRootTurn, hPv, lastPos, hLast, hLastTurn, hCheckmate⟩
+  obtain ⟨outMoves, outStates, hWalk, hOutPv, hOutLast, hOutNodup, hOutLen⟩ :=
+    splicePvWalk_sound (accMoves := []) (accStates := [root]) (cur := root)
+      rfl rfl (by simp) hPv hLast
+  have hSpliceEq : splicePvCycles root pv = outMoves := by
+    unfold splicePvCycles
+    rw [hWalk]
+  rw [hSpliceEq]
+  have hOutValid : IsValidCheckmatingPv root outMoves outStates :=
+    ⟨hRootTurn, hOutPv, lastPos, hOutLast, hLastTurn, hCheckmate⟩
+  refine ⟨outStates, hOutValid, hOutNodup, (kernelStatesNoDup_iff_nodup outStates).mpr hOutNodup,
+    by simpa using hOutLen, isValidCheckmatingPv_odd_length hOutValid⟩
+
+/-- **Combined E2E Solver & Duplicate-Free Output PV Soundness (`futsuu_e2e_mate_and_pv_nodup`)**:
+    When `futsuu` proves `Mate` at `root` via `TBase` and extracts a checkmating PV `pv`,
+    1. `IsMateOr root` holds (there exists a complete forced-checkmate strategy against all evasions), AND
+    2. the canonicalized output procedure `pv' := splicePvCycles root pv` is a legal odd-length
+       checkmating sequence whose full visited state sequence `states'` (`length = pv'.length + 1`)
+       contains **no duplicate full positions** (`states'.Nodup`). -/
+theorem futsuu_e2e_mate_and_pv_nodup
+    (root : FutsuuPos)
+    (hValidRoot : ValidFutsuuBlackPos root)
+    (zfn : (Square → Cell) → Color → UInt64)
+    (hZob : ZobristSound zfn)
+    (st : SolverState)
+    (hTrace : SolverTrace root zfn {} st)
+    (c : TBaseCard)
+    (hMem : c ∈ st.cards)
+    (hZMatch : c.zkey = zfn root.board .black)
+    (hVerdict : Generated.eval_card_verdict root.blackHand c.mkey c.isMate c.isNoMate = .mate)
+    {pv : List Movement} {states : List FutsuuPos}
+    (hValidPv : IsValidCheckmatingPv root pv states) :
+    IsMateOr root ∧
+    ∃ states',
+      IsValidCheckmatingPv root (splicePvCycles root pv) states' ∧
+      states'.Nodup ∧
+      kernelStatesNoDup states' = true ∧
+      (splicePvCycles root pv).length % 2 = 1 := by
+  have hMate := (futsuu_solver_e2e_sound root hValidRoot zfn hZob st hTrace c hMem hZMatch).1 hVerdict
+  obtain ⟨states', hVPv', hNodup', hKNoDup', _, hOdd'⟩ := splicePvCycles_sound_and_nodup hValidPv
+  exact ⟨hMate, states', hVPv', hNodup', hKNoDup', hOdd'⟩
+
+-- ============================================================================
 -- 8. Axiom Verification Guards (`[propext, Classical.choice, Quot.sound]` only)
 -- ============================================================================
 
@@ -2048,5 +2658,25 @@ theorem futsuu_solver_e2e_sound
 /-- info: 'Fmrs.Proofs.futsuu_solver_e2e_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms futsuu_solver_e2e_sound
+
+/-- info: 'Fmrs.Proofs.same_full_position_iff_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms same_full_position_iff_eq
+
+/-- info: 'Fmrs.Proofs.kernelStatesNoDup_iff_nodup' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms kernelStatesNoDup_iff_nodup
+
+/-- info: 'Fmrs.Proofs.pv_pos_eq_of_zkey_blackHand_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms pv_pos_eq_of_zkey_blackHand_eq
+
+/-- info: 'Fmrs.Proofs.splicePvCycles_sound_and_nodup' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms splicePvCycles_sound_and_nodup
+
+/-- info: 'Fmrs.Proofs.futsuu_e2e_mate_and_pv_nodup' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms futsuu_e2e_mate_and_pv_nodup
 
 end Fmrs.Proofs

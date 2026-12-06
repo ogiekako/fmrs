@@ -17,8 +17,10 @@ use std::process::{Command, Stdio};
 
 use fmrs_core::futsuu::fmrs_backend::{move_to_movement, FmrsPos};
 use fmrs_core::futsuu::ni_cache::proof_tbase_mkey;
-use fmrs_core::futsuu::proof::{disproof_koma, proof_koma};
-use fmrs_core::futsuu::types::{MKey, Turn, FU, GI, HI, KA, KE, KI, KY};
+use fmrs_core::futsuu::proof::{
+    disproof_koma, proof_koma, pv_has_no_duplicate_positions, splice_pv_duplicate_positions,
+};
+use fmrs_core::futsuu::types::{MKey, Move, Turn, FU, GI, HI, KA, KE, KI, KY};
 use fmrs_core::futsuu::{PositionBackend, SearchConfig, Solver};
 use fmrs_core::piece::Color;
 use fmrs_core::position::position::PositionAux;
@@ -427,6 +429,238 @@ fn test_futsuu_e2e_solver_agreement_1t_and_4t() {
                     "brute force oracle disagreed on {name}"
                 );
             }
+        }
+    }
+}
+
+fn encode_pv_verify_line(root: &FmrsPos, pv: &[Move]) -> String {
+    let paux = root.pos_aux();
+    let mut toks = Vec::with_capacity(96 + pv.len());
+    for idx in 0..81 {
+        let sq = Square::from_index(idx);
+        toks.push(encode_cell(paux, sq).to_string());
+    }
+    append_mkey_nums(&mut toks, root.mkey(Turn::Sente));
+    append_mkey_nums(&mut toks, root.mkey(Turn::Gote));
+    toks.push(if root.turn() == Turn::Sente { "0" } else { "1" }.to_string());
+    for &mv in pv {
+        toks.push(format_core_movement(move_to_movement(mv)));
+    }
+    toks.join(" ")
+}
+
+#[test]
+fn test_futsuu_pv_no_duplicate_positions_rust_and_lean() {
+    // 1. Verify loop splicing on an injected 4-ply cycle + mate (`4k4/9/4G4/9/9/9/9/9/4R4 b G...`):
+    //    `5九R -> 5八R`, `5一k -> 4一k`, `5八R -> 4八R`, `4一k -> 5一k`? Wait: `4八R -> 5八R` wouldn't check `4一k`.
+    //    Instead use `4k4/9/4P4/9/9/9/9/9/4R4 b G2r2b3g4s4n4l17p 1`:
+    //    Cycle prefix: `5九R->5八R` (`4一k`), `5八R->4八R` (`5一k`), `4八R->5八R` (`4一k`), `5八R->4八R` (`5一k`),
+    //    Wait: `5九R` already attacks `5一k`? No, `4P4` on `5三` blocks `5九R`!
+    //    Even simpler: take any 2-piece oscillation on `"4k4/9/9/9/9/9/9/9/3R1R3 b 2G2b2g4s4n4l18p 1"`:
+    //    - Move 0 (Black): `6九R -> 5九R` (check on `5一k`)
+    //    - Move 1 (White): `5一k -> 4一k`
+    //    - Move 2 (Black): `5九R -> 4九R` (check on `4一k`)
+    //    - Move 3 (White): `4一k -> 5一k`
+    //    - Move 4 (Black): `4九R -> 5九R` (check on `5一k` -> exact state after Move 0!)
+    //    - Move 5 (White): `5一k -> 4一k` (exact state after Move 1!)
+    //    - Move 6 (Black): `6二G` drop (`sq = 1*9 + 5 = 14` in shtsume? Use generated checks to find exact moves!)
+    let cyc_sfen = "4k4/9/9/9/9/9/9/9/3R1R3 b 2G2b2g4s4n4l18p 1";
+    let cyc_root = FmrsPos::from_sfen(cyc_sfen).unwrap();
+    let mut tmp_solver = Solver::new(SearchConfig {
+        hash_mb: 16,
+        threads: 1,
+        ..Default::default()
+    });
+    let base_res = tmp_solver.solve(&cyc_root);
+    assert_eq!(base_res.mate, Some(true));
+    assert!(pv_has_no_duplicate_positions(&cyc_root, &base_res.pv));
+
+    // Construct an explicit legal 4-ply loop returning to `cyc_root` before playing `base_res.pv`:
+    // `6九R -> 5九R` (`shtsume` sq: rank 8*9 + file 5 = 77 -> rank 8*9 + file 4 = 76),
+    // `5一k -> 4一k` (`0*9 + 4 = 4 -> 0*9 + 3 = 3`),
+    // `5九R -> 4九R` (`76 -> 75`), `4一k -> 5一k` (`3 -> 4`),
+    // Wait: at `3R1R3`, Rooks are on `6九` (file 5 = sq 77) and `4九` (file 3 = sq 75)!
+    // Better: `"4k4/9/9/9/9/9/9/9/2R5R b 2G2b2g4s4n4l18p 1"` (`7九R` = sq 78, `1九R` = sq 72):
+    // `7九R -> 5九R` (78->76), `5一k -> 4一k` (4->3), `5九R -> 4九R` (76->75), `4一k -> 5一k` (3->4),
+    // `4九R -> 5九R` (75->76), `5一k -> 6一k`? Let's do `5九R -> 7九R`? Not a check!
+    // Instead: after `78->76` (`s1`), `4->3` (`s2`), `76->75` (`s3`), `3->4` (`s4`), `75->76` (`s5 == s1`!!)!
+    // YES! `s5` has Rook on `5九` (76), Rook on `1九` (72), White king on `5一` (4), White to move — IDENTICAL to `s1`!
+    let loop_sfen = "4k4/9/9/9/9/9/9/9/2R5R b 2G2b2g4s4n4l18p 1";
+    let loop_root = FmrsPos::from_sfen(loop_sfen).unwrap();
+    let m0 = Move::normal(78, 76); // 7九R -> 5九R (check)
+    let m1 = Move::normal(4, 3); // 5一k -> 4一k (evasion)
+    let m2 = Move::normal(76, 75); // 5九R -> 4九R (check)
+    let m3 = Move::normal(3, 4); // 4一k -> 5一k (evasion)
+    let m4 = Move::normal(75, 76); // 4九R -> 5九R (check -> s5 == s1!)
+    let s1 = loop_root.move_forward(m0);
+    let s5 = s1
+        .move_forward(m1)
+        .move_forward(m2)
+        .move_forward(m3)
+        .move_forward(m4);
+    assert!(
+        s1.same_full_pos(&s5),
+        "s1 and s5 must be identical full positions"
+    );
+    // Now solve from `s1.move_forward(m1)` (`s2`, OR node):
+    let s2 = s1.move_forward(m1);
+    let tail_res = tmp_solver.solve(&s2);
+    assert_eq!(tail_res.mate, Some(true));
+    let mut cyclic_pv = vec![m0, m1, m2, m3, m4, m1];
+    cyclic_pv.extend_from_slice(&tail_res.pv);
+    assert!(
+        !pv_has_no_duplicate_positions(&loop_root, &cyclic_pv),
+        "injected cyclic PV must be detected as containing duplicate full positions"
+    );
+    let spliced_rust = splice_pv_duplicate_positions(&loop_root, cyclic_pv.clone());
+    assert!(
+        spliced_rust.len() < cyclic_pv.len() && spliced_rust.len() % 2 == 1,
+        "spliced PV must be strictly shorter and odd-length"
+    );
+    assert!(
+        pv_has_no_duplicate_positions(&loop_root, &spliced_rust),
+        "spliced PV must contain zero duplicate full positions"
+    );
+
+    // 2. Solve diverse Mate suite across (simple_mate in [false, true], threads in [1, 4]),
+    //    including 37-ply classic and 611-ply Kotobuki, and verify full-position Nodup + Lean E2E certification!
+    let mate_suite = [
+        ("3ply_classic", "3sks3/9/4S4/9/9/B8/9/9/9 b S2rb4g4n4l18p 1"),
+        (
+            "5ply_yane",
+            "7nl/7k1/6p2/6S1p/9/9/9/9/9 b GS2r2b3g2s3n3l16p 1",
+        ),
+        (
+            "11ply_lances",
+            "4k4/9/PPPPPPPPP/9/9/9/9/9/9 b B4L2rb4g4s4n9p 1",
+        ),
+        ("futile_rook", "7lk/9/7S1/6R2/9/9/9/9/K8 b 2p 1"),
+        (
+            "37ply_classic",
+            "7n1/7kP/8s/7+B1/9/9/9/9/9 b R6Prb4g3s3n4l11p 1",
+        ),
+        (
+            "611ply_kotobuki",
+            "g3p3+r/3lPG3/1s4ppp/1l1B4P/L2b1kPl1/3+p3+R+p/3+p2+s1S/+NP+p1gS3/1g+p2P3 b 4P3n 1",
+        ),
+    ];
+
+    let mut lean_lines: Vec<(String, Vec<String>)> = Vec::new();
+    // Line 0: synthetic `cyclic_pv` -> Lean `splicePvCycles` must produce the exact same move list as `spliced_rust`!
+    lean_lines.push((
+        encode_pv_verify_line(&loop_root, &cyclic_pv),
+        spliced_rust
+            .iter()
+            .map(|&m| format_core_movement(move_to_movement(m)))
+            .collect(),
+    ));
+
+    for simple_mate in [false, true] {
+        for threads in [1usize, 4usize] {
+            let mut solver = Solver::new(SearchConfig {
+                hash_mb: 64,
+                threads,
+                simple_mate,
+                use_ml_ordering: true,
+                use_ni_cache: true,
+                use_cycle_skip: true,
+                time_limit_secs: Some(10.0),
+                ..Default::default()
+            });
+            for (name, sfen) in mate_suite {
+                // Skip 611-ply Kotobuki under `simple_mate = true` on 4T only if redundant, actually Kotobuki solves in <0.5s!
+                let root = FmrsPos::from_sfen(sfen).expect(name);
+                let res = solver.solve(&root);
+                assert_eq!(
+                    res.mate,
+                    Some(true),
+                    "{name} (simple={simple_mate}, threads={threads}) must be mate"
+                );
+                assert!(
+                    !res.pv.is_empty() && res.pv.len() % 2 == 1,
+                    "{name}: PV must be non-empty and odd-length"
+                );
+                assert!(
+                    pv_has_no_duplicate_positions(&root, &res.pv),
+                    "{name} (simple={simple_mate}, threads={threads}): output PV contained duplicate full position!"
+                );
+
+                // Also cross-check SFEN string uniqueness across all `pv.len() + 1` visited states!
+                let mut sfen_seen = HashSet::with_capacity(res.pv.len() + 1);
+                let mut cur = root.clone();
+                let init_sfen = fmrs_core::sfen::encode_position(cur.pos_aux());
+                assert!(sfen_seen.insert((
+                    init_sfen,
+                    cur.mkey(Turn::Sente),
+                    cur.mkey(Turn::Gote),
+                    cur.turn()
+                )));
+                for (ply, &mv) in res.pv.iter().enumerate() {
+                    cur = cur.move_forward(mv);
+                    let key = (
+                        fmrs_core::sfen::encode_position(cur.pos_aux()),
+                        cur.mkey(Turn::Sente),
+                        cur.mkey(Turn::Gote),
+                        cur.turn(),
+                    );
+                    assert!(
+                        sfen_seen.insert(key),
+                        "{name} (simple={simple_mate}, threads={threads}): duplicate full state at ply {}",
+                        ply + 1
+                    );
+                }
+
+                let expected_moves: Vec<String> = res
+                    .pv
+                    .iter()
+                    .map(|&m| format_core_movement(move_to_movement(m)))
+                    .collect();
+                lean_lines.push((encode_pv_verify_line(&root, &res.pv), expected_moves));
+            }
+        }
+    }
+
+    if let Some(lean_exe) = find_lean_exe() {
+        let mut child = Command::new(&lean_exe)
+            .arg("--verify-futsuu-pv")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("failed to spawn Lean --verify-futsuu-pv");
+        {
+            let stdin = child.stdin.as_mut().unwrap();
+            for (line, _) in &lean_lines {
+                writeln!(stdin, "{line}").unwrap();
+            }
+        }
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "Lean --verify-futsuu-pv failed:\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout_s = String::from_utf8(out.stdout).unwrap();
+        let out_lines: Vec<&str> = stdout_s.lines().collect();
+        assert_eq!(out_lines.len(), lean_lines.len());
+        for (idx, (resp, (_, exp_moves))) in out_lines.iter().zip(lean_lines.iter()).enumerate() {
+            let toks: Vec<&str> = resp.split_whitespace().collect();
+            assert_eq!(
+                toks[0], "OK",
+                "Lean PV verification failed at line {idx}: {resp}"
+            );
+            assert_eq!(
+                toks[1],
+                format!("len={}", exp_moves.len()),
+                "line {idx}: {resp}"
+            );
+            assert_eq!(toks[2], "mate=1", "line {idx}: {resp}");
+            assert_eq!(toks[3], "nodup=1", "line {idx}: {resp}");
+            let got_moves: Vec<String> = toks[4..].iter().map(|s| (*s).to_string()).collect();
+            assert_eq!(
+                &got_moves, exp_moves,
+                "Lean splicePvCycles mismatch at line {idx}"
+            );
         }
     }
 }

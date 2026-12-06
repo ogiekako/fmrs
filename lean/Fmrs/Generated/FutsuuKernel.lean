@@ -202,4 +202,10 @@ def disproof_koma_and_mkey (def_mkey : MKey) (att_mkey : MKey) (child_mkey : MKe
     else
       child_mkey
 
+def same_board_pos (a : PositionAux) (b : PositionAux) : Bool :=
+  ((((((((((((((((((a).occupied_bb == (b).occupied_bb) && ((a).black_bb == (b).black_bb)) && ((a).white_bb == (b).white_bb)) && ((a).kind_bb (Kind.pawn) == (b).kind_bb (Kind.pawn))) && ((a).kind_bb (Kind.lance) == (b).kind_bb (Kind.lance))) && ((a).kind_bb (Kind.knight) == (b).kind_bb (Kind.knight))) && ((a).kind_bb (Kind.silver) == (b).kind_bb (Kind.silver))) && ((a).kind_bb (Kind.gold) == (b).kind_bb (Kind.gold))) && ((a).kind_bb (Kind.bishop) == (b).kind_bb (Kind.bishop))) && ((a).kind_bb (Kind.rook) == (b).kind_bb (Kind.rook))) && ((a).kind_bb (Kind.king) == (b).kind_bb (Kind.king))) && ((a).kind_bb (Kind.proPawn) == (b).kind_bb (Kind.proPawn))) && ((a).kind_bb (Kind.proLance) == (b).kind_bb (Kind.proLance))) && ((a).kind_bb (Kind.proKnight) == (b).kind_bb (Kind.proKnight))) && ((a).kind_bb (Kind.proSilver) == (b).kind_bb (Kind.proSilver))) && ((a).kind_bb (Kind.proBishop) == (b).kind_bb (Kind.proBishop))) && ((a).kind_bb (Kind.proRook) == (b).kind_bb (Kind.proRook)))
+
+def same_full_position (a : PositionAux) (a_black : MKey) (a_white : MKey) (b : PositionAux) (b_black : MKey) (b_white : MKey) : Bool :=
+  (((((a).turn == (b).turn) && (a_black == b_black)) && (a_white == b_white)) && same_board_pos (a) (b))
+
 end Fmrs.Generated

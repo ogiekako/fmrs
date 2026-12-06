@@ -797,6 +797,100 @@ where
     }
 }
 
+type PvPosBucketKey = (u64, MKey, MKey, Turn);
+
+#[inline]
+fn pv_pos_bucket_key<P: PositionBackend>(pos: &P) -> PvPosBucketKey {
+    (
+        pos.zkey(),
+        pos.mkey(Turn::Sente),
+        pos.mkey(Turn::Gote),
+        pos.turn(),
+    )
+}
+
+/// Returns `true` iff the sequence of `pv.len() + 1` visited full positions starting at `root`
+/// contains zero identical full positions (`!a.same_full_pos(&b)` for all `0 <= i < j <= pv.len()`).
+pub fn pv_has_no_duplicate_positions<P: PositionBackend>(root: &P, pv: &[Move]) -> bool {
+    let mut states: Vec<P> = Vec::with_capacity(pv.len() + 1);
+    let mut buckets: HashMap<PvPosBucketKey, SmallVec<[usize; 2]>> =
+        HashMap::with_capacity(pv.len() + 1);
+
+    let k0 = pv_pos_bucket_key(root);
+    states.push(root.clone());
+    buckets.entry(k0).or_default().push(0);
+
+    let mut cur = root.clone();
+    for &mv in pv {
+        cur = cur.move_forward(mv);
+        let k = pv_pos_bucket_key(&cur);
+        let list = buckets.entry(k).or_default();
+        if list.iter().any(|&idx| states[idx].same_full_pos(&cur)) {
+            return false;
+        }
+        let new_idx = states.len();
+        states.push(cur.clone());
+        list.push(new_idx);
+    }
+    true
+}
+
+/// Deterministically splices out any exact full-position cycles (`s_i == s_j` for `i < j`) along `pv`,
+/// returning a loop-free legal trajectory from `root` to the exact same final position.
+///
+/// Uses `PositionBackend::same_full_pos` (transpiled `futsuu_kernel::same_full_position` on `FmrsPos`),
+/// so loop detection and loop-freedom are exact and independent of Zobrist hash collisions.
+pub fn splice_pv_duplicate_positions<P: PositionBackend>(root: &P, pv: Vec<Move>) -> Vec<Move> {
+    if pv.is_empty() {
+        return pv;
+    }
+    let mut out_moves: Vec<Move> = Vec::with_capacity(pv.len());
+    let mut state_stack: Vec<P> = Vec::with_capacity(pv.len() + 1);
+    let mut key_stack: Vec<PvPosBucketKey> = Vec::with_capacity(pv.len() + 1);
+    let mut buckets: HashMap<PvPosBucketKey, SmallVec<[usize; 2]>> =
+        HashMap::with_capacity(pv.len() + 1);
+
+    let k0 = pv_pos_bucket_key(root);
+    state_stack.push(root.clone());
+    key_stack.push(k0);
+    buckets.entry(k0).or_default().push(0);
+
+    let mut cur = root.clone();
+    for mv in pv {
+        cur = cur.move_forward(mv);
+        let k = pv_pos_bucket_key(&cur);
+        let matched_idx = buckets.get(&k).and_then(|list| {
+            list.iter()
+                .copied()
+                .find(|&idx| state_stack[idx].same_full_pos(&cur))
+        });
+
+        if let Some(prev_idx) = matched_idx {
+            while state_stack.len() > prev_idx + 1 {
+                let popped_idx = state_stack.len() - 1;
+                state_stack.pop();
+                let popped_key = key_stack.pop().unwrap();
+                if let Some(list) = buckets.get_mut(&popped_key) {
+                    list.retain(|i| *i != popped_idx);
+                    if list.is_empty() {
+                        buckets.remove(&popped_key);
+                    }
+                }
+            }
+            out_moves.truncate(prev_idx);
+        } else {
+            let new_idx = state_stack.len();
+            state_stack.push(cur.clone());
+            key_stack.push(k);
+            buckets.entry(k).or_default().push(new_idx);
+            out_moves.push(mv);
+        }
+    }
+
+    debug_assert!(pv_has_no_duplicate_positions(root, &out_moves));
+    out_moves
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

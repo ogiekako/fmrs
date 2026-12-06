@@ -173,6 +173,78 @@ private partial def processFutsuuLines (stdin : IO.FS.Stream) (stdout : IO.FS.St
         stdout.putStrLn s!"CM:{cmBit} PL:{formatMKey pl} PT:{formatMKey pt}"
   processFutsuuLines stdin stdout (idx + 1)
 
+private def formatCoreMove : Movement → String
+  | .drop sq k => s!"D:{sq.val}:{k.toIdx}"
+  | .move src dst pr => s!"M:{src.val}:{dst.val}:{if pr then 1 else 0}"
+
+private def parseCoreMove (tok : String) : Option Movement :=
+  match tok.splitOn ":" with
+  | ["D", sqS, kS] =>
+      let sqN := sqS.toNat!
+      let kN := kS.toNat!
+      if hSq : sqN < 81 then
+        if hK : kN < 14 then
+          some (.drop ⟨sqN, hSq⟩ (Kind.ofFin ⟨kN, hK⟩))
+        else none
+      else none
+  | ["M", srcS, dstS, prS] =>
+      let srcN := srcS.toNat!
+      let dstN := dstS.toNat!
+      let prN := prS.toNat!
+      if h1 : srcN < 81 then
+        if h2 : dstN < 81 then
+          some (.move ⟨srcN, h1⟩ ⟨dstN, h2⟩ (prN != 0))
+        else none
+      else none
+  | _ => none
+
+private partial def processFutsuuPvLines (stdin : IO.FS.Stream) (stdout : IO.FS.Stream) (idx : Nat) : IO Unit := do
+  let line ← stdin.getLine
+  if line.isEmpty then
+    return ()
+  let trimmed := line.trimAscii.toString
+  if trimmed.isEmpty then
+    return ()
+  let toks := (trimmed.splitOn " ").filter (fun s => !s.isEmpty)
+  let posNums := (toks.take 96).map String.toNat!
+  let moveToks := toks.drop 96
+  let cellArr : Array Cell := (List.range 81).foldl (fun acc i =>
+    let code := posNums.getD i 0
+    acc.push (decodeCell code)) #[]
+  let bh := parseMKeyFromAt posNums 81
+  let wh := parseMKeyFromAt posNums 88
+  let turnCode := posNums.getD 95 0
+  let root : FutsuuSpec.FutsuuPos := {
+    board := fun sq => cellArr.getD sq.val .empty
+    blackHand := bh
+    whiteHand := wh
+    turn := if turnCode == 0 then .black else .white
+  }
+  let pvOpts := moveToks.map parseCoreMove
+  if pvOpts.any Option.isNone then
+    throw (IO.userError s!"Invalid PV move token at line {idx}")
+  let pv := pvOpts.filterMap id
+  let spliced := Proofs.splicePvCycles root pv
+  match FutsuuSpec.pvStatesFrom root spliced with
+  | none =>
+      stdout.putStrLn "ERR:ILLEGAL_PV"
+  | some states =>
+      match states.getLast? with
+      | none => stdout.putStrLn "ERR:EMPTY_STATES"
+      | some lastPos =>
+          let isMate := FutsuuSpec.isCheckmateWhitePosB lastPos
+          let noDup := Proofs.kernelStatesNoDup states
+          let moveStrs := spliced.map formatCoreMove
+          let status := if isMate && noDup && root.turn == .black then "OK" else "ERR:INV"
+          let outToks := [
+            status,
+            s!"len={spliced.length}",
+            s!"mate={if isMate then 1 else 0}",
+            s!"nodup={if noDup then 1 else 0}"
+          ] ++ moveStrs
+          stdout.putStrLn (" ".intercalate outToks)
+  processFutsuuPvLines stdin stdout (idx + 1)
+
 def main (args : List String) : IO Unit := do
   match args with
   | ["--batch-verify"] =>
@@ -190,5 +262,10 @@ def main (args : List String) : IO Unit := do
       let stdout ← IO.getStdout
       processFutsuuLines stdin stdout 0
       stdout.flush
+  | ["--verify-futsuu-pv"] =>
+      let stdin ← IO.getStdin
+      let stdout ← IO.getStdout
+      processFutsuuPvLines stdin stdout 0
+      stdout.flush
   | _ =>
-      IO.println "Fmrs Lean 4 formal verification suite (--batch-verify | --batch-verify-evasion | --batch-verify-futsuu)"
+      IO.println "Fmrs Lean 4 formal verification suite (--batch-verify | --batch-verify-evasion | --batch-verify-futsuu | --verify-futsuu-pv)"
