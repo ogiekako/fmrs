@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796534599029,
+  "lastUpdate": 1796534602207,
   "repoUrl": "https://github.com/ogiekako/fmrs",
   "entries": {
     "Rust Benchmark": [
@@ -58968,6 +58968,96 @@ window.BENCHMARK_DATA = {
           {
             "name": "bench_backward_search",
             "value": 7093,
+            "range": "± 2",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "committer": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "distinct": true,
+          "id": "a6035e5a9e618d8abb4acb889f3b22f8a5a8f171",
+          "message": "最善詰(saizen)を削除し、高速1解探索専用の普通詰ソルバー(futsuu)へ戻す",
+          "timestamp": "2026-12-06T14:20:05+09:00",
+          "tree_id": "4b626b073d7029d5d4e04eaa01aba19ed75f4599",
+          "url": "https://github.com/ogiekako/fmrs/commit/a6035e5a9e618d8abb4acb889f3b22f8a5a8f171"
+        },
+        "date": 1796534601199,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "black_advance",
+            "value": 91,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "white_advance",
+            "value": 238,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "canonical_digest_for_smoke",
+            "value": 34,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_solve97",
+            "value": 345030,
+            "range": "± 333",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "near_mate",
+            "value": 5794241,
+            "range": "± 34321",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_jugemu",
+            "value": 6731,
+            "range": "± 6",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_1965",
+            "value": 881,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_1461",
+            "value": 4117,
+            "range": "± 6",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_1461_parallel",
+            "value": 2170,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_2571",
+            "value": 1919,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_backward_search",
+            "value": 8199,
             "range": "± 2",
             "unit": "ns/iter"
           }
