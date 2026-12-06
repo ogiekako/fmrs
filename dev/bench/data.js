@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796549542409,
+  "lastUpdate": 1796549545021,
   "repoUrl": "https://github.com/ogiekako/fmrs",
   "entries": {
     "Rust Benchmark": [
@@ -59059,6 +59059,96 @@ window.BENCHMARK_DATA = {
             "name": "bench_backward_search",
             "value": 8199,
             "range": "± 2",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "committer": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "distinct": true,
+          "id": "2c5e4e72c9c15b16fab594c2ee3d265898155ce9",
+          "message": "futsuu: 普通詰ソルバのLean 4によるE2E健全性検証と余帰納的不詰検証を実装",
+          "timestamp": "2026-12-06T17:20:47+09:00",
+          "tree_id": "86c27943993b6d4511d6fa4a46628bfd873ece1f",
+          "url": "https://github.com/ogiekako/fmrs/commit/2c5e4e72c9c15b16fab594c2ee3d265898155ce9"
+        },
+        "date": 1796549544314,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "black_advance",
+            "value": 92,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "white_advance",
+            "value": 241,
+            "range": "± 13",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "canonical_digest_for_smoke",
+            "value": 36,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_solve97",
+            "value": 349202,
+            "range": "± 191",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "near_mate",
+            "value": 5811657,
+            "range": "± 24199",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_jugemu",
+            "value": 6941,
+            "range": "± 25",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_1965",
+            "value": 905,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_1461",
+            "value": 4223,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_1461_parallel",
+            "value": 2164,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_2571",
+            "value": 1962,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_backward_search",
+            "value": 8199,
+            "range": "± 5",
             "unit": "ns/iter"
           }
         ]
