@@ -26,7 +26,7 @@ use crate::futsuu::proof::{
 };
 use crate::futsuu::shared_tbase::{LocalTerminalEntry, SharedTBase, LOCAL_TT_SIZE};
 use crate::futsuu::solver::{
-    compute_spare_mask, copy_proof_fields, initial_or_pn0, sort_and_simple_ab,
+    analyze_tsume_pv, compute_spare_mask, copy_proof_fields, initial_or_pn0, sort_and_simple_ab,
     DefaultHeuristic, SearchHeuristic, SimpleDag, SimpleDagEntry, NO_CU,
 };
 use crate::futsuu::types::{
@@ -674,7 +674,7 @@ impl<'a, H> WorkerCtx<'a, H> {
             (epn, depn, edn)
         };
 
-        let use_ni = false;
+        let use_ni = !shared.config.simple_mate && shared.config.use_ni_cache;
         let scout_tid0 = if shared.num_workers >= 8 {
             6
         } else {
@@ -6199,10 +6199,17 @@ impl ParallelEngine {
             .stack_size(16 * 1024 * 1024)
             .build()
             .expect("failed to build parallel solver thread pool");
+        let (ni_buckets, ni_meta) = if hash_mb >= 4096 {
+            (16384, 262144)
+        } else if hash_mb >= 512 {
+            (8192, 262144)
+        } else {
+            (2048, 65536)
+        };
         Self {
             pool,
             tbase: SharedTBase::new(hash_mb),
-            ni_cache: SharedNiCache::new(1, 1),
+            ni_cache: SharedNiCache::new(ni_buckets, ni_meta),
             inflight: InFlightTable::new(),
             corridor: SharedCorridorTable::new(),
             scratches: ScratchPool::new(n_workers + 1),
@@ -6288,7 +6295,11 @@ impl ParallelEngine {
         let th_tdata = TData {
             pn: (PROOF_MAX - 1).min(max_pn_cap),
             dn: INFINATE - 1,
-            sh: SIMPLE_MAX_DEPTH,
+            sh: if config.simple_mate {
+                SIMPLE_MAX_DEPTH
+            } else {
+                TSUME_MAX_DEPTH
+            },
         };
 
         let shared = SharedRunState::new(
@@ -6319,7 +6330,11 @@ impl ParallelEngine {
         {
             let mut w0 =
                 WorkerCtx::from_raw::<P>(0, &shared, caller_h, caller_raw, Some(warmup_cap), false);
-            w0.bn_search_or::<P, true>(root, th_tdata, &mut root_mv);
+            if config.simple_mate {
+                w0.bn_search_or::<P, true>(root, th_tdata, &mut root_mv);
+            } else {
+                w0.bn_search_or::<P, false>(root, th_tdata, &mut root_mv);
+            }
             w0.flush_stats();
 
             if !w0.abort && (root_mv.tdata.pn == 0 || root_mv.tdata.dn == 0) {
@@ -6348,7 +6363,11 @@ impl ParallelEngine {
                 }
                 let mut w = WorkerCtx::from_raw::<P>(tid, &shared, h, raw, None, false);
                 let mut local_root = MvItem::empty_root();
-                w.bn_search_or::<P, true>(root, th_tdata, &mut local_root);
+                if config.simple_mate {
+                    w.bn_search_or::<P, true>(root, th_tdata, &mut local_root);
+                } else {
+                    w.bn_search_or::<P, false>(root, th_tdata, &mut local_root);
+                }
                 w.flush_stats();
 
                 if !w.abort
@@ -6398,7 +6417,11 @@ impl ParallelEngine {
                     }
                     let mut w = WorkerCtx::from_raw::<P>(tid, &shared, h, raw, None, false);
                     let mut local_root = MvItem::empty_root();
-                    w.bn_search_or::<P, true>(root, th_ext, &mut local_root);
+                    if config.simple_mate {
+                        w.bn_search_or::<P, true>(root, th_ext, &mut local_root);
+                    } else {
+                        w.bn_search_or::<P, false>(root, th_ext, &mut local_root);
+                    }
                     w.flush_stats();
 
                     if !w.abort
@@ -6436,7 +6459,6 @@ impl ParallelEngine {
 
         self.mt_stack.clear();
         self.simple_dag.clear();
-        self.simple_dag.clear();
         let mut post = PostTreeBuilder {
             config,
             tbase: &self.tbase,
@@ -6466,18 +6488,33 @@ impl ParallelEngine {
 
         if mvlist.tdata.pn == 0 && !post.suspend && !post.error {
             let mt_start = Instant::now();
-            self.tbase.clear_protect();
-            let mut list = post.acquire_list();
-            post.make_tree_simple_or_inner(root, &mut mvlist, &mut list, 0);
-            post.release_list(list);
-            post.mt_stack.clear();
+            if config.simple_mate {
+                self.tbase.clear_protect();
+                let mut list = post.acquire_list();
+                post.make_tree_simple_or_inner(root, &mut mvlist, &mut list, 0);
+                post.release_list(list);
+                post.mt_stack.clear();
+            } else {
+                post.make_tree(root, &mut mvlist);
+                let mut lv = config.search_level;
+                while lv > 0 && !post.redundant && !post.suspend && !post.error {
+                    post.add_thpn = post.add_thpn.saturating_add(1);
+                    self.tbase.clear_protect();
+                    let ptsh = mvlist.tdata.sh;
+                    let mut list = post.acquire_list();
+                    post.bns_plus_or_inner(root, &mut mvlist, ptsh, &mut list);
+                    post.release_list(list);
+                    post.make_tree(root, &mut mvlist);
+                    lv -= 1;
+                }
+            }
             self.last_make_tree_secs = mt_start.elapsed().as_secs_f64();
         } else {
             self.last_make_tree_secs = 0.0;
         }
         suspend = post.suspend;
 
-        let mate = if mvlist.tdata.pn == 0 && !post.error && !suspend {
+        let mut mate = if mvlist.tdata.pn == 0 && !post.error && (!config.simple_mate || !suspend) {
             Some(true)
         } else if mvlist.tdata.dn == 0 && !post.error {
             Some(false)
@@ -6499,24 +6536,53 @@ impl ParallelEngine {
         }
 
         let pv = if mate == Some(true) {
-            let target_sh = mvlist.tdata.sh;
-            let mut p = post.extract_pv_from_simple_dag(root, target_sh);
-            if p.len() != target_sh as usize || p.is_empty() || p.len() % 2 == 0 {
-                let p2 = post.extract_pv_simple(root);
-                if !p2.is_empty() && p2.len() % 2 == 1 {
-                    p = p2;
+            if config.simple_mate {
+                let target_sh = mvlist.tdata.sh;
+                let mut p = post.extract_pv_from_simple_dag(root, target_sh);
+                if p.len() != target_sh as usize || p.is_empty() || p.len() % 2 == 0 {
+                    let p2 = post.extract_pv_simple(root);
+                    if !p2.is_empty() && p2.len() % 2 == 1 {
+                        p = p2;
+                    }
                 }
+                if !p.is_empty() && p.len() % 2 == 1 {
+                    mvlist.tdata.sh = p.len() as u16;
+                }
+                p
+            } else {
+                let p = post.extract_pv(root);
+                if suspend {
+                    if p.is_empty() || p.len() % 2 == 0 {
+                        mate = None;
+                    } else {
+                        let mut end_pos = root.clone();
+                        for &mv in &p {
+                            end_pos = end_pos.move_forward(mv);
+                        }
+                        let mut rem_ev = Vec::with_capacity(8);
+                        end_pos.generate_evasion_simple_fast(&mut rem_ev);
+                        if !rem_ev.is_empty() {
+                            mate = None;
+                        } else {
+                            let (_, rem_eff, eff_unused) = analyze_tsume_pv(root, &p);
+                            mvlist.tdata.sh = rem_eff[0];
+                            post.redundant = eff_unused > 0;
+                        }
+                    }
+                } else if !p.is_empty() && p.len() % 2 == 1 {
+                    let (_, rem_eff, eff_unused) = analyze_tsume_pv(root, &p);
+                    mvlist.tdata.sh = rem_eff[0];
+                    post.redundant = eff_unused > 0;
+                }
+                if mate == Some(true) { p } else { Vec::new() }
             }
-            if !p.is_empty() && p.len() % 2 == 1 {
-                mvlist.tdata.sh = p.len() as u16;
-            }
-            p
         } else {
             Vec::new()
         };
         let elapsed_secs = start.elapsed().as_secs_f64();
 
         let post_nodes = post.nodes;
+        let post_redundant = post.redundant;
         let post_error = post.error;
         if let Some(raw_back) = post.probe_raw.take() {
             self.scratches.checkin(caller_slot, raw_back);
@@ -6531,6 +6597,7 @@ impl ParallelEngine {
             } else {
                 0
             },
+            redundant: post_redundant,
             pv,
             nodes: post_nodes,
             elapsed_secs,

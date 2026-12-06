@@ -1085,6 +1085,7 @@ pub fn rollout_corridor<P: PositionBackend>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::futsuu::{FmrsPos, PositionBackend, SearchConfig, Solver};
 
     #[test]
     fn test_shift_move_and_corridor_tables() {
@@ -1119,5 +1120,175 @@ mod tests {
         sct.clear();
         assert!(!sct.has_any());
         assert_eq!(sct.lookup(0x7777, MKey(2 << 8)), None);
+    }
+
+    #[test]
+    fn test_cycle_skip_soundness_mate_and_nomate() {
+        let mut solver = Solver::new(SearchConfig {
+            hash_mb: 32,
+            threads: 1,
+            use_ni_cache: true,
+            use_cycle_skip: true,
+            time_limit_secs: Some(5.0),
+            ..Default::default()
+        });
+        // Kotobuki (611p)
+        let kotobuki = FmrsPos::from_sfen(
+            "g3p3+r/3lPG3/1s4ppp/1l1B4P/L2b1kPl1/3+p3+R+p/3+p2+s1S/+NP+p1gS3/1g+p2P3 b 4P3n 1",
+        )
+        .unwrap();
+        let r = solver.solve(&kotobuki);
+        assert_eq!(r.mate, Some(true));
+        assert_eq!(r.mate_steps, 611);
+        assert_eq!(r.pv.len(), 611);
+
+        // Uchifuzume trap (must remain NoMate)
+        let uchi = FmrsPos::from_sfen("4k4/9/4G4/9/9/9/9/9/9 b P2rb3g4s4n4l17p 1").unwrap();
+        let ru = solver.solve(&uchi);
+        assert_eq!(ru.mate, Some(false));
+
+        // Perpetual check only (must remain NoMate)
+        let perp = FmrsPos::from_sfen("4k4/9/9/9/9/9/9/9/4R4 b 2r2b4g4s4n4l18p 1").unwrap();
+        let rp = solver.solve(&perp);
+        assert_eq!(rp.mate, Some(false));
+    }
+
+    #[test]
+    fn test_covariant_proof_replay_superlong_type2() {
+        use crate::futsuu::tbase::TBase;
+        let mut solver = Solver::new(SearchConfig {
+            hash_mb: 128,
+            threads: 1,
+            use_ni_cache: true,
+            use_cycle_skip: true,
+            node_limit: Some(5_000_000),
+            ..Default::default()
+        });
+        // 阿修羅 (365p) — multi-cycle Type II 馬鋸 where CovariantProofReplay extracts and replays certificates
+        let ashura = FmrsPos::from_sfen(
+            "S1p2ppS1/p2pG2l1/3Np2pP/LG5Ls/4k2N+B/1S+B4P+p/l1G4+R1/4+r4/G3N3N b 2P6p 1",
+        )
+        .unwrap();
+        let r = solver.solve(&ashura);
+        assert_eq!(r.mate, Some(true));
+        assert!(
+            r.mate_steps >= 365,
+            "unexpected short mate_steps={}",
+            r.mate_steps
+        );
+        assert_eq!(r.pv.len(), r.mate_steps as usize);
+        assert_eq!(r.pv.len() % 2, 1);
+
+        // Verify 100% PV legality and terminal checkmate
+        let mut tb = TBase::new(1);
+        let mut pos = ashura.clone();
+        for (ply, &mv) in r.pv.iter().enumerate() {
+            let legal: Vec<Move> = if ply % 2 == 0 {
+                pos.generate_check(&mut tb)
+                    .into_iter()
+                    .flat_map(|it| it.all_moves())
+                    .collect()
+            } else {
+                pos.generate_evasion_simple(&mut tb)
+                    .into_iter()
+                    .flat_map(|it| it.all_moves())
+                    .collect()
+            };
+            assert!(
+                legal.contains(&mv),
+                "illegal move {} at ply {}",
+                mv.to_sfen(),
+                ply + 1
+            );
+            pos = pos.move_forward(mv);
+        }
+        assert!(pos.generate_evasion_simple(&mut tb).is_empty());
+
+        let cs = solver.cycle_stats().expect("cycle_stats enabled");
+        assert!(
+            cs.covariant_replays_ok > 0,
+            "expected covariant_replays_ok > 0, got {:?}",
+            cs
+        );
+        assert!(
+            cs.soft_bak_full_ok > 0,
+            "expected soft_bak_full_ok > 0, got {:?}",
+            cs
+        );
+    }
+
+    #[test]
+    fn test_type3_hand_conversion_and_parallel_cycle_scout() {
+        use crate::futsuu::tbase::TBase;
+
+        let verify_pv = |root: &FmrsPos, r: &crate::futsuu::SearchResult| {
+            assert_eq!(r.mate, Some(true));
+            assert_eq!(r.pv.len(), r.mate_steps as usize);
+            assert_eq!(r.pv.len() % 2, 1);
+
+            let mut tb = TBase::new(1);
+            let mut pos = root.clone();
+            for (ply, &mv) in r.pv.iter().enumerate() {
+                let legal: Vec<Move> = if ply % 2 == 0 {
+                    pos.generate_check(&mut tb)
+                        .into_iter()
+                        .flat_map(|it| it.all_moves())
+                        .collect()
+                } else {
+                    pos.generate_evasion_simple(&mut tb)
+                        .into_iter()
+                        .flat_map(|it| it.all_moves())
+                        .collect()
+                };
+                assert!(
+                    legal.contains(&mv),
+                    "illegal move {} at ply {}",
+                    mv.to_sfen(),
+                    ply + 1
+                );
+                pos = pos.move_forward(mv);
+            }
+            assert!(pos.generate_evasion_simple(&mut tb).is_empty());
+        };
+
+        // Meta-Shinsekai checkpoint (`ply = 830`, periodic Type III hand conversion + ray peel)
+        let sfen_830 = "1g7/1S1+R2+p1B/N1Nrp4/2p1kL1n1/1g1pB1+pg1/2sSL4/6+p2/N1g2+p3/9 b Lsl11p 1";
+        let root = FmrsPos::from_sfen(sfen_830).unwrap();
+
+        // 1. 決定論的なシングルスレッド探索で Type III 周期検出の発火と合法詰み手順を検証する。
+        let mut seq_solver = Solver::new(SearchConfig {
+            hash_mb: 64,
+            threads: 1,
+            use_ni_cache: true,
+            use_cycle_skip: true,
+            time_limit_secs: Some(8.0),
+            ..Default::default()
+        });
+        let r1 = seq_solver.solve(&root);
+        verify_pv(&root, &r1);
+        let cs1 = seq_solver
+            .cycle_stats()
+            .expect("1T cycle_skip stats enabled");
+        assert!(
+            cs1.detected > 0,
+            "expected deterministic 1T cycle detections > 0, got {:?}",
+            cs1
+        );
+
+        // 2. 並列ソルバ（Dedicated Cycle-Scout 有効）での協調動作と健全性を検証する。
+        // 通常ワーカーが Scout より先に詰みを証明し終える場合があるため、ここではスケジューリング依存の
+        // `detected > 0` は課さず、解の一致と全手合法性のみを検証する。
+        let mut par_solver = Solver::new(SearchConfig {
+            hash_mb: 64,
+            threads: 4,
+            use_ni_cache: true,
+            use_cycle_skip: true,
+            time_limit_secs: Some(8.0),
+            ..Default::default()
+        });
+        let r4 = par_solver.solve(&root);
+        assert!(!r4.redundant);
+        verify_pv(&root, &r4);
+        assert!(r4.mate_steps <= r1.mate_steps);
     }
 }
