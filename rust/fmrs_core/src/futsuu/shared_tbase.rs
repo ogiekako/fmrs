@@ -11,7 +11,7 @@
 //!   construction time, guaranteeing stable addresses for concurrent lock-free readers with zero UB.
 
 use std::cell::UnsafeCell;
-use std::sync::atomic::{fence, AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{fence, AtomicBool, AtomicPtr, AtomicU16, AtomicU32, AtomicU64, Ordering};
 
 use smallvec::SmallVec;
 
@@ -66,10 +66,7 @@ fn unpack_w1(w1: u64) -> (MKey, u8, bool, bool) {
 #[inline(always)]
 fn pack_w2(td: TData, dp: i16, cur: bool) -> u64 {
     let sh_f = (td.sh & SH_VAL_MASK) | if cur { CUR_SH_BIT } else { 0 };
-    (td.pn as u64)
-        | ((td.dn as u64) << 16)
-        | ((sh_f as u64) << 32)
-        | (((dp as u16) as u64) << 48)
+    (td.pn as u64) | ((td.dn as u64) << 16) | ((sh_f as u64) << 32) | (((dp as u16) as u64) << 48)
 }
 
 #[inline(always)]
@@ -163,6 +160,8 @@ const _: () = assert!(std::mem::size_of::<TListSlot>() == 16);
 const _: () = assert!(std::mem::align_of::<TListSlot>() == 8);
 
 const HUGEPAGE_ALIGN: usize = 2 * 1024 * 1024;
+const MAX_BANKS: usize = 8;
+const FIXED_N_SHARDS: usize = 8192;
 
 /// Single contiguous 2 MiB-aligned OS-zeroed backing arena shared across all `N_SHARDS` shards
 /// in SoA region order (`MADV_HUGEPAGE` on Linux; untouched 2 MiB pages stay unmapped):
@@ -198,18 +197,30 @@ impl ArenaBuffer {
         debug_assert_eq!((base_ptr as usize) % HUGEPAGE_ALIGN, 0);
 
         #[cfg(target_os = "linux")]
-        if hugepage_prefix_bytes > 0 {
-            debug_assert_eq!(hugepage_prefix_bytes % HUGEPAGE_ALIGN, 0);
+        {
             unsafe extern "C" {
                 fn madvise(addr: *mut core::ffi::c_void, len: usize, advice: i32) -> i32;
             }
             const MADV_HUGEPAGE: i32 = 14;
-            unsafe {
-                let _ = madvise(
-                    base_ptr as *mut core::ffi::c_void,
-                    hugepage_prefix_bytes,
-                    MADV_HUGEPAGE,
-                );
+            const MADV_NOHUGEPAGE: i32 = 15;
+            if hugepage_prefix_bytes > 0 {
+                debug_assert_eq!(hugepage_prefix_bytes % HUGEPAGE_ALIGN, 0);
+                unsafe {
+                    let _ = madvise(
+                        base_ptr as *mut core::ffi::c_void,
+                        hugepage_prefix_bytes,
+                        MADV_HUGEPAGE,
+                    );
+                }
+            }
+            if total_bytes > hugepage_prefix_bytes {
+                unsafe {
+                    let _ = madvise(
+                        base_ptr.add(hugepage_prefix_bytes) as *mut core::ffi::c_void,
+                        total_bytes - hugepage_prefix_bytes,
+                        MADV_NOHUGEPAGE,
+                    );
+                }
             }
         }
         #[cfg(not(target_os = "linux"))]
@@ -261,11 +272,14 @@ struct ShardWriterMeta {
     zfree_cnt: u16,
     mfree_cnt: u16,
     tfree_cnt: u16,
+    bank_level: u8,
+    max_bank: u8,
+    init_shift: u8,
 }
 
 impl ShardWriterMeta {
     #[inline(always)]
-    fn new() -> Self {
+    fn new(init_shift: u8, max_bank: u8) -> Self {
         Self {
             num: 0,
             used_buckets: Vec::new(),
@@ -281,6 +295,9 @@ impl ShardWriterMeta {
             zfree_cnt: 0,
             mfree_cnt: 0,
             tfree_cnt: 0,
+            bank_level: 0,
+            max_bank,
+            init_shift,
         }
     }
 
@@ -305,16 +322,16 @@ struct ShardSlot {
     dirty: AtomicBool,
     has_prot: AtomicBool,
     _pad0: u8,
-    sz_elm: u32,
-    mask: u64,
-    buckets_ptr: *const InlineZEntry,
+    sz_elm: AtomicU32,
+    mask: AtomicU64,
+    buckets_ptr: AtomicPtr<InlineZEntry>,
     zover_ptr: *const InlineZEntry,
     mpool_ptr: *const MCardSlot,
     tpool_ptr: *const TListSlot,
     zover_cap: u16,
     mpool_cap: u16,
     tpool_cap: u16,
-    _pad1: u16,
+    shard_id: u16,
     meta: UnsafeCell<ShardWriterMeta>,
 }
 
@@ -414,39 +431,59 @@ impl ShardSlot {
     #[allow(clippy::too_many_arguments)]
     #[inline(always)]
     fn from_arena(
+        shard_id: u16,
         buckets_ptr: *const InlineZEntry,
-        buckets_len: usize,
+        init_buckets_len: usize,
+        max_bank: u8,
         zover_ptr: *const InlineZEntry,
         zover_cap: u16,
         mpool_ptr: *const MCardSlot,
         mpool_cap: u16,
         tpool_ptr: *const TListSlot,
         tpool_cap: u16,
-        sz_elm: u32,
+        init_sz_elm: u32,
     ) -> Self {
+        let init_shift = init_buckets_len.trailing_zeros() as u8;
         Self {
             seq: AtomicU64::new(0),
             write_lock: AtomicBool::new(false),
             dirty: AtomicBool::new(false),
             has_prot: AtomicBool::new(false),
             _pad0: 0,
-            sz_elm,
-            mask: (buckets_len as u64) - 1,
-            buckets_ptr,
+            sz_elm: AtomicU32::new(init_sz_elm),
+            mask: AtomicU64::new((init_buckets_len as u64) - 1),
+            buckets_ptr: AtomicPtr::new(buckets_ptr as *mut InlineZEntry),
             zover_ptr,
             mpool_ptr,
             tpool_ptr,
             zover_cap,
             mpool_cap,
             tpool_cap,
-            _pad1: 0,
-            meta: UnsafeCell::new(ShardWriterMeta::new()),
+            shard_id,
+            meta: UnsafeCell::new(ShardWriterMeta::new(init_shift, max_bank)),
         }
     }
 
     #[inline(always)]
+    fn cur_mask(&self) -> u64 {
+        self.mask.load(Ordering::Relaxed)
+    }
+
+    #[inline(always)]
+    fn cur_buckets_ptr(&self) -> *const InlineZEntry {
+        self.buckets_ptr.load(Ordering::Relaxed) as *const InlineZEntry
+    }
+
+    #[inline(always)]
+    fn cur_sz_elm(&self) -> usize {
+        self.sz_elm.load(Ordering::Relaxed) as usize
+    }
+
+    #[inline(always)]
     fn buckets(&self) -> &[InlineZEntry] {
-        unsafe { std::slice::from_raw_parts(self.buckets_ptr, (self.mask as usize) + 1) }
+        unsafe {
+            std::slice::from_raw_parts(self.cur_buckets_ptr(), (self.cur_mask() as usize) + 1)
+        }
     }
 
     #[inline(always)]
@@ -547,7 +584,7 @@ impl ShardSlot {
     #[inline(always)]
     fn zentry(&self, loc: ZLoc) -> &InlineZEntry {
         match loc {
-            ZLoc::Bucket(i) => unsafe { &*self.buckets_ptr.add(i as usize) },
+            ZLoc::Bucket(i) => unsafe { &*self.cur_buckets_ptr().add(i as usize) },
             ZLoc::Over(i) => unsafe { &*self.zover_ptr.add(i as usize) },
         }
     }
@@ -603,9 +640,18 @@ impl ShardSlot {
     }
 
     #[inline(always)]
-    fn store_inline_card(&self, ze: &InlineZEntry, zkey: u64, c: CardSnap, next_zf: u16, overflow_mc: u16) {
-        ze.w1
-            .store(pack_w1(c.mkey, c.nouse, c.hinc, c.protect), Ordering::Relaxed);
+    fn store_inline_card(
+        &self,
+        ze: &InlineZEntry,
+        zkey: u64,
+        c: CardSnap,
+        next_zf: u16,
+        overflow_mc: u16,
+    ) {
+        ze.w1.store(
+            pack_w1(c.mkey, c.nouse, c.hinc, c.protect),
+            Ordering::Relaxed,
+        );
         ze.w2
             .store(pack_w2(c.head_tdata, c.head_dp, c.cur), Ordering::Relaxed);
         ze.w3.store(
@@ -618,8 +664,10 @@ impl ShardSlot {
     #[inline(always)]
     fn store_pool_card(&self, idx: u16, c: CardSnap, next_mc: u16) {
         let slot = unsafe { &*self.mpool_ptr.add(idx as usize) };
-        slot.w0
-            .store(pack_w1(c.mkey, c.nouse, c.hinc, c.protect), Ordering::Relaxed);
+        slot.w0.store(
+            pack_w1(c.mkey, c.nouse, c.hinc, c.protect),
+            Ordering::Relaxed,
+        );
         slot.w1
             .store(pack_w2(c.head_tdata, c.head_dp, c.cur), Ordering::Relaxed);
         slot.w2
@@ -628,8 +676,11 @@ impl ShardSlot {
 
     #[inline(always)]
     fn find_zloc_opt(&self, zkey: u64) -> Option<Option<ZLoc>> {
-        let b = (zkey & self.mask) as u16;
-        let ze = unsafe { &*self.buckets_ptr.add(b as usize) };
+        if !self.dirty.load(Ordering::Relaxed) {
+            return Some(None);
+        }
+        let b = (zkey & self.cur_mask()) as u16;
+        let ze = unsafe { &*self.cur_buckets_ptr().add(b as usize) };
         let bz = ze.w0.load(Ordering::Relaxed);
         if bz == 0 {
             return Some(None);
@@ -657,9 +708,12 @@ impl ShardSlot {
 
     #[inline(always)]
     fn lookup_readonly_opt(&self, ks: &KeyState, tn: Turn, flag: bool) -> Option<LookupResult> {
+        if !self.dirty.load(Ordering::Relaxed) {
+            return Some(LookupResult::Miss { pn: 1, dn: 1 });
+        }
         let zkey = norm_zkey(ks.zkey);
-        let b = (zkey & self.mask) as u16;
-        let b_ze = unsafe { &*self.buckets_ptr.add(b as usize) };
+        let b = (zkey & self.cur_mask()) as u16;
+        let b_ze = unsafe { &*self.cur_buckets_ptr().add(b as usize) };
         let bz = b_ze.w0.load(Ordering::Relaxed);
         if bz == 0 {
             return Some(LookupResult::Miss { pn: 1, dn: 1 });
@@ -1121,12 +1175,12 @@ impl ShardSlot {
     #[inline(always)]
     fn already_has_exact_unknown(&self, ks: &KeyState, td: TData, tn: Turn) -> bool {
         let s1 = self.seq.load(Ordering::Acquire);
-        if (s1 & 1) != 0 {
+        if (s1 & 1) != 0 || !self.dirty.load(Ordering::Relaxed) {
             return false;
         }
         let zkey = norm_zkey(ks.zkey);
-        let b = (zkey & self.mask) as usize;
-        let b_ze = unsafe { &*self.buckets_ptr.add(b) };
+        let b = (zkey & self.cur_mask()) as usize;
+        let b_ze = unsafe { &*self.cur_buckets_ptr().add(b) };
         let bz = b_ze.w0.load(Ordering::Relaxed);
         let ze_opt = if bz == 0 {
             None
@@ -1157,11 +1211,7 @@ impl ShardSlot {
             let (head, _, mut next_mc) = self.load_inline_card(ze);
             let htd = head.head_tdata;
             if head.mkey.0 == qmk.0 {
-                !head.cur
-                    && htd.pn != 0
-                    && htd.dn != 0
-                    && head.head_dp == target_dp
-                    && htd == td
+                !head.cur && htd.pn != 0 && htd.dn != 0 && head.head_dp == target_dp && htd == td
             } else if (htd.pn == 0 && qmk.ge_all(head.mkey))
                 || (htd.pn != 0 && htd.dn == 0 && head.mkey.ge_all(qmk))
             {
@@ -1257,10 +1307,16 @@ impl ShardSlot {
 
     #[inline(always)]
     fn needs_gc(&self, meta: &ShardWriterMeta) -> bool {
-        meta.num >= self.sz_elm as usize
+        meta.num >= self.cur_sz_elm()
             || self.z_avail(meta) <= 2
             || self.m_avail(meta) <= 2
             || self.t_avail(meta) <= 2
+    }
+
+    #[inline(always)]
+    fn can_grow_bank(&self, meta: &ShardWriterMeta) -> bool {
+        meta.bank_level < meta.max_bank
+            && (meta.num >= self.cur_sz_elm() || self.z_avail(meta) <= 2)
     }
 
     #[inline(always)]
@@ -1290,7 +1346,12 @@ impl ShardSlot {
     }
 
     #[inline(always)]
-    fn alloc_mcard_slot(&self, meta: &mut ShardWriterMeta, card: CardSnap, next_mc: u16) -> Option<u16> {
+    fn alloc_mcard_slot(
+        &self,
+        meta: &mut ShardWriterMeta,
+        card: CardSnap,
+        next_mc: u16,
+    ) -> Option<u16> {
         let idx = if meta.mfree != NONE16 {
             let i = meta.mfree;
             meta.mfree = (self.mpool()[i as usize].w2.load(Ordering::Relaxed) & 0xFFFF) as u16;
@@ -1324,7 +1385,13 @@ impl ShardSlot {
     }
 
     #[inline(always)]
-    fn alloc_tlist(&self, meta: &mut ShardWriterMeta, next: u16, td: TData, dp: i16) -> Option<u16> {
+    fn alloc_tlist(
+        &self,
+        meta: &mut ShardWriterMeta,
+        next: u16,
+        td: TData,
+        dp: i16,
+    ) -> Option<u16> {
         let idx = if meta.tfree != NONE16 {
             let i = meta.tfree;
             meta.tfree = self.tpool()[i as usize].w1.load(Ordering::Relaxed) as u16;
@@ -1360,7 +1427,7 @@ impl ShardSlot {
 
     #[inline(always)]
     fn find_zloc_writer(&self, zkey: u64) -> Option<ZLoc> {
-        let b = (zkey & self.mask) as u16;
+        let b = (zkey & self.cur_mask()) as u16;
         let b_ze = &self.buckets()[b as usize];
         let bz = b_ze.w0.load(Ordering::Relaxed);
         if bz == 0 {
@@ -1383,7 +1450,7 @@ impl ShardSlot {
 
     #[inline]
     fn insert_new_zentry(&self, meta: &mut ShardWriterMeta, zkey: u64, card: CardSnap) {
-        let b = (zkey & self.mask) as u16;
+        let b = (zkey & self.cur_mask()) as u16;
         let b_ze = &self.buckets()[b as usize];
         let bz = b_ze.w0.load(Ordering::Relaxed);
         if bz == 0 {
@@ -1394,8 +1461,7 @@ impl ShardSlot {
             let old_next = (b_ze.w3.load(Ordering::Relaxed) & 0xFFFF) as u16;
             self.store_inline_card(&self.zover()[oi as usize], zkey, card, old_next, NONE16);
             let (_, ov, tl, cpn) = unpack_zw3(b_ze.w3.load(Ordering::Relaxed));
-            b_ze.w3
-                .store(pack_zw3(oi, ov, tl, cpn), Ordering::Relaxed);
+            b_ze.w3.store(pack_zw3(oi, ov, tl, cpn), Ordering::Relaxed);
             meta.num += 1;
         }
     }
@@ -1480,7 +1546,7 @@ impl ShardSlot {
     ) {
         let zkey = norm_zkey(ks.zkey);
         if flag {
-            meta.record_prot_bucket((zkey & self.mask) as u16);
+            meta.record_prot_bucket((zkey & self.cur_mask()) as u16);
         }
         let new_card = CardSnap {
             mkey: mv.mkey,
@@ -1552,10 +1618,7 @@ impl ShardSlot {
                 MKeyCmp::Equal => {
                     let td = c.head_tdata;
                     if td.pn == 0 {
-                        if (force_sh && !c.protect)
-                            || td.sh > mv.tdata.sh
-                            || c.hinc != mv.hinc()
-                        {
+                        if (force_sh && !c.protect) || td.sh > mv.tdata.sh || c.hinc != mv.hinc() {
                             c.head_tdata.sh = mv.tdata.sh;
                             c.hinc = mv.hinc();
                             c.nouse = mv.nouse;
@@ -1720,7 +1783,17 @@ impl ShardSlot {
                 mv.mkey = head.mkey;
                 return;
             }
-            self.update_unknown_card_in_place(meta, Some(zloc), None, head, next_zf, overflow_mc, zkey, ks.count as i16, mv.tdata);
+            self.update_unknown_card_in_place(
+                meta,
+                Some(zloc),
+                None,
+                head,
+                next_zf,
+                overflow_mc,
+                zkey,
+                ks.count as i16,
+                mv.tdata,
+            );
             return;
         }
 
@@ -1942,8 +2015,10 @@ impl ShardSlot {
             }
         } else if tl_len >= 3 && min_tl != NONE16 {
             let ts = &tpool[min_tl as usize];
-            ts.w0
-                .store(pack_w2(card.head_tdata, card.head_dp, false), Ordering::Relaxed);
+            ts.w0.store(
+                pack_w2(card.head_tdata, card.head_dp, false),
+                Ordering::Relaxed,
+            );
             card.head_tdata = new_td;
             card.head_dp = target_dp;
         } else if let Some(pushed) =
@@ -1956,8 +2031,10 @@ impl ShardSlot {
 
         if let Some(zloc) = inline_loc {
             let ze = self.zentry(zloc);
-            ze.w2
-                .store(pack_w2(card.head_tdata, card.head_dp, card.cur), Ordering::Relaxed);
+            ze.w2.store(
+                pack_w2(card.head_tdata, card.head_dp, card.cur),
+                Ordering::Relaxed,
+            );
             ze.w3.store(
                 pack_zw3(next_zf, overflow_mc, card.tlist_tail, card.cpn),
                 Ordering::Relaxed,
@@ -1965,8 +2042,10 @@ impl ShardSlot {
         } else if let Some(pidx) = pool_idx {
             let slot = &self.mpool()[pidx as usize];
             let (next_mc, _, cpn) = unpack_mw2(slot.w2.load(Ordering::Relaxed));
-            slot.w1
-                .store(pack_w2(card.head_tdata, card.head_dp, card.cur), Ordering::Relaxed);
+            slot.w1.store(
+                pack_w2(card.head_tdata, card.head_dp, card.cur),
+                Ordering::Relaxed,
+            );
             slot.w2
                 .store(pack_mw2(next_mc, card.tlist_tail, cpn), Ordering::Relaxed);
         }
@@ -2084,15 +2163,27 @@ impl ShardSlot {
         let need_z = self.z_avail(meta) <= 2;
         let need_m = self.m_avail(meta) <= 2;
         let need_t = self.t_avail(meta) <= 2;
-        let req_z = if need_z { ((self.zover_cap as usize) / 8).max(8) } else { 0 };
-        let req_m = if need_m { ((self.mpool_cap as usize) / 8).max(8) } else { 0 };
-        let req_t = if need_t { ((self.tpool_cap as usize) / 8).max(8) } else { 0 };
+        let req_z = if need_z {
+            ((self.zover_cap as usize) / 8).max(8)
+        } else {
+            0
+        };
+        let req_m = if need_m {
+            ((self.mpool_cap as usize) / 8).max(8)
+        } else {
+            0
+        };
+        let req_t = if need_t {
+            ((self.tpool_cap as usize) / 8).max(8)
+        } else {
+            0
+        };
 
         let mut gc_level: u16 = 2u16.max(meta.gc_max_level);
         let mut tsumi_delete_flag = false;
         let mut odd_tsumi_cut: u16 = 0;
         let mut delete_num: usize = 0;
-        let sz_elm = self.sz_elm as usize;
+        let sz_elm = self.cur_sz_elm();
         let eff_base = meta.num.max(sz_elm / 4);
         let gc_target = (eff_base * GC_DELETE_RATE / 100).max(1);
         let n_tsumi_max = sz_elm * GC_TSUMI_RATE / 100;
@@ -2257,7 +2348,10 @@ impl ShardSlot {
                 || (!pools_ok && gc_level >= root_pn.max(4));
             if !tsumi_delete_flag && want_tsumi_del {
                 tsumi_delete_flag = true;
-            } else if tsumi_delete_flag && !pools_ok && gc_level >= root_pn.saturating_mul(2).max(16) {
+            } else if tsumi_delete_flag
+                && !pools_ok
+                && gc_level >= root_pn.saturating_mul(2).max(16)
+            {
                 odd_tsumi_cut = odd_tsumi_cut.max(4).saturating_add(4);
                 gc_level = if gc_level < 32 {
                     gc_level + 2
@@ -2275,13 +2369,120 @@ impl ShardSlot {
         meta.gc_max_level
     }
 
-    fn clear(&self, meta: &mut ShardWriterMeta) {
+    #[cold]
+    fn grow_bank(&self, meta: &mut ShardWriterMeta, bank_bases: &[ReadOnlyBucketPtr; MAX_BANKS]) {
+        let next_level = (meta.bank_level + 1) as usize;
+        debug_assert!(next_level <= meta.max_bank as usize && next_level < MAX_BANKS);
+        let new_len = 1usize << ((meta.init_shift as usize) + next_level);
+        let new_mask = (new_len as u64) - 1;
+        let new_ptr = unsafe {
+            bank_bases[next_level]
+                .0
+                .add((self.shard_id as usize) * new_len) as *mut InlineZEntry
+        };
+        let new_buckets = unsafe { std::slice::from_raw_parts(new_ptr, new_len) };
+        let old_buckets = self.buckets();
+        let zover = self.zover();
+
+        let old_used = std::mem::take(&mut meta.used_buckets);
+        let mut entries: Vec<(u64, u64, u64, u16, u16, u16)> =
+            Vec::with_capacity(old_used.len() * 2);
+        for b in old_used {
+            let b_ze = &old_buckets[b as usize];
+            let bz = b_ze.w0.load(Ordering::Relaxed);
+            if bz != 0 {
+                let bw1 = b_ze.w1.load(Ordering::Relaxed);
+                let bw2 = b_ze.w2.load(Ordering::Relaxed);
+                let (mut cur_over, bov, btl, bcpn) = unpack_zw3(b_ze.w3.load(Ordering::Relaxed));
+                entries.push((bz, bw1, bw2, bov, btl, bcpn));
+                b_ze.w0.store(0, Ordering::Relaxed);
+                b_ze.w3
+                    .store(pack_zw3(NONE16, NONE16, NONE16, 0), Ordering::Relaxed);
+                while cur_over != NONE16 {
+                    let oi = cur_over;
+                    let oz = &zover[oi as usize];
+                    let oz_z = oz.w0.load(Ordering::Relaxed);
+                    let oz_w1 = oz.w1.load(Ordering::Relaxed);
+                    let oz_w2 = oz.w2.load(Ordering::Relaxed);
+                    let (nxt_zf, oov, otl, ocpn) = unpack_zw3(oz.w3.load(Ordering::Relaxed));
+                    cur_over = nxt_zf;
+                    if oz_z != 0 {
+                        entries.push((oz_z, oz_w1, oz_w2, oov, otl, ocpn));
+                    }
+                    self.free_zover(meta, oi);
+                }
+            }
+        }
+
+        let had_prot = !meta.prot_buckets.is_empty();
+        meta.prot_buckets.clear();
+        let mpool = self.mpool();
+
+        for (zkey, w1, w2, ov, tl, cpn) in entries {
+            let nb = (zkey & new_mask) as u16;
+            let n_ze = &new_buckets[nb as usize];
+            if n_ze.w0.load(Ordering::Relaxed) == 0 {
+                meta.used_buckets.push(nb);
+                n_ze.w1.store(w1, Ordering::Relaxed);
+                n_ze.w2.store(w2, Ordering::Relaxed);
+                n_ze.w3
+                    .store(pack_zw3(NONE16, ov, tl, cpn), Ordering::Relaxed);
+                n_ze.w0.store(zkey, Ordering::Relaxed);
+            } else if let Some(oi) = self.alloc_zover(meta) {
+                let (old_next, bov, btl, bcpn) = unpack_zw3(n_ze.w3.load(Ordering::Relaxed));
+                let oz = &zover[oi as usize];
+                oz.w1.store(w1, Ordering::Relaxed);
+                oz.w2.store(w2, Ordering::Relaxed);
+                oz.w3
+                    .store(pack_zw3(old_next, ov, tl, cpn), Ordering::Relaxed);
+                oz.w0.store(zkey, Ordering::Relaxed);
+                n_ze.w3
+                    .store(pack_zw3(oi, bov, btl, bcpn), Ordering::Relaxed);
+            }
+            if had_prot {
+                let mut p = (w1 & (MC_PROTECT as u64)) != 0;
+                if !p {
+                    let mut mc = ov;
+                    while mc != NONE16 {
+                        let s = &mpool[mc as usize];
+                        if (s.w0.load(Ordering::Relaxed) & (MC_PROTECT as u64)) != 0 {
+                            p = true;
+                            break;
+                        }
+                        mc = (s.w2.load(Ordering::Relaxed) & 0xFFFF) as u16;
+                    }
+                }
+                if p {
+                    meta.record_prot_bucket(nb);
+                }
+            }
+        }
+
+        let new_sz_elm = ((new_len * 7) / 4).max(64) as u32;
+        self.buckets_ptr.store(new_ptr, Ordering::Relaxed);
+        self.mask.store(new_mask, Ordering::Relaxed);
+        self.sz_elm.store(new_sz_elm, Ordering::Relaxed);
+        meta.bank_level = next_level as u8;
+    }
+
+    fn clear(&self, meta: &mut ShardWriterMeta, bank0_base: ReadOnlyBucketPtr) {
         let buckets = self.buckets();
         for b in meta.used_buckets.drain(..) {
             let b_ze = &buckets[b as usize];
             b_ze.w0.store(0, Ordering::Relaxed);
             b_ze.w3
                 .store(pack_zw3(NONE16, NONE16, NONE16, 0), Ordering::Relaxed);
+        }
+        if meta.bank_level > 0 {
+            let init_len = 1usize << (meta.init_shift as usize);
+            let init_ptr = unsafe {
+                bank0_base.0.add((self.shard_id as usize) * init_len) as *mut InlineZEntry
+            };
+            self.buckets_ptr.store(init_ptr, Ordering::Relaxed);
+            self.mask.store((init_len as u64) - 1, Ordering::Relaxed);
+            self.sz_elm
+                .store(((init_len * 7) / 4).max(64) as u32, Ordering::Relaxed);
+            meta.bank_level = 0;
         }
         meta.prot_buckets.clear();
         meta.cur_counts.clear();
@@ -2309,16 +2510,14 @@ impl ShardSlot {
                 }
                 let w1 = ze.w1.load(Ordering::Relaxed);
                 if (w1 & (MC_PROTECT as u64)) != 0 {
-                    ze.w1
-                        .store(w1 & !(MC_PROTECT as u64), Ordering::Relaxed);
+                    ze.w1.store(w1 & !(MC_PROTECT as u64), Ordering::Relaxed);
                 }
                 let (next_zf, mut mc, _, _) = unpack_zw3(ze.w3.load(Ordering::Relaxed));
                 while mc != NONE16 {
                     let slot = &mpool[mc as usize];
                     let mw0 = slot.w0.load(Ordering::Relaxed);
                     if (mw0 & (MC_PROTECT as u64)) != 0 {
-                        slot.w0
-                            .store(mw0 & !(MC_PROTECT as u64), Ordering::Relaxed);
+                        slot.w0.store(mw0 & !(MC_PROTECT as u64), Ordering::Relaxed);
                     }
                     mc = (slot.w2.load(Ordering::Relaxed) & 0xFFFF) as u16;
                 }
@@ -2338,8 +2537,10 @@ impl ShardSlot {
         let ze = self.zentry(zloc);
         let (head, next_zf, mut mc) = self.load_inline_card(ze);
         if head.mkey.0 == mkey.0 {
-            ze.w2
-                .store(pack_w2(head.head_tdata, head.head_dp, cur), Ordering::Relaxed);
+            ze.w2.store(
+                pack_w2(head.head_tdata, head.head_dp, cur),
+                Ordering::Relaxed,
+            );
             if let Some(new_cpn) = cpn {
                 ze.w3.store(
                     pack_zw3(next_zf, mc, head.tlist_tail, new_cpn),
@@ -2415,8 +2616,10 @@ impl ShardSlot {
         let ze = self.zentry(zloc);
         let (head, next_zf, mut mc) = self.load_inline_card(ze);
         if head.mkey.0 == mkey.0 {
-            ze.w2
-                .store(pack_w2(head.head_tdata, head.head_dp, true), Ordering::Relaxed);
+            ze.w2.store(
+                pack_w2(head.head_tdata, head.head_dp, true),
+                Ordering::Relaxed,
+            );
             ze.w3.store(
                 pack_zw3(next_zf, mc, head.tlist_tail, cpn),
                 Ordering::Relaxed,
@@ -2520,7 +2723,7 @@ impl ShardSlot {
         let (t_pidx, t_card) = super_tsumi.or(equal_tsumi)?;
         if protect {
             if !t_card.protect {
-                meta.record_prot_bucket((zkey & self.mask) as u16);
+                meta.record_prot_bucket((zkey & self.cur_mask()) as u16);
                 match t_pidx {
                     None => {
                         let w1 = ze.w1.load(Ordering::Relaxed);
@@ -2591,14 +2794,15 @@ pub(crate) fn local_tt_idx(zkey: u64, mkey: MKey) -> usize {
 /// Lock-free optimistic-read sharded transposition table preserving exact `MKey` dominance.
 pub struct SharedTBase {
     shards: Box<[ShardSlot]>,
+    bank_bases: [ReadOnlyBucketPtr; MAX_BANKS],
+    #[allow(dead_code)]
     buckets_base: ReadOnlyBucketPtr,
+    #[allow(dead_code)]
     buckets_shift: u32,
-    bucket_page_shift: u32,
     #[allow(dead_code)]
     shard_mask: u64,
     n_shards: usize,
     shard_idx_mask: usize,
-    bucket_page_bits: Box<[AtomicU64]>,
     shard_gc_gens: Box<[AtomicU16]>,
     solved_bits: Box<[AtomicU64]>,
     shard_gcs: AtomicU64,
@@ -2610,44 +2814,54 @@ pub struct SharedTBase {
 
 impl SharedTBase {
     #[inline]
-    pub(crate) const fn shard_count_for_hash_mb(hash_mb: usize) -> usize {
-        if hash_mb <= 2048 {
-            8192usize
-        } else if hash_mb <= 8192 {
-            16384usize
-        } else {
-            32768usize
-        }
+    pub(crate) const fn shard_count_for_hash_mb(_hash_mb: usize) -> usize {
+        FIXED_N_SHARDS
     }
 
     pub fn new(hash_mb: usize) -> Self {
         let n_shards = Self::shard_count_for_hash_mb(hash_mb);
         let shard_idx_mask = n_shards - 1;
         let bytes_per_shard = (hash_mb.max(1) * 1024 * 1024) / n_shards;
-        let mut buckets_len = 64usize;
-        while (buckets_len * 2) * 32 <= (bytes_per_shard * 50 / 100) && buckets_len < 32768 {
-            buckets_len <<= 1;
+        let mut max_buckets_len = 64usize;
+        while (max_buckets_len * 2) * 32 <= (bytes_per_shard * 50 / 100) && max_buckets_len < 32768
+        {
+            max_buckets_len <<= 1;
         }
-        debug_assert!(buckets_len.is_power_of_two() && buckets_len <= 32768);
-        let buckets_shift = buckets_len.trailing_zeros();
-        // 2 MiB / 32 B = 65,536 = 2^16 InlineZEntries per 2 MiB HugePage.
-        let bucket_page_shift = 16 - buckets_shift;
-        let zover_cap = ((buckets_len * 3) / 4).clamp(32, 65500);
-        let mpool_cap = ((buckets_len * 3) / 4).clamp(32, 65500);
-        let tpool_cap = ((buckets_len * 2) / 3).clamp(32, 65500);
-        let sz_elm = ((buckets_len * 7) / 4).max(64) as u32;
+        debug_assert!(max_buckets_len.is_power_of_two() && max_buckets_len <= 32768);
+        let init_buckets_len = max_buckets_len.min(256);
+        let init_shift = init_buckets_len.trailing_zeros();
+        let max_shift = max_buckets_len.trailing_zeros();
+        let max_bank = (max_shift - init_shift) as usize;
+        debug_assert!(max_bank < MAX_BANKS);
 
-        // Lay out ONE 2 MiB-aligned OS-zeroed arena grouped into 4 contiguous SoA region blocks
-        // advised with `MADV_HUGEPAGE` on Linux:
-        // - Block 0: all `n_shards * buckets_len` `InlineZEntry`s (write-first faulted via
-        //   `shard_slot` so Linux allocates writable 2 MiB THPs with zero `huge_zero_pmd` splits).
-        // - Block 1: all `n_shards * zover_cap` `InlineZEntry`s (first touch is always a write).
-        // - Block 2: all `n_shards * mpool_cap` `MCardSlot`s (first touch is always a write).
-        // - Block 3: all `n_shards * tpool_cap` `TListSlot`s (first touch is always a write).
-        let buckets_bytes = n_shards
-            .checked_mul(buckets_len)
-            .and_then(|n| n.checked_mul(std::mem::size_of::<InlineZEntry>()))
-            .expect("buckets region overflow");
+        // Pad per-shard pool capacities to odd integers (`| 3` / `| 7`) so `i * cap * elem_bytes`
+        // is coprime to 4 KiB / 64 KiB page & L1D/L2 cache-set moduli across all 8,192 shards.
+        let zover_cap = ((max_buckets_len * 3) / 4).clamp(32, 65496) | 3;
+        let mpool_cap = ((max_buckets_len * 3) / 4).clamp(32, 65496) | 3;
+        let tpool_cap = ((max_buckets_len * 2) / 3).clamp(32, 65496) | 7;
+        let init_sz_elm = ((init_buckets_len * 7) / 4).max(64) as u32;
+
+        // Lay out contiguous doubling bucket banks (`Bank 0 ..= max_bank`) in the `MADV_HUGEPAGE`
+        // prefix, and keep `zover` / `mpool` / `tpool` in the `MADV_NOHUGEPAGE` 4 KiB demand-paged
+        // suffix so bump-allocating 1 slot per shard faults ~32 MiB instead of 16+ GiB!
+        let mut bank_byte_offsets = [0usize; MAX_BANKS];
+        let mut buckets_bytes: usize = 0;
+        for lv in 0..=max_bank {
+            bank_byte_offsets[lv] = buckets_bytes;
+            let bank_len = init_buckets_len << lv;
+            let b_bytes = n_shards
+                .checked_mul(bank_len)
+                .and_then(|n| n.checked_mul(std::mem::size_of::<InlineZEntry>()))
+                .expect("buckets bank overflow");
+            buckets_bytes = buckets_bytes
+                .checked_add(b_bytes)
+                .expect("buckets total overflow");
+        }
+        let buckets_huge_bytes = buckets_bytes
+            .checked_add(HUGEPAGE_ALIGN - 1)
+            .expect("buckets align overflow")
+            & !(HUGEPAGE_ALIGN - 1);
+
         let zover_bytes = n_shards
             .checked_mul(zover_cap)
             .and_then(|n| n.checked_mul(std::mem::size_of::<InlineZEntry>()))
@@ -2661,7 +2875,7 @@ impl SharedTBase {
             .and_then(|n| n.checked_mul(std::mem::size_of::<TListSlot>()))
             .expect("tpool region overflow");
 
-        let zover_offset = buckets_bytes;
+        let zover_offset = buckets_huge_bytes;
         let mpool_offset = zover_offset
             .checked_add(zover_bytes)
             .expect("arena offset overflow");
@@ -2678,8 +2892,14 @@ impl SharedTBase {
             & !(HUGEPAGE_ALIGN - 1);
 
         let (arena, base_ptr) =
-            ArenaBuffer::new_zeroed_2mb_aligned(arena_huge_bytes, arena_huge_bytes);
-        let buckets_base_ptr = base_ptr as *const InlineZEntry;
+            ArenaBuffer::new_zeroed_2mb_aligned(arena_huge_bytes, buckets_huge_bytes);
+        let mut bank_bases = [ReadOnlyBucketPtr(std::ptr::null()); MAX_BANKS];
+        for lv in 0..=max_bank {
+            bank_bases[lv] = ReadOnlyBucketPtr(unsafe {
+                base_ptr.add(bank_byte_offsets[lv]) as *const InlineZEntry
+            });
+        }
+        let buckets_base_ptr = bank_bases[0].0;
         let zover_base_ptr = unsafe { base_ptr.add(zover_offset) as *const InlineZEntry };
         let mpool_base_ptr = unsafe { base_ptr.add(mpool_offset) as *const MCardSlot };
         let tpool_base_ptr = unsafe { base_ptr.add(tpool_offset) as *const TListSlot };
@@ -2687,31 +2907,28 @@ impl SharedTBase {
         let zover_cap_u16 = zover_cap as u16;
         let mpool_cap_u16 = mpool_cap as u16;
         let tpool_cap_u16 = tpool_cap as u16;
-        let shard_mask = (buckets_len as u64) - 1;
+        let shard_mask = (init_buckets_len as u64) - 1;
+        let max_bank_u8 = max_bank as u8;
 
         let mut vec = Vec::with_capacity(n_shards);
         for i in 0..n_shards {
             let slot = unsafe {
                 ShardSlot::from_arena(
-                    buckets_base_ptr.add(i * buckets_len),
-                    buckets_len,
+                    i as u16,
+                    buckets_base_ptr.add(i * init_buckets_len),
+                    init_buckets_len,
+                    max_bank_u8,
                     zover_base_ptr.add(i * zover_cap),
                     zover_cap_u16,
                     mpool_base_ptr.add(i * mpool_cap),
                     mpool_cap_u16,
                     tpool_base_ptr.add(i * tpool_cap),
                     tpool_cap_u16,
-                    sz_elm,
+                    init_sz_elm,
                 )
             };
             vec.push(slot);
         }
-        let num_bucket_pages = buckets_bytes.div_ceil(HUGEPAGE_ALIGN).max(1);
-        let num_page_words = num_bucket_pages.div_ceil(64).max(1);
-        let page_bits: Box<[AtomicU64]> = (0..num_page_words)
-            .map(|_| AtomicU64::new(0))
-            .collect::<Vec<_>>()
-            .into_boxed_slice();
         let gens: Box<[AtomicU16]> = (0..n_shards)
             .map(|_| AtomicU16::new(0))
             .collect::<Vec<_>>()
@@ -2723,13 +2940,12 @@ impl SharedTBase {
 
         Self {
             shards: vec.into_boxed_slice(),
+            bank_bases,
             buckets_base: ReadOnlyBucketPtr(buckets_base_ptr),
-            buckets_shift,
-            bucket_page_shift,
+            buckets_shift: init_shift,
             shard_mask,
             n_shards,
             shard_idx_mask,
-            bucket_page_bits: page_bits,
             shard_gc_gens: gens,
             solved_bits: sbits,
             shard_gcs: AtomicU64::new(0),
@@ -2744,29 +2960,9 @@ impl SharedTBase {
         (((zkey >> 32) ^ (zkey >> 49)) as usize) & self.shard_idx_mask
     }
 
-    /// Returns shard `idx`, lazily faulting in its 2 MiB bucket HugePage with `FAULT_FLAG_WRITE`
-    /// on first access so Linux THP allocates a writable 2 MiB PMD directly instead of mapping
-    /// `huge_zero_pmd` on a read fault and splitting it (`thp_split_pmd`) on first write.
     #[inline(always)]
     fn shard_slot(&self, idx: usize) -> &ShardSlot {
-        let p = idx >> self.bucket_page_shift;
-        let w = unsafe { self.bucket_page_bits.get_unchecked(p >> 6) };
-        let bit = 1u64 << (p & 63);
-        if (w.load(Ordering::Acquire) & bit) == 0 {
-            self.touch_bucket_hugepage_write(p, w, bit);
-        }
         unsafe { self.shards.get_unchecked(idx) }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn touch_bucket_hugepage_write(&self, page_idx: usize, word: &AtomicU64, bit: u64) {
-        let entry_offset = page_idx << 16; // 65,536 * 32 B = 2 MiB
-        let ze = unsafe { &*self.buckets_base.0.add(entry_offset) };
-        // `black_box(0)` prevents LLVM `InstCombineAtomicRMW` from folding idempotent `fetch_or(0)`
-        // into an atomic load (which would fault in read-only `huge_zero_pmd` instead of a writable THP).
-        ze.w0.fetch_or(std::hint::black_box(0), Ordering::Relaxed);
-        word.fetch_or(bit, Ordering::Release);
     }
 
     #[inline(always)]
@@ -2794,11 +2990,11 @@ impl SharedTBase {
     pub fn clear(&self) {
         for (i, slot) in self.shards.iter().enumerate() {
             if slot.dirty.load(Ordering::Relaxed) {
+                let mut g = slot.lock_write();
                 slot.dirty.store(false, Ordering::Relaxed);
                 slot.has_prot.store(false, Ordering::Relaxed);
                 self.shard_gc_gens[i].store(0, Ordering::Relaxed);
-                let mut g = slot.lock_write();
-                slot.clear(g.meta());
+                slot.clear(g.meta(), self.bank_bases[0]);
             }
         }
         for w in self.solved_bits.iter() {
@@ -2841,20 +3037,24 @@ impl SharedTBase {
     pub fn prefetch(&self, zkey: u64) {
         #[cfg(target_arch = "x86_64")]
         unsafe {
-            let nz = norm_zkey(zkey);
             let idx = self.shard_idx(zkey);
-            let b = (nz & self.shard_mask) as usize;
-            let shard_ptr = self.shards.as_ptr().add(idx) as *const i8;
-            core::arch::x86_64::_mm_prefetch(shard_ptr, core::arch::x86_64::_MM_HINT_T0);
-            let bucket_offset = (idx << self.buckets_shift) | b;
+            let slot = self.shards.get_unchecked(idx);
             core::arch::x86_64::_mm_prefetch(
-                self.buckets_base.0.add(bucket_offset) as *const i8,
+                slot as *const ShardSlot as *const i8,
                 core::arch::x86_64::_MM_HINT_T0,
             );
+            if slot.dirty.load(Ordering::Relaxed) {
+                let nz = norm_zkey(zkey);
+                let b = (nz & slot.cur_mask()) as usize;
+                core::arch::x86_64::_mm_prefetch(
+                    slot.cur_buckets_ptr().add(b) as *const i8,
+                    core::arch::x86_64::_MM_HINT_T0,
+                );
+            }
         }
         #[cfg(not(target_arch = "x86_64"))]
         {
-            let _ = (zkey, self.buckets_base, self.buckets_shift);
+            let _ = zkey;
         }
     }
 
@@ -3104,10 +3304,10 @@ impl SharedTBase {
         } else {
             slot.lock_write()
         };
-        if !slot.dirty.load(Ordering::Relaxed) {
-            slot.dirty.store(true, Ordering::Relaxed);
-        }
         let meta = guard.meta();
+        if slot.can_grow_bank(meta) {
+            slot.grow_bank(meta, &self.bank_bases);
+        }
         if slot.needs_gc(meta) {
             let lv = slot.gc(meta, rpn);
             self.shard_gc_gens[idx].fetch_add(1, Ordering::Relaxed);
@@ -3115,6 +3315,9 @@ impl SharedTBase {
             self.gc_max_level.fetch_max(lv, Ordering::Relaxed);
         }
         slot.fumei_update(meta, ks, mv, tn, in_path);
+        if !slot.dirty.load(Ordering::Relaxed) {
+            slot.dirty.store(true, Ordering::Relaxed);
+        }
     }
 
     #[inline]
@@ -3154,14 +3357,11 @@ impl SharedTBase {
                 return;
             }
         }
-        if !slot.dirty.load(Ordering::Relaxed) {
-            slot.dirty.store(true, Ordering::Relaxed);
-        }
-        if flag && mv.tdata.pn == 0 && !slot.has_prot.load(Ordering::Relaxed) {
-            slot.has_prot.store(true, Ordering::Relaxed);
-        }
         let mut guard = slot.lock_write();
         let meta = guard.meta();
+        if slot.can_grow_bank(meta) {
+            slot.grow_bank(meta, &self.bank_bases);
+        }
         if slot.needs_gc(meta) {
             let lv = slot.gc(meta, rpn);
             self.shard_gc_gens[idx].fetch_add(1, Ordering::Relaxed);
@@ -3170,6 +3370,9 @@ impl SharedTBase {
         }
         if mv.tdata.pn == 0 {
             slot.tsumi_update(meta, ks, mv, tn, flag, force_sh);
+            if flag && !slot.has_prot.load(Ordering::Relaxed) {
+                slot.has_prot.store(true, Ordering::Relaxed);
+            }
             self.mark_solved_bit(ks.zkey);
         } else if mv.tdata.dn == 0 {
             slot.fudumi_update(meta, ks, mv, tn);
@@ -3177,17 +3380,20 @@ impl SharedTBase {
         } else {
             slot.fumei_update(meta, ks, mv, tn, in_path);
         }
+        if !slot.dirty.load(Ordering::Relaxed) {
+            slot.dirty.store(true, Ordering::Relaxed);
+        }
     }
 
     pub fn enter_current<'a>(&'a self, ks: &KeyState, cpn: u16, tn: Turn) -> CurrentGuard<'a> {
         let idx = self.shard_idx(ks.zkey);
         let slot = self.shard_slot(idx);
-        if !slot.dirty.load(Ordering::Relaxed) {
-            slot.dirty.store(true, Ordering::Relaxed);
-        }
         {
             let mut guard = slot.lock_write();
             slot.enter_current(guard.meta(), ks, cpn, tn);
+            if !slot.dirty.load(Ordering::Relaxed) {
+                slot.dirty.store(true, Ordering::Relaxed);
+            }
         }
         CurrentGuard {
             tbase: self,
@@ -3352,7 +3558,14 @@ mod tests {
         };
         let mut mv = MvItem::empty_root();
         tb.lookup(&ks, &mut mv, Turn::Sente);
-        assert_eq!(mv.tdata, TData { pn: 1, dn: 1, sh: 0 });
+        assert_eq!(
+            mv.tdata,
+            TData {
+                pn: 1,
+                dn: 1,
+                sh: 0
+            }
+        );
     }
 
     #[test]
@@ -3373,7 +3586,11 @@ mod tests {
                 count: 1,
             };
             let mut mv = MvItem::empty_root();
-            mv.tdata = TData { pn: 2, dn: 2, sh: 1 };
+            mv.tdata = TData {
+                pn: 2,
+                dn: 2,
+                sh: 1,
+            };
             tb.update(&ks, &mut mv, Turn::Sente);
         }
 
@@ -3399,7 +3616,11 @@ mod tests {
                     count: 4,
                 };
                 let mut mv = MvItem::empty_root();
-                mv.tdata = TData { pn: 12, dn: 12, sh: 1 };
+                mv.tdata = TData {
+                    pn: 12,
+                    dn: 12,
+                    sh: 1,
+                };
                 tb.update(&ks, &mut mv, Turn::Sente);
                 inserted_m += 1;
             }
@@ -3409,7 +3630,10 @@ mod tests {
         {
             let mut g = slot.lock_write();
             let meta = g.meta();
-            assert!(!slot.needs_gc(meta), "needs_gc must be false after mpool GC recovery");
+            assert!(
+                !slot.needs_gc(meta),
+                "needs_gc must be false after mpool GC recovery"
+            );
             assert!(slot.m_avail(meta) >= 8, "m_avail={}", slot.m_avail(meta));
             assert!(meta.gc_max_level < 64, "gc_max_level={}", meta.gc_max_level);
         }
@@ -3459,10 +3683,55 @@ mod tests {
             assert!(!slot.already_has_exact_unknown(&ks, td_diff, Turn::Sente));
         }
 
-        // Dynamic shard scaling check without allocating multi-GiB virtual arenas in CI.
+        // Fixed 8192 shards across all `hash_mb`, with elastic multi-bank bucket doubling.
         assert_eq!(SharedTBase::shard_count_for_hash_mb(16), 8192);
         assert_eq!(SharedTBase::shard_count_for_hash_mb(2048), 8192);
-        assert_eq!(SharedTBase::shard_count_for_hash_mb(4096), 16384);
-        assert_eq!(SharedTBase::shard_count_for_hash_mb(16384), 32768);
+        assert_eq!(SharedTBase::shard_count_for_hash_mb(4096), 8192);
+        assert_eq!(SharedTBase::shard_count_for_hash_mb(32768), 8192);
+    }
+
+    #[test]
+    fn test_elastic_multibank_growth_and_concurrent_reads() {
+        let tb = Arc::new(SharedTBase::new(256));
+        let base_zkey = 0x7777_8888_0000_0000u64;
+        let s_idx = tb.shard_idx(base_zkey);
+        let slot = tb.shard_slot(s_idx);
+        assert_eq!(slot.cur_mask(), 255); // Bank 0: 256 buckets
+
+        let mut handles = Vec::new();
+        for tid in 0..4usize {
+            let tb = Arc::clone(&tb);
+            handles.push(std::thread::spawn(move || {
+                for step in 0..1200u64 {
+                    let b_low = (step * 3 + (tid as u64)) & 0xFFFF;
+                    let zkey = base_zkey | b_low;
+                    let mk = MKey::new((step % 4) as u8, 0, 0, 0, 0, 0, 0);
+                    let ks = KeyState {
+                        zkey,
+                        mkey: [mk, MKey::EMPTY],
+                        turn: Turn::Sente,
+                        count: 2,
+                    };
+                    let mut mv = MvItem::empty_root();
+                    tb.lookup(&ks, &mut mv, Turn::Sente);
+                    mv.tdata = TData {
+                        pn: ((step % 15) as u16) + 1,
+                        dn: ((step % 11) as u16) + 1,
+                        sh: 1,
+                    };
+                    tb.update(&ks, &mut mv, Turn::Sente);
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        // Shard must have grown from Bank 0 (mask=255) to Bank 1 (mask=511) with zero GC!
+        assert_eq!(slot.cur_mask(), 511);
+        assert_eq!(tb.gc_num(), 0);
+
+        // Verify clear() resets shard back to Bank 0 (mask=255) cleanly.
+        tb.clear();
+        assert_eq!(slot.cur_mask(), 255);
     }
 }

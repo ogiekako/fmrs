@@ -845,14 +845,14 @@ impl Default for SearchConfig {
             search_level: 0,
             time_limit_secs: None,
             node_limit: None,
-            use_1ply_mate: false,
+            use_1ply_mate: true,
             use_ml_ordering: true,
             eps_pn_shift: 0,
             eps_dn_shift: 0,
             simple_mate: false,
             threads: 1,
             use_ni_cache: true,
-            use_cycle_skip: false,
+            use_cycle_skip: true,
         }
     }
 }

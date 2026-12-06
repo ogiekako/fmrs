@@ -56,7 +56,11 @@ fn reorder_at_key(list: &mut [MvItem], idx: usize, key: u64) {
         }
         unsafe {
             let item = std::ptr::read(list.as_ptr().add(idx));
-            std::ptr::copy(list.as_ptr().add(dst), list.as_mut_ptr().add(dst + 1), idx - dst);
+            std::ptr::copy(
+                list.as_ptr().add(dst),
+                list.as_mut_ptr().add(dst + 1),
+                idx - dst,
+            );
             std::ptr::write(list.as_mut_ptr().add(dst), item);
         }
     } else if idx + 1 < list.len() && key > list[idx + 1].sort_key {
@@ -67,7 +71,11 @@ fn reorder_at_key(list: &mut [MvItem], idx: usize, key: u64) {
         }
         unsafe {
             let item = std::ptr::read(list.as_ptr().add(idx));
-            std::ptr::copy(list.as_ptr().add(idx + 1), list.as_mut_ptr().add(idx), dst - idx);
+            std::ptr::copy(
+                list.as_ptr().add(idx + 1),
+                list.as_mut_ptr().add(idx),
+                dst - idx,
+            );
             std::ptr::write(list.as_mut_ptr().add(dst), item);
         }
     }
@@ -636,12 +644,20 @@ impl<'a, H> WorkerCtx<'a, H> {
         } else if tid < 8 {
             match tid {
                 1 => (if cfg_epn > 0 { cfg_epn } else { 4 }, tight_deep_epn, 3),
-                2 => (if cfg_epn > 0 { cfg_epn } else { 5 }, tight_deep_epn, base_edn),
+                2 => (
+                    if cfg_epn > 0 { cfg_epn } else { 5 },
+                    tight_deep_epn,
+                    base_edn,
+                ),
                 3 => (cfg_epn, base_deep_epn, 5),
                 4 => (cfg_epn, base_deep_epn, 3),
                 5 => (if cfg_epn > 0 { cfg_epn } else { 4 }, tight_deep_epn, 5),
                 6 => (if cfg_epn > 0 { cfg_epn } else { 5 }, tight_deep_epn, 3),
-                _ => (if cfg_epn > 0 { cfg_epn } else { 3 }, base_deep_epn, base_edn),
+                _ => (
+                    if cfg_epn > 0 { cfg_epn } else { 3 },
+                    base_deep_epn,
+                    base_edn,
+                ),
             }
         } else {
             // High-thread (`16T`..`48T`) portfolio diversification across `(tid & 7, band)`
@@ -982,7 +998,12 @@ impl<'a, H> WorkerCtx<'a, H> {
     }
 
     #[inline(always)]
-    fn lookup_ni_meta(&self, zkey: u64, att_cur: MKey, def_cur: MKey) -> Option<(NiFootprint, u16)> {
+    fn lookup_ni_meta(
+        &self,
+        zkey: u64,
+        att_cur: MKey,
+        def_cur: MKey,
+    ) -> Option<(NiFootprint, u16)> {
         self.local_meta
             .lookup(zkey, att_cur, def_cur)
             .or_else(|| self.shared.ni_cache.lookup_meta(zkey, att_cur, def_cur))
@@ -1361,12 +1382,7 @@ impl<'a, H> WorkerCtx<'a, H> {
                 };
                 let child_or = and_pos.move_forward(hm);
                 if let Some(c_idx) = self.extract_cert_or_rec_parallel::<P, SIMPLE>(
-                    &child_or,
-                    next_tr,
-                    tn,
-                    nodes,
-                    memo,
-                    visiting,
+                    &child_or, next_tr, tn, nodes, memo, visiting,
                 ) {
                     edges.push(CertEdge {
                         ev_mv: hm,
@@ -1533,7 +1549,7 @@ impl<'a, H> WorkerCtx<'a, H> {
                 continue;
             }
             let and_th = TData {
-                pn: PROOF_MAX - 1,
+                pn: INFINATE - 1,
                 dn: INFINATE - 1,
                 sh: th_tdata.sh.saturating_sub(1),
             };
@@ -1547,13 +1563,13 @@ impl<'a, H> WorkerCtx<'a, H> {
             }
 
             if cand_item.tdata.pn != 0 {
-                let and_tracked =
-                    if cur_tracked.is_some_and(|s| cand_mv.is_board_move() && cand_mv.prev_pos == s)
-                    {
-                        Some(cand_mv.dest() as u8)
-                    } else {
-                        cur_tracked
-                    };
+                let and_tracked = if cur_tracked
+                    .is_some_and(|s| cand_mv.is_board_move() && cand_mv.prev_pos == s)
+                {
+                    Some(cand_mv.dest() as u8)
+                } else {
+                    cur_tracked
+                };
                 let mut ev_list = self.acquire_list();
                 let (proof_flag, invalid_flag) = if SIMPLE {
                     and_pos.generate_evasion_simple_fast(&mut ev_list);
@@ -1611,7 +1627,7 @@ impl<'a, H> WorkerCtx<'a, H> {
                         };
                         let cpos = and_pos.move_forward(hm);
                         let cth = TData {
-                            pn: PROOF_MAX - 1,
+                            pn: INFINATE - 1,
                             dn: INFINATE - 1,
                             sh: and_th.sh.saturating_sub(1),
                         };
@@ -1757,7 +1773,7 @@ impl<'a, H> WorkerCtx<'a, H> {
         };
 
         let mut chosen_rollout: Option<(CycleDetection, Vec<(P, Vec<Move>)>, P)> = None;
-        for _attempt in 0..2 {
+        for _attempt in 0..3 {
             let det = {
                 let Some(ct) = self.cycle_tracker.as_mut() else {
                     return false;
@@ -1771,12 +1787,6 @@ impl<'a, H> WorkerCtx<'a, H> {
                     return false;
                 };
                 if d.sigma.len() < 16 && cur_nodes > 20_000 && spent * 10 > cur_nodes {
-                    return false;
-                }
-                // In default parallel mode (`!use_cycle_skip`), let `SharedNiCache` handle early
-                // Type II board translations (`shift != (0, 0)`, e.g. Microcosmos M1525) so scout
-                // fast-forwarding does not lock in a non-minimal cycle length before `2.5M` local nodes.
-                if !self.shared.config.use_cycle_skip && d.shift != (0, 0) && cur_nodes < 2_500_000 {
                     return false;
                 }
                 d
@@ -1820,7 +1830,7 @@ impl<'a, H> WorkerCtx<'a, H> {
 
         let tn = pos.turn();
         let base_budget = if l >= 40 {
-            36_000u64
+            48_000u64
         } else if l >= 16 {
             28_000u64
         } else {
@@ -1911,12 +1921,12 @@ impl<'a, H> WorkerCtx<'a, H> {
             while j + 1 < mvs.len() {
                 let or_mv = mvs[j];
                 let ev_mv = mvs[j + 1];
-                let tr_and =
-                    if tr_cur.is_some_and(|s| or_mv.is_board_move() && or_mv.prev_pos == s) {
-                        Some(or_mv.dest() as u8)
-                    } else {
-                        tr_cur
-                    };
+                let tr_and = if tr_cur.is_some_and(|s| or_mv.is_board_move() && or_mv.prev_pos == s)
+                {
+                    Some(or_mv.dest() as u8)
+                } else {
+                    tr_cur
+                };
                 let and_pos = cur.move_forward(or_mv);
                 let next_or = and_pos.move_forward(ev_mv);
                 tr_cur = if tr_and.is_some_and(|s| ev_mv.dest() == s as usize) {
@@ -1934,17 +1944,18 @@ impl<'a, H> WorkerCtx<'a, H> {
         }
 
         let backup_n0 = self.local_nodes;
-        let is_multi_long = proven_idx >= 1 && l >= 40;
+        let proven_plies = (proven_idx + 1) * l;
+        let is_multi_long = proven_plies >= 80;
         let template_side_budget: u64 = if is_multi_long {
             32_000
-        } else if proven_idx >= 1 {
+        } else if proven_idx >= 1 || proven_plies >= 40 {
             16_000
         } else {
             6_000
         };
         let max_backup_nodes: u64 = if is_multi_long {
             450_000
-        } else if proven_idx >= 1 {
+        } else if proven_idx >= 1 || proven_plies >= 40 {
             180_000
         } else {
             80_000
@@ -1997,7 +2008,7 @@ impl<'a, H> WorkerCtx<'a, H> {
                     && self.ni_try_lookup::<P, SIMPLE>(
                         and_pos,
                         TData {
-                            pn: PROOF_MAX - 1,
+                            pn: INFINATE - 1,
                             dn: INFINATE - 1,
                             sh: max_d.saturating_sub(and_pos.count() + 1),
                         },
@@ -2055,7 +2066,7 @@ impl<'a, H> WorkerCtx<'a, H> {
                         }
                         let cpos = and_pos.move_forward(hm);
                         let cth = TData {
-                            pn: PROOF_MAX - 1,
+                            pn: INFINATE - 1,
                             dn: INFINATE - 1,
                             sh: max_d.saturating_sub(cpos.count() + 1),
                         };
@@ -2072,8 +2083,7 @@ impl<'a, H> WorkerCtx<'a, H> {
                         }
 
                         let cap_tr = tr_and.is_some_and(|s| hm.dest() == s as usize);
-                        let mov_tr =
-                            tr_and.is_some_and(|s| hm.is_board_move() && hm.prev_pos == s);
+                        let mov_tr = tr_and.is_some_and(|s| hm.is_board_move() && hm.prev_pos == s);
                         let next_tr = if cap_tr {
                             None
                         } else if mov_tr {
@@ -2151,7 +2161,12 @@ impl<'a, H> WorkerCtx<'a, H> {
                         } else {
                             replay_miss_side_budget
                         };
-                        self.probe_or_bounded_local::<P, SIMPLE>(&cpos, cth, ev_item, stage1_budget);
+                        self.probe_or_bounded_local::<P, SIMPLE>(
+                            &cpos,
+                            cth,
+                            ev_item,
+                            stage1_budget,
+                        );
                         if c == active_top
                             && ev_item.tdata.pn > 0
                             && ev_item.tdata.dn > 0
@@ -2212,7 +2227,7 @@ impl<'a, H> WorkerCtx<'a, H> {
                             self.shared.tbase.lookup(&prev_ks, &mut prev_bitem, tn);
                             if prev_bitem.tdata.pn != 0 && prev_bitem.tdata.dn != 0 {
                                 let pbth = TData {
-                                    pn: PROOF_MAX - 1,
+                                    pn: INFINATE - 1,
                                     dn: INFINATE - 1,
                                     sh: max_d.saturating_sub(prev_bpos.count() + 1),
                                 };
@@ -2324,7 +2339,7 @@ impl<'a, H> WorkerCtx<'a, H> {
             }
         }
 
-        if !chain_intact && !refuted_cycle && !likely_escape && (active_top + 1) * l >= 16 {
+        if !chain_intact && !refuted_cycle && !likely_escape && proven_plies >= 16 {
             let mut reg_cnt = 0u64;
             for pairs in &step_data[..=active_top] {
                 for &(ref op, omv, _, _, _) in pairs {
@@ -2464,14 +2479,16 @@ impl<'a, H> WorkerCtx<'a, H> {
         let ks = pos.key_state();
         let entry_nodes = self.local_nodes;
 
-        if self.use_1ply
-            && pos.count() > 0
-            && th_tdata.pn <= 2
-            && th_tdata.sh >= 2
-            && self.try_1ply_mate_or::<P, SIMPLE>(pos, mvlist, tn, &ks)
-        {
-            return;
-        }
+        let checked_1ply_at_entry =
+            if self.use_1ply && pos.count() > 0 && !mvlist.search() && th_tdata.sh >= 2 {
+                if self.try_1ply_mate_or::<P, SIMPLE>(pos, mvlist, tn, &ks) {
+                    return;
+                }
+                mvlist.set_search(true);
+                true
+            } else {
+                false
+            };
 
         pos.generate_check_fast(list);
         self.bump_node();
@@ -2534,7 +2551,9 @@ impl<'a, H> WorkerCtx<'a, H> {
                 ks1 = ks2;
             }
             if self.in_make_tree {
-                self.shared.tbase.make_tree_lookup(&cur_cks, &mut list[i], tn);
+                self.shared
+                    .tbase
+                    .make_tree_lookup(&cur_cks, &mut list[i], tn);
             } else {
                 self.shared
                     .tbase
@@ -2588,7 +2607,10 @@ impl<'a, H> WorkerCtx<'a, H> {
         {
             let dn_val = (INFINATE - 1).min(max_dn.saturating_add((n - 1) as u16));
             if dn_val >= th_tdata.dn || min_pn >= th_tdata.pn || 1 >= th_tdata.sh {
-                if th_tdata.sh >= 2 && self.try_1ply_mate_or::<P, SIMPLE>(pos, mvlist, tn, &ks) {
+                if !checked_1ply_at_entry
+                    && th_tdata.sh >= 2
+                    && self.try_1ply_mate_or::<P, SIMPLE>(pos, mvlist, tn, &ks)
+                {
                     return;
                 }
                 mvlist.tdata = TData {
@@ -2597,9 +2619,13 @@ impl<'a, H> WorkerCtx<'a, H> {
                     sh: 1,
                 };
                 mvlist.set_inc(false);
-                self.shared
-                    .tbase
-                    .update_leaf_hint(&ks, mvlist, tn, |z, m| self.path.has_exact(z, m), self.tid > 0);
+                self.shared.tbase.update_leaf_hint(
+                    &ks,
+                    mvlist,
+                    tn,
+                    |z, m| self.path.has_exact(z, m),
+                    self.tid > 0,
+                );
                 return;
             }
         }
@@ -2669,7 +2695,10 @@ impl<'a, H> WorkerCtx<'a, H> {
                 && self.tid == 0
                 && self.shared.tbase.root_pn.load(Ordering::Relaxed) != mvlist.tdata.pn
             {
-                self.shared.tbase.root_pn.store(mvlist.tdata.pn, Ordering::Relaxed);
+                self.shared
+                    .tbase
+                    .root_pn
+                    .store(mvlist.tdata.pn, Ordering::Relaxed);
             }
             let (dn_val, dcnt) = if pos.count() > 0 {
                 disproof_number(list)
@@ -2694,7 +2723,8 @@ impl<'a, H> WorkerCtx<'a, H> {
                 || mvlist.tdata.dn >= th_tdata.dn
                 || mvlist.tdata.sh >= th_tdata.sh
             {
-                if !expanded_any
+                if !checked_1ply_at_entry
+                    && !expanded_any
                     && pos.count() > 0
                     && mvlist.tdata.pn > 0
                     && mvlist.tdata.dn > 0
@@ -2886,7 +2916,11 @@ impl<'a, H> WorkerCtx<'a, H> {
                     let boosted = s1.saturating_mul(2).max(s1.saturating_add(4));
                     boosted.max(tpn_best.saturating_add(1)).min(INFINATE)
                 } else if !list[best_i].search() {
-                    if deep_corridor { 2 } else { 1 }
+                    if deep_corridor {
+                        2
+                    } else {
+                        1
+                    }
                 } else {
                     let raw_next = if best_i + 1 < list.len() {
                         list[best_i + 1].tdata.pn
@@ -2941,7 +2975,7 @@ impl<'a, H> WorkerCtx<'a, H> {
             };
 
             mvlist.tdata = c_threshold;
-            if c_threshold.pn < PROOF_MAX - 1 && c_threshold.pn > self.local_max_thpn {
+            if c_threshold.pn < INFINATE - 1 && c_threshold.pn > self.local_max_thpn {
                 self.local_max_thpn = c_threshold.pn;
             }
             list[best_idx].set_search(true);
@@ -2997,8 +3031,14 @@ impl<'a, H> WorkerCtx<'a, H> {
 
             let sub_nodes = self.local_nodes.saturating_sub(nodes_before);
             if H::HAS_ONLINE_LEARNING && best_idx == 0 {
-                self.heuristic
-                    .on_or_step(pos, mvlist.head_move(), list, old_pn0, old_dn0, sub_nodes);
+                self.heuristic.on_or_step(
+                    pos,
+                    mvlist.head_move(),
+                    list,
+                    old_pn0,
+                    old_dn0,
+                    sub_nodes,
+                );
             }
 
             if SIMPLE && list[best_idx].tdata.pn == 0 {
@@ -3017,7 +3057,10 @@ impl<'a, H> WorkerCtx<'a, H> {
             }
 
             // If another thread already solved this node while we were in `best_idx`, take it safely!
-            if is_multi && sub_nodes >= 16 && pos.count() > 0 && self.shared.tbase.is_terminal(&ks, tn)
+            if is_multi
+                && sub_nodes >= 16
+                && pos.count() > 0
+                && self.shared.tbase.is_terminal(&ks, tn)
             {
                 let mut tmp = mvlist.clone();
                 self.shared.tbase.lookup(&ks, &mut tmp, tn);
@@ -3147,7 +3190,9 @@ impl<'a, H> WorkerCtx<'a, H> {
             }
             let child_ks = pos.key_forward_item(&list[i]);
             if self.in_make_tree {
-                self.shared.tbase.make_tree_lookup(&child_ks, &mut list[i], tn);
+                self.shared
+                    .tbase
+                    .make_tree_lookup(&child_ks, &mut list[i], tn);
             } else {
                 self.shared
                     .tbase
@@ -3205,9 +3250,13 @@ impl<'a, H> WorkerCtx<'a, H> {
                     dn: 1,
                     sh: 1,
                 };
-                self.shared
-                    .tbase
-                    .update_leaf_hint(&ks, mvlist, tn, |z, m| self.path.has_exact(z, m), self.tid > 0);
+                self.shared.tbase.update_leaf_hint(
+                    &ks,
+                    mvlist,
+                    tn,
+                    |z, m| self.path.has_exact(z, m),
+                    self.tid > 0,
+                );
                 return;
             }
         }
@@ -3318,12 +3367,13 @@ impl<'a, H> WorkerCtx<'a, H> {
                         proof_koma_and_simple(pos, mvlist, list);
                     } else if proof_flag {
                         let enemy_mkey = pos.mkey(pos.turn().flip());
-                        mvlist.mkey = crate::futsuu::futsuu_kernel::futile_drop_proof_koma(enemy_mkey);
+                        mvlist.mkey =
+                            crate::futsuu::futsuu_kernel::futile_drop_proof_koma(enemy_mkey);
                         mvlist.set_inc(list[0].inc());
                         mvlist.set_hinc(list[0].inc());
-                        mvlist.nouse = list[0]
-                            .nouse
-                            .saturating_add(enemy_mkey.total().saturating_sub(list[0].mkey.total()));
+                        mvlist.nouse = list[0].nouse.saturating_add(
+                            enemy_mkey.total().saturating_sub(list[0].mkey.total()),
+                        );
                         mvlist.nouse2 = mvlist.nouse;
                     } else {
                         proof_koma_and(pos, mvlist, list);
@@ -3509,8 +3559,14 @@ impl<'a, H> WorkerCtx<'a, H> {
 
             let sub_nodes = self.local_nodes.saturating_sub(nodes_before);
             if H::HAS_ONLINE_LEARNING && best_idx == 0 {
-                self.heuristic
-                    .on_and_step(pos, mvlist.head_move(), list, old_pn0, old_dn0, sub_nodes);
+                self.heuristic.on_and_step(
+                    pos,
+                    mvlist.head_move(),
+                    list,
+                    old_pn0,
+                    old_dn0,
+                    sub_nodes,
+                );
             }
 
             if SIMPLE && list[best_idx].tdata.dn == 0 {
@@ -4155,7 +4211,9 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                             for (i, item) in list.iter_mut().enumerate() {
                                 let child_ks = pos.key_forward_item(item);
                                 tbase.make_tree_lookup(&child_ks, item, tn);
-                                if item.tdata.pn == 0 && !item.inc() && item.tdata.sh < min_proven_sh
+                                if item.tdata.pn == 0
+                                    && !item.inc()
+                                    && item.tdata.sh < min_proven_sh
                                 {
                                     min_proven_sh = item.tdata.sh;
                                     best_proven_idx = Some(i);
@@ -4200,8 +4258,8 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                                             local_tt: Some(&mut w.local_tt),
                                             hs_depth: 0,
                                         };
-                                        let _ =
-                                            and_pos.generate_evasion_with(&mut oracle, &mut ev_list);
+                                        let _ = and_pos
+                                            .generate_evasion_with(&mut oracle, &mut ev_list);
                                     }
                                     w.bump_node();
 
@@ -4363,7 +4421,8 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
 
         let enemy_ou = pos.enemy_ou();
         let n = list.len();
-        let th_probe_pn = (self.tbase.gc_max_level() + MAKE_TREE_PN_PLUS).max(self.config.mt_min_pn);
+        let th_probe_pn =
+            (self.tbase.gc_max_level() + MAKE_TREE_PN_PLUS).max(self.config.mt_min_pn);
         let mut th_probe_sh = TSUME_MAX_DEPTH.saturating_sub(pos.count() + 1);
 
         let mut min_proven_sh = u16::MAX;
@@ -4969,7 +5028,10 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                             continue;
                         }
                         let child_ks = pos.key_forward_item(item);
-                        if self.mt_stack.contains_key(&(child_ks.zkey, child_ks.mkey_for(tn))) {
+                        if self
+                            .mt_stack
+                            .contains_key(&(child_ks.zkey, child_ks.mkey_for(tn)))
+                        {
                             continue;
                         }
                         self.tbase.make_tree_lookup(&child_ks, item, tn);
@@ -4998,10 +5060,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                 let mut walk_sh = cand_e.sh;
                 let mut cur_or_mv = cand_e.best_mv;
                 for step in 1..=8usize {
-                    if rem_bits == 0
-                        || walk_sh <= 3
-                        || cur_or_mv == Move::default()
-                        || self.suspend
+                    if rem_bits == 0 || walk_sh <= 3 || cur_or_mv == Move::default() || self.suspend
                     {
                         break;
                     }
@@ -5098,7 +5157,8 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                 return (NO_CU, true, None);
             }
             if forbid_now != 0 {
-                self.simple_dag.mark_forbidden(ks.zkey, cand_idx, forbid_now);
+                self.simple_dag
+                    .mark_forbidden(ks.zkey, cand_idx, forbid_now);
             }
         }
 
@@ -5136,7 +5196,12 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                 if anc_dep >= my_depth || item.tdata.pn != 0 {
                     item.tdata.pn = INFINATE - 1;
                 }
-            } else if lo > 0 && self.simple_dag.lookup_ub(child_ks.zkey, c_att, lo - 1).is_some() {
+            } else if lo > 0
+                && self
+                    .simple_dag
+                    .lookup_ub(child_ks.zkey, c_att, lo - 1)
+                    .is_some()
+            {
                 let ub_e = self
                     .simple_dag
                     .lookup_ub(child_ks.zkey, c_att, lo - 1)
@@ -5337,7 +5402,9 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
             if best_sh >= 2 && !probed_short {
                 probed_short = true;
                 if let Some(m1) = pos.find_1ply_mate_simple() {
-                    if let Some(idx) = list.iter().position(|it| it.head_move() == m1.mv && !it.cu())
+                    if let Some(idx) = list
+                        .iter()
+                        .position(|it| it.head_move() == m1.mv && !it.cu())
                     {
                         fallback_best = Some(list[0].clone());
                         list.swap(0, idx);
@@ -5434,7 +5501,11 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
             min_anc_dep
         };
         if anc_dep < my_depth {
-            return (anc_dep, is_exact, Some((win_mv, win_child_mkey, win_child_sh)));
+            return (
+                anc_dep,
+                is_exact,
+                Some((win_mv, win_child_mkey, win_child_sh)),
+            );
         }
 
         self.simple_dag.insert(
@@ -5443,7 +5514,11 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                 sh: mvlist.tdata.sh,
                 best_mv: win_mv,
                 mkey: mvlist.mkey,
-                def_need: if is_exact { mvlist.def_need } else { MKey::EMPTY },
+                def_need: if is_exact {
+                    mvlist.def_need
+                } else {
+                    MKey::EMPTY
+                },
                 safe_spare_mask: if is_exact {
                     compute_spare_mask(att_mkey, mvlist.mkey)
                 } else {
@@ -5458,7 +5533,11 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
         if is_exact {
             self.tbase.make_tree_simple_update(&ks, mvlist, tn);
         }
-        (NO_CU, is_exact, Some((win_mv, win_child_mkey, win_child_sh)))
+        (
+            NO_CU,
+            is_exact,
+            Some((win_mv, win_child_mkey, win_child_sh)),
+        )
     }
 
     fn make_tree_simple_and_inner<P: PositionBackend>(
@@ -5532,7 +5611,10 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                         return (NO_CU, false);
                     }
                     if !best_item.cu() && best_item.tdata.pn == 0 {
-                        if sub_exact && best_item.tdata.sh.saturating_add(1) >= cand_e.sh && sub_dep >= my_dep {
+                        if sub_exact
+                            && best_item.tdata.sh.saturating_add(1) >= cand_e.sh
+                            && sub_dep >= my_dep
+                        {
                             self.simple_dag.mark_safe(ks.zkey, cand_idx, new_bits);
                             cand_e.apply_to(mvlist, att_mkey, def_mkey);
                             return (NO_CU, true);
@@ -5815,7 +5897,11 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
         }
     }
 
-    fn extract_pv_from_simple_dag<P: PositionBackend>(&self, root: &P, target_sh: u16) -> Vec<Move> {
+    fn extract_pv_from_simple_dag<P: PositionBackend>(
+        &self,
+        root: &P,
+        target_sh: u16,
+    ) -> Vec<Move> {
         let mut pv = Vec::new();
         let mut seen = HashSet::new();
         let mut pos = root.clone();
@@ -5996,7 +6082,8 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                         hits_cycle = true;
                         break;
                     }
-                    self.tbase.make_tree_lookup(&child_ks, &mut list[i], root_tn);
+                    self.tbase
+                        .make_tree_lookup(&child_ks, &mut list[i], root_tn);
                     if let Some(tail) = list[i].take_tail() {
                         list.insert(i + 1, split_tail_item(&pos, tail));
                     }
@@ -6016,7 +6103,8 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                     }
                     break;
                 }
-                if !list.iter().any(|it| it.tdata.pn == 0) {
+                if list.iter().any(|it| it.tdata.pn != 0) && !list.iter().any(|it| it.tdata.dn == 0)
+                {
                     let saved_susp = self.suspend;
                     self.suspend = false;
                     for item in &mut list {
@@ -6027,8 +6115,8 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                                 dn: INFINATE - 1,
                                 sh: TSUME_MAX_DEPTH.saturating_sub(pos.count() + 1),
                             };
-                            self.probe_or_inner::<P, false>(&child, th, item, true);
-                            if item.tdata.pn == 0 {
+                            self.probe_or::<P, false>(&child, th, item);
+                            if item.tdata.dn == 0 || self.suspend {
                                 break;
                             }
                         }
@@ -6036,7 +6124,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                     self.suspend = saved_susp;
                 }
                 sort_and(&mut list);
-                if list[0].tdata.pn != 0 {
+                if list.iter().any(|it| it.tdata.pn != 0) {
                     if backtracks < 2048 {
                         if let Some((p_pos, p_len, p_or, p_and, bad_mv)) = or_hist.pop() {
                             backtracks += 1;
@@ -6210,7 +6298,8 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                         hits_cycle = true;
                         break;
                     }
-                    self.tbase.make_tree_lookup(&child_ks, &mut list[i], root_tn);
+                    self.tbase
+                        .make_tree_lookup(&child_ks, &mut list[i], root_tn);
                     if let Some(tail) = list[i].take_tail() {
                         list.insert(i + 1, split_tail_item(&pos, tail));
                     }
@@ -6386,14 +6475,20 @@ impl ParallelEngine {
         let start = Instant::now();
         let symmetry = root.symmetry_check();
 
-        let th_tdata = TData {
+        let max_sh = if config.simple_mate {
+            SIMPLE_MAX_DEPTH
+        } else {
+            TSUME_MAX_DEPTH
+        };
+        let th_warmup = TData {
             pn: (PROOF_MAX - 1).min(max_pn_cap),
             dn: INFINATE - 1,
-            sh: if config.simple_mate {
-                SIMPLE_MAX_DEPTH
-            } else {
-                TSUME_MAX_DEPTH
-            },
+            sh: max_sh,
+        };
+        let th_tdata = TData {
+            pn: max_pn_cap,
+            dn: INFINATE - 1,
+            sh: max_sh,
         };
 
         let shared = SharedRunState::new(
@@ -6410,7 +6505,7 @@ impl ParallelEngine {
         .with_hooks(self.abort_flag.clone(), self.progress_cb.clone());
 
         // Stage 1: Fast 2,048-node sequential warmup on caller thread (solves <0.5 ms problems
-        // with zero thread-wakeup overhead, zero heap allocations, and seeds top-of-tree bounds!).
+        // and tiny perpetual-check / cycle-escape NoMates with zero thread-wakeup overhead!).
         let mut root_mv = MvItem::empty_root();
         let warmup_cap = match config.node_limit {
             Some(nl) => WARMUP_NODES.min(nl),
@@ -6425,14 +6520,35 @@ impl ParallelEngine {
             let mut w0 =
                 WorkerCtx::from_raw::<P>(0, &shared, caller_h, caller_raw, Some(warmup_cap), false);
             if config.simple_mate {
-                w0.bn_search_or::<P, true>(root, th_tdata, &mut root_mv);
+                w0.bn_search_or::<P, true>(root, th_warmup, &mut root_mv);
             } else {
-                w0.bn_search_or::<P, false>(root, th_tdata, &mut root_mv);
+                w0.bn_search_or::<P, false>(root, th_warmup, &mut root_mv);
             }
             w0.flush_stats();
+            let w0_abort = w0.abort;
+            let (r_back, h_back) = w0.into_raw();
+            caller_raw = r_back;
+            caller_h = h_back;
 
-            if !w0.abort && (root_mv.tdata.pn == 0 || root_mv.tdata.dn == 0) {
+            if !w0_abort && (root_mv.tdata.pn == 0 || root_mv.tdata.dn == 0) {
                 *shared.winner_root.lock().unwrap() = Some(root_mv.clone());
+                shared.abort_bn.store(true, Ordering::Release);
+            } else if !w0_abort
+                && root_mv.tdata.pn >= th_warmup.pn
+                && !shared.suspended.load(Ordering::Relaxed)
+                && crate::futsuu::proof::verify_coinductive_nomate(
+                    root,
+                    |ks, tn| {
+                        let mut tmp = MvItem::empty_root();
+                        self.tbase.lookup(ks, &mut tmp, tn);
+                        tmp.tdata
+                    },
+                    1024,
+                )
+            {
+                let mut done_mv = MvItem::empty_root();
+                done_mv.tdata = TData::FUDUMI;
+                *shared.winner_root.lock().unwrap() = Some(done_mv);
                 shared.abort_bn.store(true, Ordering::Release);
             } else if let Some(nl) = config.node_limit {
                 if shared.global_nodes.load(Ordering::Relaxed) >= nl {
@@ -6440,12 +6556,9 @@ impl ParallelEngine {
                     shared.abort_bn.store(true, Ordering::Release);
                 }
             }
-            let (r_back, h_back) = w0.into_raw();
-            caller_raw = r_back;
-            caller_h = h_back;
         }
 
-        // Stage 2: Full parallel broadcast across all `N` threads if not yet solved!
+        // Stage 2: Single uninterrupted parallel broadcast across all `N` threads up to `max_pn_cap`.
         if !shared.abort_bn.load(Ordering::Acquire) {
             let scratches = &self.scratches;
             self.pool.broadcast(|bctx| {
@@ -6479,92 +6592,6 @@ impl ParallelEngine {
                 let (raw_back, _) = w.into_raw();
                 scratches.checkin(tid, raw_back);
             });
-        }
-
-        // Sound coinductive disproof verification before unbounded-pn continuation:
-        // solves finite perpetual-check / cycle-escape NoMates immediately after Pass 1.
-        if !shared.suspended.load(Ordering::Acquire) {
-            let undecided_pass1 = {
-                let guard = shared.winner_root.lock().unwrap();
-                guard
-                    .as_ref()
-                    .is_none_or(|r| r.tdata.pn != 0 && r.tdata.dn != 0)
-            };
-            let aborted_pass1 = self
-                .abort_flag
-                .as_ref()
-                .is_some_and(|f| f.load(Ordering::Relaxed));
-            if undecided_pass1
-                && !aborted_pass1
-                && crate::futsuu::proof::verify_coinductive_nomate(
-                    root,
-                    |ks, tn| {
-                        let mut tmp = MvItem::empty_root();
-                        self.tbase.lookup(ks, &mut tmp, tn);
-                        tmp.tdata
-                    },
-                    4096,
-                )
-            {
-                let mut done_mv = MvItem::empty_root();
-                done_mv.tdata = TData::FUDUMI;
-                *shared.winner_root.lock().unwrap() = Some(done_mv);
-            }
-        }
-
-        // Unbounded-pn continuation pass in the warm SharedTBase if Pass 1 stopped at `PROOF_MAX - 1`.
-        if max_pn_cap > PROOF_MAX - 1 && !shared.suspended.load(Ordering::Acquire) {
-            let need_ext = {
-                let guard = shared.winner_root.lock().unwrap();
-                guard
-                    .as_ref()
-                    .is_none_or(|r| r.tdata.pn != 0 && r.tdata.dn != 0)
-            };
-            let ext_aborted = self
-                .abort_flag
-                .as_ref()
-                .is_some_and(|f| f.load(Ordering::Relaxed));
-            if need_ext && !ext_aborted {
-                *shared.winner_root.lock().unwrap() = None;
-                shared.abort_bn.store(false, Ordering::Release);
-                let th_ext = TData {
-                    pn: max_pn_cap,
-                    dn: INFINATE - 1,
-                    sh: th_tdata.sh,
-                };
-                let scratches = &self.scratches;
-                self.pool.broadcast(|bctx| {
-                    let tid = bctx.index();
-                    let raw = scratches.checkout(tid, epoch);
-                    let mut h = make_heuristic(tid);
-                    if H::HAS_ONLINE_LEARNING {
-                        h.reset_for_root(root);
-                    }
-                    let mut w = WorkerCtx::from_raw::<P>(tid, &shared, h, raw, None, false);
-                    let mut local_root = MvItem::empty_root();
-                    if config.simple_mate {
-                        w.bn_search_or::<P, true>(root, th_ext, &mut local_root);
-                    } else {
-                        w.bn_search_or::<P, false>(root, th_ext, &mut local_root);
-                    }
-                    w.flush_stats();
-
-                    if !w.abort
-                        && w.unwind_target.is_none()
-                        && (local_root.tdata.pn == 0
-                            || local_root.tdata.dn == 0
-                            || local_root.tdata.pn >= th_ext.pn)
-                    {
-                        let mut guard = shared.winner_root.lock().unwrap();
-                        if guard.is_none() {
-                            *guard = Some(local_root);
-                        }
-                        shared.abort_bn.store(true, Ordering::Release);
-                    }
-                    let (raw_back, _) = w.into_raw();
-                    scratches.checkin(tid, raw_back);
-                });
-            }
         }
 
         let bn_nodes = shared.global_nodes.load(Ordering::Relaxed);
@@ -6669,8 +6696,7 @@ impl ParallelEngine {
 
         let pv_cfg = if mate == Some(true) {
             let mut c = config.clone();
-            c.use_ni_cache = false;
-            c.node_limit = Some(post.nodes.saturating_add(20_000_000));
+            c.node_limit = Some(post.nodes.saturating_add(10_000_000));
             Some(c)
         } else {
             None
@@ -6723,7 +6749,11 @@ impl ParallelEngine {
                     mvlist.tdata.sh = rem_eff[0];
                     post.redundant = eff_unused > 0;
                 }
-                if mate == Some(true) { p } else { Vec::new() }
+                if mate == Some(true) {
+                    p
+                } else {
+                    Vec::new()
+                }
             }
         } else {
             Vec::new()

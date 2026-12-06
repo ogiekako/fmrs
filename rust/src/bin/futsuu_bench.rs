@@ -38,6 +38,9 @@ fn main() {
     let mut threads = 1usize;
     let mut timeout_secs = 30.0f64;
     let mut custom_sfen: Option<String> = None;
+    let mut use_cycle_skip: Option<bool> = None;
+    let mut use_1ply_mate: Option<bool> = None;
+    let mut show_stats = false;
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -59,22 +62,53 @@ fn main() {
                 i += 1;
                 custom_sfen = Some(args[i].clone());
             }
+            "--cycle-skip" => {
+                use_cycle_skip = Some(true);
+            }
+            "--no-cycle-skip" => {
+                use_cycle_skip = Some(false);
+            }
+            "--1ply" => {
+                use_1ply_mate = Some(true);
+            }
+            "--no-1ply" => {
+                use_1ply_mate = Some(false);
+            }
+            "--stats" => {
+                show_stats = true;
+            }
             other => panic!("unknown arg: {other}"),
         }
         i += 1;
     }
 
-    let mut solver = Solver::new(SearchConfig {
+    let mut cfg = SearchConfig {
         hash_mb,
         threads,
         time_limit_secs: Some(timeout_secs),
         use_ml_ordering: true,
         ..Default::default()
-    });
+    };
+    if let Some(cs) = use_cycle_skip {
+        cfg.use_cycle_skip = cs;
+    }
+    if let Some(m1) = use_1ply_mate {
+        cfg.use_1ply_mate = m1;
+    }
+    let mut solver = Solver::new(cfg);
 
     if let Some(sfen) = custom_sfen {
         let root = FmrsPos::from_sfen(&sfen).expect("invalid sfen");
         let res = solver.solve(&root);
+        if show_stats {
+            eprintln!(
+                "stats: gc_num={} gc_max={} root_pn={} cycle={:?}",
+                res.gc_num,
+                res.gc_max_level,
+                res.root_pn,
+                solver.cycle_stats()
+            );
+        }
         println!(
             "custom               mate={:<11} steps={:<4} pv_len={:<4} nodes={:<10} bn_nodes={:<10} bn_secs={:.3}s mt_secs={:.3}s total={:.3}s",
             format!("{:?}", res.mate),

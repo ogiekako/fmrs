@@ -25,9 +25,9 @@ use crate::futsuu::types::{is_gote_koma, sq_file, sq_rank, MKey, Move, Turn, GOU
 
 pub const MIN_CYCLE_LEN: usize = 8;
 pub const MAX_CYCLE_LEN: usize = 420;
-pub const MAX_ROLLOUT_CYCLES: usize = 10;
-pub const MAX_HAND_EXCHANGE_ROLLOUT_CYCLES: usize = 10;
-pub const MAX_TYPE1_ROLLOUT_CYCLES: usize = 3;
+pub const MAX_ROLLOUT_CYCLES: usize = 18;
+pub const MAX_HAND_EXCHANGE_ROLLOUT_CYCLES: usize = 18;
+pub const MAX_TYPE1_ROLLOUT_CYCLES: usize = 18;
 pub const MAX_CERT_NODES: usize = 512;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -952,7 +952,7 @@ pub fn rollout_corridor<P: PositionBackend>(
     let max_k = match det.kind {
         CycleKind::Type1Monotone => MAX_TYPE1_ROLLOUT_CYCLES,
         CycleKind::Type3HandExchange => MAX_HAND_EXCHANGE_ROLLOUT_CYCLES,
-        CycleKind::Type3ConveyorPeel { .. } | CycleKind::Type3StaticPeel => 6,
+        CycleKind::Type3ConveyorPeel { .. } | CycleKind::Type3StaticPeel => MAX_ROLLOUT_CYCLES,
         CycleKind::Type3RayPeel { .. } | CycleKind::Type2Translate => MAX_ROLLOUT_CYCLES,
     };
 
