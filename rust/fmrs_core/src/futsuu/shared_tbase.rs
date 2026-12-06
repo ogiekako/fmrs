@@ -18,15 +18,13 @@ use smallvec::SmallVec;
 use crate::futsuu::futsuu_kernel::{
     ancestor_dominates_cycle, card_dominates_for_mate, card_dominates_for_nomate,
 };
+use crate::futsuu::solver::{SUM_DN_MAX_DEPTH, SUM_PN_MAX_DEPTH};
 use crate::futsuu::types::{
     KeyState, MKey, MKeyCmp, MvItem, TData, Turn, ALL_DEPTH, GC_DELETE_OFFSET, GC_DELETE_RATE,
     GC_TSUMI_RATE, INFINATE,
 };
 
 const NONE16: u16 = u16::MAX;
-
-const CUR_SH_BIT: u16 = 0x8000;
-const SH_VAL_MASK: u16 = 0x7FFF;
 const NOUSE_MASK: u8 = 0x3F;
 const MC_HINC: u8 = 0x40;
 const MC_PROTECT: u8 = 0x80;
@@ -41,6 +39,38 @@ const SOLVED_BIT_MASK: usize = (SOLVED_WORDS * 64) - 1;
 #[inline(always)]
 fn norm_zkey(zkey: u64) -> u64 {
     zkey | u64::from(zkey == 0)
+}
+
+#[inline(always)]
+fn same_pn_regime(target_dp: i16, src_dp: i16) -> bool {
+    SUM_PN_MAX_DEPTH == 0
+        || target_dp < (SUM_PN_MAX_DEPTH as i16)
+        || src_dp >= (SUM_PN_MAX_DEPTH as i16)
+}
+
+#[inline(always)]
+fn same_dn_regime(target_dp: i16, src_dp: i16) -> bool {
+    SUM_DN_MAX_DEPTH == 0
+        || target_dp < (SUM_DN_MAX_DEPTH as i16)
+        || src_dp >= (SUM_DN_MAX_DEPTH as i16)
+}
+
+#[inline(always)]
+fn valid_dom_pn(target_dp: i16, src_dp: i16, pn: u32) -> bool {
+    pn < INFINATE - 2
+        && src_dp >= 0
+        && src_dp <= target_dp.saturating_add(64)
+        && src_dp < 1850
+        && same_pn_regime(target_dp, src_dp)
+}
+
+#[inline(always)]
+fn valid_dom_dn(target_dp: i16, src_dp: i16, dn: u32) -> bool {
+    dn < INFINATE - 2
+        && src_dp >= 0
+        && src_dp <= target_dp.saturating_add(64)
+        && src_dp < 1850
+        && same_dn_regime(target_dp, src_dp)
 }
 
 #[inline(always)]
@@ -65,25 +95,21 @@ fn unpack_w1(w1: u64) -> (MKey, u8, bool, bool) {
 
 #[inline(always)]
 fn pack_w2(td: TData, dp: i16, cur: bool) -> u64 {
-    let sh_f = (td.sh & SH_VAL_MASK) | if cur { CUR_SH_BIT } else { 0 };
-    (td.pn as u64) | ((td.dn as u64) << 16) | ((sh_f as u64) << 32) | (((dp as u16) as u64) << 48)
+    let pn = (td.pn.min(INFINATE)) as u64;
+    let dn = (td.dn.min(INFINATE)) as u64;
+    let sh = (td.sh.min(0x1FFF)) as u64;
+    let dp_enc = ((dp.clamp(-1, 4094) + 1) as u64) & 0xFFF;
+    pn | (dn << 19) | (sh << 38) | (u64::from(cur) << 51) | (dp_enc << 52)
 }
 
 #[inline(always)]
 fn unpack_w2(w2: u64) -> (TData, i16, bool) {
-    let pn = (w2 & 0xFFFF) as u16;
-    let dn = ((w2 >> 16) & 0xFFFF) as u16;
-    let sh_f = ((w2 >> 32) & 0xFFFF) as u16;
-    let dp = ((w2 >> 48) & 0xFFFF) as i16;
-    (
-        TData {
-            pn,
-            dn,
-            sh: sh_f & SH_VAL_MASK,
-        },
-        dp,
-        (sh_f & CUR_SH_BIT) != 0,
-    )
+    let pn = (w2 & 0x7_FFFF) as u32;
+    let dn = ((w2 >> 19) & 0x7_FFFF) as u32;
+    let sh = ((w2 >> 38) & 0x1FFF) as u16;
+    let cur = ((w2 >> 51) & 1) != 0;
+    let dp = (((w2 >> 52) & 0xFFF) as i16) - 1;
+    (TData { pn, dn, sh }, dp, cur)
 }
 
 #[inline(always)]
@@ -262,7 +288,7 @@ struct ShardWriterMeta {
     used_buckets: Vec<u16>,
     prot_buckets: Vec<u16>,
     cur_counts: Vec<(u64, MKey, u16)>,
-    gc_max_level: u16,
+    gc_max_level: u32,
     zlen: u16,
     mlen: u16,
     tlen: u16,
@@ -366,8 +392,8 @@ impl<'a> Drop for WriteGuard<'a> {
 #[derive(Copy, Clone)]
 enum LookupResult {
     Miss {
-        pn: u16,
-        dn: u16,
+        pn: u32,
+        dn: u32,
     },
     Hit {
         tdata: TData,
@@ -386,6 +412,7 @@ enum LookupResult {
 impl LookupResult {
     #[inline(always)]
     fn apply(self, mv: &mut MvItem) {
+        mv.clear_rep();
         match self {
             LookupResult::Miss { pn, dn } => {
                 mv.tdata = TData { pn, dn, sh: 0 };
@@ -752,13 +779,14 @@ impl ShardSlot {
             return self.eval_single_card(head_card, mkey, ks.count as i16, flag);
         }
 
+        let target_dp = ks.count as i16;
         let mut super_tsumi: Option<CardSnap> = None;
         let mut infer_fudumi: Option<CardSnap> = None;
         let mut equal_tsumi: Option<CardSnap> = None;
         let mut equal_fudumi: Option<CardSnap> = None;
         let mut equal_unknown: Option<CardSnap> = None;
-        let mut tmp_pn: u16 = 1;
-        let mut tmp_dn: u16 = 1;
+        let mut dom_pn: u32 = 1;
+        let mut dom_dn: u32 = 1;
 
         let mut cur_card = Some(head_card);
         let mut next_mc = overflow_mc;
@@ -786,9 +814,9 @@ impl ShardSlot {
                 if card_dominates_for_mate(mkey, mcard.mkey, head_td.pn == 0) {
                     super_tsumi = Some(mcard);
                     break;
-                } else if head_td.dn != 0 {
-                    if tmp_pn > head_td.pn {
-                        tmp_pn = head_td.pn;
+                } else if head_td.pn != 0 && head_td.dn != 0 {
+                    if valid_dom_dn(target_dp, mcard.head_dp, head_td.dn) && head_td.dn > dom_dn {
+                        dom_dn = head_td.dn;
                     }
                     let mut tl = mcard.tlist_tail;
                     let mut tsteps = 0usize;
@@ -798,9 +826,9 @@ impl ShardSlot {
                             return None;
                         }
                         let ts = tpool.get(tl as usize)?;
-                        let (ntd, _, _) = unpack_w2(ts.w0.load(Ordering::Relaxed));
-                        if tmp_pn > ntd.pn {
-                            tmp_pn = ntd.pn;
+                        let (ntd, ndp, _) = unpack_w2(ts.w0.load(Ordering::Relaxed));
+                        if valid_dom_dn(target_dp, ndp, ntd.dn) && ntd.dn > dom_dn {
+                            dom_dn = ntd.dn;
                         }
                         tl = ts.w1.load(Ordering::Relaxed) as u16;
                     }
@@ -810,8 +838,8 @@ impl ShardSlot {
                     infer_fudumi = Some(mcard);
                     break;
                 } else if head_td.pn != 0 {
-                    if head_td.pn > tmp_pn {
-                        tmp_pn = head_td.pn;
+                    if valid_dom_pn(target_dp, mcard.head_dp, head_td.pn) && head_td.pn > dom_pn {
+                        dom_pn = head_td.pn;
                     }
                     let mut tl = mcard.tlist_tail;
                     let mut tsteps = 0usize;
@@ -821,14 +849,14 @@ impl ShardSlot {
                             return None;
                         }
                         let ts = tpool.get(tl as usize)?;
-                        let (ntd, _, _) = unpack_w2(ts.w0.load(Ordering::Relaxed));
-                        if ntd.pn > tmp_pn {
-                            tmp_pn = ntd.pn;
+                        let (ntd, ndp, _) = unpack_w2(ts.w0.load(Ordering::Relaxed));
+                        if valid_dom_pn(target_dp, ndp, ntd.pn) && ntd.pn > dom_pn {
+                            dom_pn = ntd.pn;
                         }
                         tl = ts.w1.load(Ordering::Relaxed) as u16;
                     }
-                    if flag && mcard.cur && mcard.cpn > tmp_pn {
-                        tmp_pn = mcard.cpn;
+                    if flag && mcard.cur && (mcard.cpn as u32) > dom_pn {
+                        dom_pn = mcard.cpn as u32;
                     }
                 }
             }
@@ -908,7 +936,7 @@ impl ShardSlot {
             if flag && mcard.cur {
                 return Some(LookupResult::Hit {
                     tdata: TData {
-                        pn: 1u16.max(mcard.cpn),
+                        pn: 1u32.max(mcard.cpn as u32),
                         dn: 1,
                         sh: 0,
                     },
@@ -923,15 +951,20 @@ impl ShardSlot {
                     set_flag_bits: false,
                 });
             }
-            let target_dp = ks.count as i16;
             let mut hit_td = TData::INIT;
             let mut hit = false;
+            let mut tmp_pn = dom_pn;
+            let mut tmp_dn = dom_dn;
             if mcard.head_dp == target_dp {
                 hit_td = mcard.head_tdata;
                 hit = true;
             }
-            tmp_pn = tmp_pn.max(mcard.head_tdata.pn);
-            tmp_dn = tmp_dn.max(mcard.head_tdata.dn);
+            if valid_dom_pn(target_dp, mcard.head_dp, mcard.head_tdata.pn) {
+                tmp_pn = tmp_pn.max(mcard.head_tdata.pn);
+            }
+            if valid_dom_dn(target_dp, mcard.head_dp, mcard.head_tdata.dn) {
+                tmp_dn = tmp_dn.max(mcard.head_tdata.dn);
+            }
             let mut tl = mcard.tlist_tail;
             let mut tsteps = 0usize;
             while tl != NONE16 {
@@ -945,11 +978,17 @@ impl ShardSlot {
                     hit_td = ntd;
                     hit = true;
                 }
-                tmp_pn = tmp_pn.max(ntd.pn);
-                tmp_dn = tmp_dn.max(ntd.dn);
+                if valid_dom_pn(target_dp, ndp, ntd.pn) {
+                    tmp_pn = tmp_pn.max(ntd.pn);
+                }
+                if valid_dom_dn(target_dp, ndp, ntd.dn) {
+                    tmp_dn = tmp_dn.max(ntd.dn);
+                }
                 tl = ts.w1.load(Ordering::Relaxed) as u16;
             }
             if hit {
+                hit_td.pn = hit_td.pn.max(dom_pn);
+                hit_td.dn = hit_td.dn.max(dom_dn);
                 return Some(LookupResult::Hit {
                     tdata: hit_td,
                     mkey: MKey::EMPTY,
@@ -969,8 +1008,8 @@ impl ShardSlot {
             });
         }
         Some(LookupResult::Miss {
-            pn: tmp_pn,
-            dn: tmp_dn,
+            pn: dom_pn,
+            dn: dom_dn,
         })
     }
 
@@ -1015,7 +1054,7 @@ impl ShardSlot {
             if flag && mcard.cur {
                 return Some(LookupResult::Hit {
                     tdata: TData {
-                        pn: 1u16.max(mcard.cpn),
+                        pn: 1u32.max(mcard.cpn as u32),
                         dn: 1,
                         sh: 0,
                     },
@@ -1036,8 +1075,8 @@ impl ShardSlot {
                 hit_td = head_td;
                 hit = true;
             }
-            let mut tmp_pn = 1u16.max(head_td.pn);
-            let mut tmp_dn = 1u16.max(head_td.dn);
+            let mut tmp_pn = 1u32.max(head_td.pn);
+            let mut tmp_dn = 1u32.max(head_td.dn);
             let mut tl = mcard.tlist_tail;
             let tpool = self.tpool();
             let max_t = tpool.len();
@@ -1094,6 +1133,29 @@ impl ShardSlot {
             });
         }
         if mkey.ge_all(mcard.mkey) {
+            if head_td.pn != 0 && head_td.dn != 0 {
+                let mut tmp_dn = if valid_dom_dn(target_dp, mcard.head_dp, head_td.dn) {
+                    1u32.max(head_td.dn)
+                } else {
+                    1u32
+                };
+                let mut tl = mcard.tlist_tail;
+                let tpool = self.tpool();
+                let mut tsteps = 0usize;
+                while tl != NONE16 {
+                    tsteps += 1;
+                    if tsteps > 16 {
+                        return None;
+                    }
+                    let ts = tpool.get(tl as usize)?;
+                    let (ntd, ndp, _) = unpack_w2(ts.w0.load(Ordering::Relaxed));
+                    if valid_dom_dn(target_dp, ndp, ntd.dn) {
+                        tmp_dn = tmp_dn.max(ntd.dn);
+                    }
+                    tl = ts.w1.load(Ordering::Relaxed) as u16;
+                }
+                return Some(LookupResult::Miss { pn: 1, dn: tmp_dn });
+            }
             return Some(LookupResult::Miss { pn: 1, dn: 1 });
         }
         if ancestor_dominates_cycle(mcard.mkey, mkey) {
@@ -1112,7 +1174,11 @@ impl ShardSlot {
                 });
             }
             if head_td.pn != 0 {
-                let mut tmp_pn = 1u16.max(head_td.pn);
+                let mut tmp_pn = if valid_dom_pn(target_dp, mcard.head_dp, head_td.pn) {
+                    1u32.max(head_td.pn)
+                } else {
+                    1u32
+                };
                 let mut tl = mcard.tlist_tail;
                 let tpool = self.tpool();
                 let mut tsteps = 0usize;
@@ -1122,12 +1188,14 @@ impl ShardSlot {
                         return None;
                     }
                     let ts = tpool.get(tl as usize)?;
-                    let (ntd, _, _) = unpack_w2(ts.w0.load(Ordering::Relaxed));
-                    tmp_pn = tmp_pn.max(ntd.pn);
+                    let (ntd, ndp, _) = unpack_w2(ts.w0.load(Ordering::Relaxed));
+                    if valid_dom_pn(target_dp, ndp, ntd.pn) {
+                        tmp_pn = tmp_pn.max(ntd.pn);
+                    }
                     tl = ts.w1.load(Ordering::Relaxed) as u16;
                 }
-                if flag && mcard.cur && mcard.cpn > tmp_pn {
-                    tmp_pn = mcard.cpn;
+                if flag && mcard.cur && (mcard.cpn as u32) > tmp_pn {
+                    tmp_pn = mcard.cpn as u32;
                 }
                 return Some(LookupResult::Miss { pn: tmp_pn, dn: 1 });
             }
@@ -1797,11 +1865,14 @@ impl ShardSlot {
             return;
         }
 
+        let target_dp = ks.count as i16;
         let mut super_tsumi: Option<CardSnap> = None;
         let mut infer_fudumi: Option<CardSnap> = None;
         let mut equal_tsumi: Option<CardSnap> = None;
         let mut equal_fudumi: Option<CardSnap> = None;
         let mut equal_unknown: Option<(Option<u16>, CardSnap)> = None;
+        let mut dom_pn: u32 = 1;
+        let mut dom_dn: u32 = 1;
 
         // Walk inline + overflow_mc chain.
         let mut cur_pidx: Option<u16> = None;
@@ -1826,41 +1897,54 @@ impl ShardSlot {
                     if super_tsumi.is_none_or(|st| st.mkey.ge_all(mcard.mkey)) {
                         super_tsumi = Some(mcard);
                     }
-                } else if head_td.dn != 0 && !mcard.cur && !in_path(ks.zkey, mcard.mkey) {
-                    if mv.tdata.pn > head_td.pn {
-                        let mut updated_td = head_td;
-                        updated_td.pn = mv.tdata.pn;
-                        self.store_card_w2(zloc, cur_pidx, updated_td, mcard.head_dp, mcard.cur);
+                } else if head_td.dn != 0 {
+                    if valid_dom_dn(target_dp, mcard.head_dp, head_td.dn) && head_td.dn > dom_dn {
+                        dom_dn = head_td.dn;
                     }
-                    let mut tl = mcard.tlist_tail;
-                    while tl != NONE16 {
-                        let ts = &tpool[tl as usize];
-                        let (mut ntd, ndp, _) = unpack_w2(ts.w0.load(Ordering::Relaxed));
-                        if mv.tdata.pn > ntd.pn {
-                            ntd.pn = mv.tdata.pn;
-                            ts.w0.store(pack_w2(ntd, ndp, false), Ordering::Relaxed);
+                    if !mcard.cur && !in_path(ks.zkey, mcard.mkey) {
+                        if valid_dom_pn(mcard.head_dp, target_dp, mv.tdata.pn)
+                            && mv.tdata.pn > head_td.pn
+                        {
+                            let mut updated_td = head_td;
+                            updated_td.pn = mv.tdata.pn;
+                            self.store_card_w2(
+                                zloc,
+                                cur_pidx,
+                                updated_td,
+                                mcard.head_dp,
+                                mcard.cur,
+                            );
                         }
-                        tl = ts.w1.load(Ordering::Relaxed) as u16;
+                        let mut tl = mcard.tlist_tail;
+                        while tl != NONE16 {
+                            let ts = &tpool[tl as usize];
+                            let (mut ntd, ndp, _) = unpack_w2(ts.w0.load(Ordering::Relaxed));
+                            if valid_dom_dn(target_dp, ndp, ntd.dn) && ntd.dn > dom_dn {
+                                dom_dn = ntd.dn;
+                            }
+                            if valid_dom_pn(ndp, target_dp, mv.tdata.pn) && mv.tdata.pn > ntd.pn {
+                                ntd.pn = mv.tdata.pn;
+                                ts.w0.store(pack_w2(ntd, ndp, false), Ordering::Relaxed);
+                            }
+                            tl = ts.w1.load(Ordering::Relaxed) as u16;
+                        }
                     }
                 }
-            } else if mcard.mkey.ge_all(mkey) {
-                if head_td.pn != 0 && head_td.dn == 0 {
+            } else if mcard.mkey.ge_all(mkey) && head_td.pn != 0 {
+                if head_td.dn == 0 {
                     if infer_fudumi.is_none_or(|inf| mcard.mkey.ge_all(inf.mkey)) {
                         infer_fudumi = Some(mcard);
                     }
-                } else if head_td.pn != 0 && !mcard.cur && !in_path(ks.zkey, mcard.mkey) {
-                    if mv.tdata.pn < head_td.pn {
-                        let mut updated_td = head_td;
-                        updated_td.pn = mv.tdata.pn;
-                        self.store_card_w2(zloc, cur_pidx, updated_td, mcard.head_dp, mcard.cur);
+                } else {
+                    if valid_dom_pn(target_dp, mcard.head_dp, head_td.pn) && head_td.pn > dom_pn {
+                        dom_pn = head_td.pn;
                     }
                     let mut tl = mcard.tlist_tail;
                     while tl != NONE16 {
                         let ts = &tpool[tl as usize];
-                        let (mut ntd, ndp, _) = unpack_w2(ts.w0.load(Ordering::Relaxed));
-                        if mv.tdata.pn < ntd.pn {
-                            ntd.pn = mv.tdata.pn;
-                            ts.w0.store(pack_w2(ntd, ndp, false), Ordering::Relaxed);
+                        let (ntd, ndp, _) = unpack_w2(ts.w0.load(Ordering::Relaxed));
+                        if valid_dom_pn(target_dp, ndp, ntd.pn) && ntd.pn > dom_pn {
+                            dom_pn = ntd.pn;
                         }
                         tl = ts.w1.load(Ordering::Relaxed) as u16;
                     }
@@ -1896,6 +1980,9 @@ impl ShardSlot {
                 return;
             }
         }
+
+        mv.tdata.pn = mv.tdata.pn.max(dom_pn);
+        mv.tdata.dn = mv.tdata.dn.max(dom_dn);
 
         if let Some((pidx, card)) = equal_unknown {
             if pidx.is_none() {
@@ -1977,7 +2064,7 @@ impl ShardSlot {
         let mut same_tl = NONE16;
         let mut tl_len = 0u32;
         let mut min_tl = NONE16;
-        let mut min_sum = u32::MAX;
+        let mut min_sum = u64::MAX;
         let mut tl = card.tlist_tail;
         while tl != NONE16 {
             let ts = &tpool[tl as usize];
@@ -1990,7 +2077,7 @@ impl ShardSlot {
                     ntd.pn = new_td.pn;
                     ts.w0.store(pack_w2(ntd, ndp, false), Ordering::Relaxed);
                 }
-                let s = (ntd.pn as u32) + (ntd.dn as u32);
+                let s = (ntd.pn as u64) + (ntd.dn as u64);
                 if s <= min_sum {
                     min_sum = s;
                     min_tl = tl;
@@ -2000,16 +2087,16 @@ impl ShardSlot {
             tl = nxt;
         }
 
-        let new_sum = (new_td.pn as u32) + (new_td.dn as u32);
+        let new_sum = (new_td.pn as u64) + (new_td.dn as u64);
         if hit_head {
-            let old_sum = (card.head_tdata.pn as u32) + (card.head_tdata.dn as u32);
+            let old_sum = (card.head_tdata.pn as u64) + (card.head_tdata.dn as u64);
             if old_sum < 32 || new_sum >= (old_sum >> 2) {
                 card.head_tdata = new_td;
             }
         } else if same_tl != NONE16 {
             let ts = &tpool[same_tl as usize];
             let (old_td, ndp, _) = unpack_w2(ts.w0.load(Ordering::Relaxed));
-            let old_sum = (old_td.pn as u32) + (old_td.dn as u32);
+            let old_sum = (old_td.pn as u64) + (old_td.dn as u64);
             if old_sum < 32 || new_sum >= (old_sum >> 2) {
                 ts.w0.store(pack_w2(new_td, ndp, false), Ordering::Relaxed);
             }
@@ -2055,7 +2142,7 @@ impl ShardSlot {
     fn should_delete_entry(
         tdata: TData,
         dp: i16,
-        gc_level: u16,
+        gc_level: u32,
         tsumi_delete_flag: bool,
         odd_tsumi_cut: u16,
         n_tsumi: &mut usize,
@@ -2076,11 +2163,16 @@ impl ShardSlot {
             if gc_level < GC_DELETE_OFFSET {
                 tdata.sh.is_multiple_of(2)
             } else {
-                tdata.sh.is_multiple_of(2) || tdata.sh < gc_level - 2
+                tdata.sh.is_multiple_of(2) || (tdata.sh as u32) < gc_level - 2
             }
+        } else if dp <= 64 {
+            tdata.pn < gc_level && tdata.dn < gc_level
         } else {
             let dp_even = (dp & 1) == 0;
-            (tdata.pn < gc_level && dp_even) || (tdata.dn < gc_level && dp_even) || !dp_even
+            let hi_cut = gc_level.saturating_mul(8);
+            (tdata.pn < gc_level && dp_even)
+                || (tdata.dn < gc_level && dp_even)
+                || (!dp_even && tdata.pn < hi_cut && tdata.dn < hi_cut)
         }
     }
 
@@ -2089,7 +2181,7 @@ impl ShardSlot {
         &self,
         meta: &mut ShardWriterMeta,
         mut card: CardSnap,
-        gc_level: u16,
+        gc_level: u32,
         tsumi_delete_flag: bool,
         odd_tsumi_cut: u16,
         n_tsumi: &mut usize,
@@ -2159,7 +2251,7 @@ impl ShardSlot {
         }
     }
 
-    fn gc(&self, meta: &mut ShardWriterMeta, root_pn: u16) -> u16 {
+    fn gc(&self, meta: &mut ShardWriterMeta, root_pn: u32) -> u32 {
         let need_z = self.z_avail(meta) <= 2;
         let need_m = self.m_avail(meta) <= 2;
         let need_t = self.t_avail(meta) <= 2;
@@ -2179,7 +2271,7 @@ impl ShardSlot {
             0
         };
 
-        let mut gc_level: u16 = 2u16.max(meta.gc_max_level);
+        let mut gc_level: u32 = 2u32.max(meta.gc_max_level);
         let mut tsumi_delete_flag = false;
         let mut odd_tsumi_cut: u16 = 0;
         let mut delete_num: usize = 0;
@@ -2458,7 +2550,13 @@ impl ShardSlot {
             }
         }
 
-        let new_sz_elm = ((new_len * 7) / 4).max(64) as u32;
+        let new_sz_elm = if next_level == meta.max_bank as usize {
+            (new_len + ((self.zover_cap as usize) * 3) / 4 + ((self.mpool_cap as usize) / 2))
+                .max((new_len * 7) / 4)
+                .max(64) as u32
+        } else {
+            ((new_len * 7) / 4).max(64) as u32
+        };
         self.buckets_ptr.store(new_ptr, Ordering::Relaxed);
         self.mask.store(new_mask, Ordering::Relaxed);
         self.sz_elm.store(new_sz_elm, Ordering::Relaxed);
@@ -2806,16 +2904,20 @@ pub struct SharedTBase {
     shard_gc_gens: Box<[AtomicU16]>,
     solved_bits: Box<[AtomicU64]>,
     shard_gcs: AtomicU64,
-    gc_max_level: AtomicU16,
-    pub(crate) root_pn: AtomicU16,
+    gc_max_level: AtomicU32,
+    pub(crate) root_pn: AtomicU32,
     // Declared last so `shards` (which holds non-owning pointers into `_arena`) drops before `_arena`.
     _arena: ArenaBuffer,
 }
 
 impl SharedTBase {
     #[inline]
-    pub(crate) const fn shard_count_for_hash_mb(_hash_mb: usize) -> usize {
-        FIXED_N_SHARDS
+    pub(crate) const fn shard_count_for_hash_mb(hash_mb: usize) -> usize {
+        if hash_mb >= 65536 {
+            FIXED_N_SHARDS * 4
+        } else {
+            FIXED_N_SHARDS
+        }
     }
 
     pub fn new(hash_mb: usize) -> Self {
@@ -2835,10 +2937,14 @@ impl SharedTBase {
         debug_assert!(max_bank < MAX_BANKS);
 
         // Pad per-shard pool capacities to odd integers (`| 3` / `| 7`) so `i * cap * elem_bytes`
-        // is coprime to 4 KiB / 64 KiB page & L1D/L2 cache-set moduli across all 8,192 shards.
-        let zover_cap = ((max_buckets_len * 3) / 4).clamp(32, 65496) | 3;
-        let mpool_cap = ((max_buckets_len * 3) / 4).clamp(32, 65496) | 3;
-        let tpool_cap = ((max_buckets_len * 2) / 3).clamp(32, 65496) | 7;
+        // is coprime to 4 KiB / 64 KiB page & L1D/L2 cache-set moduli across all shards.
+        // When `bytes_per_shard` exceeds `max_buckets_len * 64`, allow overflow pools to use the
+        // remaining budget up to the `u16` index ceiling (`65499`).
+        let pool_div = if hash_mb >= 65536 { 88usize } else { 64usize };
+        let pool_scale = (bytes_per_shard / pool_div).max(max_buckets_len);
+        let zover_cap = ((pool_scale * 3) / 4).clamp(32, 65496) | 3;
+        let mpool_cap = ((pool_scale * 3) / 4).clamp(32, 65496) | 3;
+        let tpool_cap = ((pool_scale * 2) / 3).clamp(32, 65496) | 7;
         let init_sz_elm = ((init_buckets_len * 7) / 4).max(64) as u32;
 
         // Lay out contiguous doubling bucket banks (`Bank 0 ..= max_bank`) in the `MADV_HUGEPAGE`
@@ -2949,8 +3055,8 @@ impl SharedTBase {
             shard_gc_gens: gens,
             solved_bits: sbits,
             shard_gcs: AtomicU64::new(0),
-            gc_max_level: AtomicU16::new(0),
-            root_pn: AtomicU16::new(1),
+            gc_max_level: AtomicU32::new(0),
+            root_pn: AtomicU32::new(1),
             _arena: arena,
         }
     }
@@ -3029,7 +3135,7 @@ impl SharedTBase {
     }
 
     #[inline(always)]
-    pub fn gc_max_level(&self) -> u16 {
+    pub fn gc_max_level(&self) -> u32 {
         self.gc_max_level.load(Ordering::Relaxed)
     }
 
@@ -3083,6 +3189,7 @@ impl SharedTBase {
             && cached.gc_gen == cur_gen
             && (cached.tdata.pn == 0 || cached.tdata.dn == 0)
         {
+            mv.clear_rep();
             mv.tdata = cached.tdata;
             mv.mkey = cached.res_mkey;
             mv.set_search(true);
@@ -3133,6 +3240,7 @@ impl SharedTBase {
                 && cached.gc_gen == cur_gen
                 && (cached.tdata.pn == 0 || cached.tdata.dn == 0)
             {
+                mv.clear_rep();
                 mv.tdata = cached.tdata;
                 mv.mkey = cached.res_mkey;
                 mv.set_search(true);
@@ -3288,7 +3396,7 @@ impl SharedTBase {
         try_only: bool,
     ) {
         let rpn = self.root_pn.load(Ordering::Relaxed);
-        if mv.tdata.pn > INFINATE.saturating_sub(rpn) {
+        if mv.tdata.pn > INFINATE.saturating_sub(rpn.min(131_072)) {
             return;
         }
         let idx = self.shard_idx(ks.zkey);
@@ -3340,7 +3448,7 @@ impl SharedTBase {
         in_path: impl Fn(u64, MKey) -> bool,
     ) {
         let rpn = self.root_pn.load(Ordering::Relaxed);
-        if mv.tdata.pn > INFINATE.saturating_sub(rpn) && mv.tdata.dn != 0 {
+        if mv.tdata.pn > INFINATE.saturating_sub(rpn.min(131_072)) && mv.tdata.dn != 0 {
             return;
         }
         // Lock-free skip when a concurrent worker already proved/disproved this position:
@@ -3385,12 +3493,12 @@ impl SharedTBase {
         }
     }
 
-    pub fn enter_current<'a>(&'a self, ks: &KeyState, cpn: u16, tn: Turn) -> CurrentGuard<'a> {
+    pub fn enter_current<'a>(&'a self, ks: &KeyState, cpn: u32, tn: Turn) -> CurrentGuard<'a> {
         let idx = self.shard_idx(ks.zkey);
         let slot = self.shard_slot(idx);
         {
             let mut guard = slot.lock_write();
-            slot.enter_current(guard.meta(), ks, cpn, tn);
+            slot.enter_current(guard.meta(), ks, cpn.min(0xFFFF) as u16, tn);
             if !slot.dirty.load(Ordering::Relaxed) {
                 slot.dirty.store(true, Ordering::Relaxed);
             }
@@ -3483,8 +3591,8 @@ mod tests {
                         tb.update(&ks, &mut mv, Turn::Sente);
                     } else {
                         mv.tdata = TData {
-                            pn: ((step % 20) as u16) + 1,
-                            dn: ((step % 15) as u16) + 1,
+                            pn: ((step % 20) as u32) + 1,
+                            dn: ((step % 15) as u32) + 1,
                             sh: 1,
                         };
                         tb.update(&ks, &mut mv, Turn::Sente);
@@ -3540,8 +3648,8 @@ mod tests {
                     };
                     let mut mv = MvItem::empty_root();
                     mv.tdata = TData {
-                        pn: dp + 3,
-                        dn: dp + 5,
+                        pn: (dp as u32) + 3,
+                        dn: (dp as u32) + 5,
                         sh: 1,
                     };
                     tb.update(&ks, &mut mv, Turn::Sente);
@@ -3656,8 +3764,8 @@ mod tests {
             };
             let mut mv = MvItem::empty_root();
             mv.tdata = TData {
-                pn: 5 + i as u16,
-                dn: 7 + i as u16,
+                pn: 5 + i as u32,
+                dn: 7 + i as u32,
                 sh: 1,
             };
             tb.update(&ks, &mut mv, Turn::Sente);
@@ -3670,24 +3778,39 @@ mod tests {
                 count: 6,
             };
             let td = TData {
-                pn: 5 + i as u16,
-                dn: 7 + i as u16,
+                pn: 5 + i as u32,
+                dn: 7 + i as u32,
                 sh: 1,
             };
             assert!(slot.already_has_exact_unknown(&ks, td, Turn::Sente));
             let td_diff = TData {
-                pn: 6 + i as u16,
-                dn: 7 + i as u16,
+                pn: 6 + i as u32,
+                dn: 7 + i as u32,
                 sh: 1,
             };
             assert!(!slot.already_has_exact_unknown(&ks, td_diff, Turn::Sente));
         }
 
-        // Fixed 8192 shards across all `hash_mb`, with elastic multi-bank bucket doubling.
+        // 8192 shards below 64 GiB, scaling to 32768 shards at >= 64 GiB.
         assert_eq!(SharedTBase::shard_count_for_hash_mb(16), 8192);
         assert_eq!(SharedTBase::shard_count_for_hash_mb(2048), 8192);
         assert_eq!(SharedTBase::shard_count_for_hash_mb(4096), 8192);
         assert_eq!(SharedTBase::shard_count_for_hash_mb(32768), 8192);
+        assert_eq!(SharedTBase::shard_count_for_hash_mb(65536), 32768);
+
+        // Verify 19-bit pn/dn packing round-trip across [0, INFINATE] and ALL_DEPTH..=2000.
+        for &(pn, dn, sh, dp, cur) in &[
+            (0, INFINATE, 1999, ALL_DEPTH, false),
+            (INFINATE, 0, 0, ALL_DEPTH, false),
+            (144_832, 83_671, 943, 1205, true),
+            (INFINATE - 1, INFINATE - 2, 0x1FFF, 1999, false),
+        ] {
+            let orig = TData { pn, dn, sh };
+            let (dec, dec_dp, dec_cur) = unpack_w2(pack_w2(orig, dp, cur));
+            assert_eq!(dec, orig);
+            assert_eq!(dec_dp, dp);
+            assert_eq!(dec_cur, cur);
+        }
     }
 
     #[test]
@@ -3715,8 +3838,8 @@ mod tests {
                     let mut mv = MvItem::empty_root();
                     tb.lookup(&ks, &mut mv, Turn::Sente);
                     mv.tdata = TData {
-                        pn: ((step % 15) as u16) + 1,
-                        dn: ((step % 11) as u16) + 1,
+                        pn: ((step % 15) as u32) + 1,
+                        dn: ((step % 11) as u32) + 1,
                         sh: 1,
                     };
                     tb.update(&ks, &mut mv, Turn::Sente);

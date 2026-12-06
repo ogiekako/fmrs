@@ -4,21 +4,19 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::futsuu::backend::PositionBackend;
+use crate::futsuu::fmrs_backend::{has_attack_on, has_attack_on_masked, FastBoardAttacks, FmrsPos};
+use crate::futsuu::types::{
+    MvItem, DISTANCE, GFU, GGI, GHI, GKA, GKE, GKI, GKY, GNG, GNK, GNY, GOU, GRY, GTO, GUM,
+    KOMA_PROMOTION, N_SQUARE, PROMOTED, SFU, SGI, SHI, SKA, SKE, SKI, SKY, SNG, SNK, SNY, SOU, SRY,
+    STO, SUM,
+};
 use crate::piece::{Color, Kind};
 use crate::position::bitboard::{
     bishop_reachable, king_power, knight_power, lance_reachable, power, rook_reachable, BitBoard,
 };
 use crate::position::position::PositionAux;
 use crate::position::Square;
-use crate::futsuu::backend::PositionBackend;
-use crate::futsuu::fmrs_backend::{
-    has_attack_on, has_attack_on_masked, FastBoardAttacks, FmrsPos,
-};
-use crate::futsuu::types::{
-    KOMA_PROMOTION, MvItem, DISTANCE, GFU, GGI, GHI, GKA, GKE, GKI, GKY, GNG, GNK, GNY, GOU, GRY,
-    GTO, GUM, N_SQUARE, PROMOTED, SFU, SGI, SHI, SKA, SKE, SKI, SKY, SNG, SNK, SNY, SOU, SRY, STO,
-    SUM,
-};
 
 static SQ_TO_FMRS: [Square; N_SQUARE] = {
     let mut t = [Square::S11; N_SQUARE];
@@ -278,7 +276,11 @@ pub fn relative_cell_30(king_sq: usize, dest_sq: usize, attacker_is_gote: bool) 
     if df.abs() <= 2 && dr.abs() <= 2 {
         ((df + 2) * 5 + (dr + 2)) as u8
     } else if df == 0 {
-        if dr > 0 { 25 } else { 26 }
+        if dr > 0 {
+            25
+        } else {
+            26
+        }
     } else if dr == 0 {
         27
     } else if dr > 0 {
@@ -341,14 +343,14 @@ pub struct AndNodeContext {
 
 #[derive(Copy, Clone, Debug, Default, Serialize, Deserialize)]
 pub struct AndMoveFeatures {
-    pub ev_kind: u8,        // 0=NonKingCap, 1=KingCap, 2=KingFlight, 3=BoardInterpose, 4=DropInterpose
-    pub mover_or_drop: u8,  // 0..14
-    pub cap_cat: u8,        // 0..=4
-    pub atk_on_dest: u8,    // 0, 1, 2 (or ring2 attackers for king flight)
-    pub def_sup_dest: u8,   // 0, 1, 2
-    pub new_liberties: u8,  // 0..=8 (for king moves)
-    pub new_king_zone: u8,  // 0..6
-    pub king_rank_dir: u8,  // 0=NotKing, 1=PushedBack, 2=Side, 3=ForwardEscape
+    pub ev_kind: u8, // 0=NonKingCap, 1=KingCap, 2=KingFlight, 3=BoardInterpose, 4=DropInterpose
+    pub mover_or_drop: u8, // 0..14
+    pub cap_cat: u8, // 0..=4
+    pub atk_on_dest: u8, // 0, 1, 2 (or ring2 attackers for king flight)
+    pub def_sup_dest: u8, // 0, 1, 2
+    pub new_liberties: u8, // 0..=8 (for king moves)
+    pub new_king_zone: u8, // 0..6
+    pub king_rank_dir: u8, // 0=NotKing, 1=PushedBack, 2=Side, 3=ForwardEscape
 }
 
 /// Fast OR context + feature extraction sharing a single `FastBoardAttacks` per OR node (~20 ns).
@@ -408,73 +410,80 @@ pub fn extract_or_move_features_fast(
     let occ = p.occupied_bb();
     let dest_bit = BitBoard::from_u128(1u128 << dest_idx);
 
-    let (piece_after, move_kind, dist_delta, occ_after, hand_after_flag, atk_sup, other_checks, direct_hint) =
-        if mv.is_drop() {
-            let kt = mv.hand_ktype();
-            let p_idx = (kt - 1).min(6);
-            let occ_a = occ | dest_bit;
-            let hm = fpos.mkey(fpos.turn());
-            let rem_kind = hm.get(kt).saturating_sub(1);
-            let h_flag = if hm.total() <= 1 {
-                3
-            } else if rem_kind == 0 {
-                1
-            } else {
-                2
-            };
-            let sup = att.black_count_at(dest_idx).min(2);
-            (p_idx, 0u8, 0u8, occ_a, h_flag, sup, false, true)
+    let (
+        piece_after,
+        move_kind,
+        dist_delta,
+        occ_after,
+        hand_after_flag,
+        atk_sup,
+        other_checks,
+        direct_hint,
+    ) = if mv.is_drop() {
+        let kt = mv.hand_ktype();
+        let p_idx = (kt - 1).min(6);
+        let occ_a = occ | dest_bit;
+        let hm = fpos.mkey(fpos.turn());
+        let rem_kind = hm.get(kt).saturating_sub(1);
+        let h_flag = if hm.total() <= 1 {
+            3
+        } else if rem_kind == 0 {
+            1
         } else {
-            let src = mv.prev_pos as usize;
-            let src_sq = SQ_TO_FMRS[src];
-            let src_bit = BitBoard::from_u128(1u128 << src_sq.index());
-            let occ_a = occ.and_not(src_bit) | dest_bit;
-
-            let raw_koma = item.src_koma;
-            let final_koma = if mv.is_promote() {
-                raw_koma + PROMOTED
-            } else {
-                raw_koma
-            };
-            let p_idx = koma_to_idx14(final_koma);
-            let in_zone = src / 9 <= 2 || dest / 9 <= 2;
-            let can_prom = (raw_koma as usize) < KOMA_PROMOTION.len()
-                && KOMA_PROMOTION[raw_koma as usize]
-                && in_zone;
-            let m_kind = if mv.is_promote() {
-                1
-            } else if can_prom {
-                3
-            } else {
-                2
-            };
-            let d_prev = DISTANCE[king_sq][src];
-            let d_del = if dist < d_prev {
-                1
-            } else if dist == d_prev {
-                2
-            } else {
-                3
-            };
-            let sup = att.black_count_at(dest_idx).saturating_sub(1).min(2);
-            let aligned = (src % 9 == king_sq % 9)
-                || (src / 9 == king_sq / 9)
-                || ((src % 9).abs_diff(king_sq % 9) == (src / 9).abs_diff(king_sq / 9));
-            let o_chk = if aligned {
-                let atk_other_bb = p.black_bb().and_not(src_bit);
-                let l = !(lance_reachable(occ_a, Color::WHITE, king_fmrs)
-                    & p.bitboard(Color::BLACK, Kind::Lance)
-                    & atk_other_bb)
-                    .is_empty();
-                let b =
-                    !(bishop_reachable(occ_a, king_fmrs) & p.bishopish() & atk_other_bb).is_empty();
-                let r = !(rook_reachable(occ_a, king_fmrs) & p.rookish() & atk_other_bb).is_empty();
-                l || b || r
-            } else {
-                false
-            };
-            (p_idx, m_kind, d_del, occ_a, 0u8, sup, o_chk, !aligned)
+            2
         };
+        let sup = att.black_count_at(dest_idx).min(2);
+        (p_idx, 0u8, 0u8, occ_a, h_flag, sup, false, true)
+    } else {
+        let src = mv.prev_pos as usize;
+        let src_sq = SQ_TO_FMRS[src];
+        let src_bit = BitBoard::from_u128(1u128 << src_sq.index());
+        let occ_a = occ.and_not(src_bit) | dest_bit;
+
+        let raw_koma = item.src_koma;
+        let final_koma = if mv.is_promote() {
+            raw_koma + PROMOTED
+        } else {
+            raw_koma
+        };
+        let p_idx = koma_to_idx14(final_koma);
+        let in_zone = src / 9 <= 2 || dest / 9 <= 2;
+        let can_prom = (raw_koma as usize) < KOMA_PROMOTION.len()
+            && KOMA_PROMOTION[raw_koma as usize]
+            && in_zone;
+        let m_kind = if mv.is_promote() {
+            1
+        } else if can_prom {
+            3
+        } else {
+            2
+        };
+        let d_prev = DISTANCE[king_sq][src];
+        let d_del = if dist < d_prev {
+            1
+        } else if dist == d_prev {
+            2
+        } else {
+            3
+        };
+        let sup = att.black_count_at(dest_idx).saturating_sub(1).min(2);
+        let aligned = (src % 9 == king_sq % 9)
+            || (src / 9 == king_sq / 9)
+            || ((src % 9).abs_diff(king_sq % 9) == (src / 9).abs_diff(king_sq / 9));
+        let o_chk = if aligned {
+            let atk_other_bb = p.black_bb().and_not(src_bit);
+            let l = !(lance_reachable(occ_a, Color::WHITE, king_fmrs)
+                & p.bitboard(Color::BLACK, Kind::Lance)
+                & atk_other_bb)
+                .is_empty();
+            let b = !(bishop_reachable(occ_a, king_fmrs) & p.bishopish() & atk_other_bb).is_empty();
+            let r = !(rook_reachable(occ_a, king_fmrs) & p.rookish() & atk_other_bb).is_empty();
+            l || b || r
+        } else {
+            false
+        };
+        (p_idx, m_kind, d_del, occ_a, 0u8, sup, o_chk, !aligned)
+    };
 
     let def_nonking_atk = att.white_nk_count_at(dest_idx);
     let king_can_cap = u8::from(dist == 1 && atk_sup == 0);
@@ -574,7 +583,8 @@ pub fn extract_and_move_features_fast(
     if mv.is_drop() {
         let kt = mv.hand_ktype();
         let atk_on = att.black_count_at(dest_idx).min(2);
-        let def_sup = (att.white_nk_count_at(dest_idx) + u8::from(DISTANCE[king_sq][dest] == 1)).min(2);
+        let def_sup =
+            (att.white_nk_count_at(dest_idx) + u8::from(DISTANCE[king_sq][dest] == 1)).min(2);
         return AndMoveFeatures {
             ev_kind: 4,
             mover_or_drop: (kt - 1).min(6),
@@ -717,7 +727,9 @@ pub fn extract_or_move_features(
 
     let occ = p.occupied_bb();
     let mut atk_other_bb = p.color_bb(atk_color);
-    let def_bb = p.color_bb(def_color).and_not(BitBoard::from_u128(1u128 << dest_sq.index()));
+    let def_bb = p
+        .color_bb(def_color)
+        .and_not(BitBoard::from_u128(1u128 << dest_sq.index()));
 
     let (piece_after, move_kind, dist_delta, occ_after, hand_after_flag, was_src_slider_aligned) =
         if mv.is_drop() {
@@ -866,7 +878,8 @@ pub fn extract_and_context(fpos: &FmrsPos, n_evasions: usize) -> AndNodeContext 
     let atk_other = p
         .color_bb(atk_color)
         .and_not(BitBoard::from_u128(1u128 << atk_fmrs.index()));
-    let checker_sup = u8::from(count_attacks_capped(p, atk_color, atk_other, occ, atk_fmrs, false) > 0);
+    let checker_sup =
+        u8::from(count_attacks_capped(p, atk_color, atk_other, occ, atk_fmrs, false) > 0);
 
     AndNodeContext {
         king_sq: king_sq as u8,
@@ -914,7 +927,9 @@ pub fn extract_and_move_features(
             cap_cat: 0,
             atk_on_dest: atk_on,
             def_sup_dest: def_sup,
-            new_liberties: ctx.king_empty_ring1.saturating_sub(u8::from(DISTANCE[king_sq][dest] == 1)),
+            new_liberties: ctx
+                .king_empty_ring1
+                .saturating_sub(u8::from(DISTANCE[king_sq][dest] == 1)),
             new_king_zone: ctx.king_zone,
             king_rank_dir: 0,
         };
@@ -979,7 +994,6 @@ pub fn extract_and_move_features(
         }
     }
 }
-
 
 // ============================================================================
 // Quantized L1/L2-Resident Learned Scorers (`GamV2Model` & `TableNnue16Model`)
@@ -1090,12 +1104,19 @@ pub struct GamV2Weights {
 impl GamV2Weights {
     pub fn from_json_str(s: &str) -> anyhow::Result<Self> {
         let v: serde_json::Value = serde_json::from_str(s)?;
-        fn load_arr<const N: usize>(obj: &serde_json::Value, key: &str) -> anyhow::Result<Box<[i16; N]>> {
+        fn load_arr<const N: usize>(
+            obj: &serde_json::Value,
+            key: &str,
+        ) -> anyhow::Result<Box<[i16; N]>> {
             let arr = obj
                 .get(key)
                 .and_then(|x| x.as_array())
                 .ok_or_else(|| anyhow::anyhow!("missing array {key}"))?;
-            anyhow::ensure!(arr.len() == N, "expected len {N} for {key}, got {}", arr.len());
+            anyhow::ensure!(
+                arr.len() == N,
+                "expected len {N} for {key}, got {}",
+                arr.len()
+            );
             let mut out = Box::new([0i16; N]);
             for (i, val) in arr.iter().enumerate() {
                 out[i] = val.as_i64().unwrap_or(0) as i16;
@@ -1163,16 +1184,26 @@ pub struct TableNnue16Weights {
 impl TableNnue16Weights {
     pub fn from_json_str(s: &str) -> anyhow::Result<Self> {
         let v: serde_json::Value = serde_json::from_str(s)?;
-        fn load_s<const N: usize>(obj: &serde_json::Value, key: &str) -> anyhow::Result<Box<[i16; N]>> {
-            let arr = obj[key].as_array().ok_or_else(|| anyhow::anyhow!("missing {key}"))?;
+        fn load_s<const N: usize>(
+            obj: &serde_json::Value,
+            key: &str,
+        ) -> anyhow::Result<Box<[i16; N]>> {
+            let arr = obj[key]
+                .as_array()
+                .ok_or_else(|| anyhow::anyhow!("missing {key}"))?;
             let mut out = Box::new([0i16; N]);
             for (i, val) in arr.iter().enumerate() {
                 out[i] = val.as_i64().unwrap_or(0) as i16;
             }
             Ok(out)
         }
-        fn load_v<const N: usize>(obj: &serde_json::Value, key: &str) -> anyhow::Result<Box<[[i16; 16]; N]>> {
-            let arr = obj[key].as_array().ok_or_else(|| anyhow::anyhow!("missing {key}"))?;
+        fn load_v<const N: usize>(
+            obj: &serde_json::Value,
+            key: &str,
+        ) -> anyhow::Result<Box<[[i16; 16]; N]>> {
+            let arr = obj[key]
+                .as_array()
+                .ok_or_else(|| anyhow::anyhow!("missing {key}"))?;
             let mut out = vec![[0i16; 16]; N].into_boxed_slice();
             for (i, row) in arr.iter().enumerate() {
                 let r = row.as_array().ok_or_else(|| anyhow::anyhow!("bad row"))?;
@@ -1379,20 +1410,20 @@ fn apply_or_scores(scores: &[i32], list: &mut [MvItem], p: &MlSearchParams) {
         }
         if p.or_pn_delta_cap > 0 && p.or_pn_delta_mul > 0 && gap > p.or_safe_gap_q8 {
             let excess = (gap - p.or_safe_gap_q8) as u32;
-            let d = ((excess * (p.or_pn_delta_mul as u32)) >> 8)
-                .min(p.or_pn_delta_cap as u32) as u8;
+            let d =
+                ((excess * (p.or_pn_delta_mul as u32)) >> 8).min(p.or_pn_delta_cap as u32) as u8;
             item.pn_delta = item.pn_delta.max(d);
         }
-        let mut init_pn0 = (item.sort_key & 0xff).max(1) as u16;
+        let mut init_pn0 = (item.sort_key & 0xff).max(1) as u32;
         if p.allow_strong_distant_check && gap <= 96 {
             init_pn0 = 1;
         }
         if p.or_pn0_cap > 0 && p.or_pn0_mul > 0 {
-            let extra = (((gap as u32) * (p.or_pn0_mul as u32)) >> 8) as u16;
-            let pn0 = 1 + extra.min(p.or_pn0_cap);
+            let extra = ((gap as u32) * (p.or_pn0_mul as u32)) >> 8;
+            let pn0 = 1 + extra.min(p.or_pn0_cap as u32);
             init_pn0 = init_pn0.max(pn0);
         }
-        item.sort_key = init_pn0.min(238) as u64;
+        item.sort_key = init_pn0.min(238) as u128;
         if !item.search() {
             item.tdata.pn = item.tdata.pn.max(init_pn0);
         }
@@ -1426,10 +1457,10 @@ fn apply_and_scores(scores: &[i32], list: &mut [MvItem], p: &MlSearchParams) {
                 .min(p.and_dn_delta_cap.min(7) as u32) as u8;
             item.set_dn_delta(d);
         }
-        let mut dn0: u16 = 1;
+        let mut dn0: u32 = 1;
         if p.and_dn0_cap > 0 && p.and_dn0_mul > 0 {
-            let extra = (((gap as u32) * (p.and_dn0_mul as u32)) >> 8) as u16;
-            dn0 = 1 + extra.min(p.and_dn0_cap);
+            let extra = ((gap as u32) * (p.and_dn0_mul as u32)) >> 8;
+            dn0 = 1 + extra.min(p.and_dn0_cap as u32);
             if has_board && item.head_move().is_drop() {
                 dn0 = dn0.max(2);
             }
@@ -1437,7 +1468,7 @@ fn apply_and_scores(scores: &[i32], list: &mut [MvItem], p: &MlSearchParams) {
                 item.tdata.dn = item.tdata.dn.max(dn0);
             }
         }
-        item.sort_key = (item.sort_key & 0xffff) | ((dn0.min(255) as u64) << 16);
+        item.sort_key = (item.sort_key & 0xffff) | ((dn0.min(255) as u128) << 16);
     }
 }
 
@@ -1469,7 +1500,7 @@ impl<'a, const DELTA: bool, const FLOOR: bool> crate::futsuu::solver::SearchHeur
             return;
         }
         let max_fl = if FLOOR || DELTA {
-            self.params.or_pn_delta_cap.max(self.params.tail_pn_delta) as u16
+            self.params.or_pn_delta_cap.max(self.params.tail_pn_delta) as u32
         } else {
             0
         };
@@ -1528,13 +1559,9 @@ impl<'a, const DELTA: bool, const FLOOR: bool> crate::futsuu::solver::SearchHeur
                 let mut esc: u8 = 0;
                 if f.ev_kind == 1 || f.ev_kind == 2 {
                     let dest = item.head_move().dest();
-                    let occ_after = pos
-                        .pos_aux()
-                        .occupied_bb()
-                        .and_not(BitBoard::from_u128(
-                            1u128 << SQ_TO_FMRS[ctx.king_sq as usize].index(),
-                        ))
-                        | BitBoard::from_u128(1u128 << SQ_TO_FMRS[dest].index());
+                    let occ_after = pos.pos_aux().occupied_bb().and_not(BitBoard::from_u128(
+                        1u128 << SQ_TO_FMRS[ctx.king_sq as usize].index(),
+                    )) | BitBoard::from_u128(1u128 << SQ_TO_FMRS[dest].index());
                     let new_safe = popcnt(BitBoard::from_u128(
                         KING_RING1[dest].and_not(occ_after).u128() & !att.black_e1,
                     ));
@@ -1553,8 +1580,8 @@ impl<'a, const DELTA: bool, const FLOOR: bool> crate::futsuu::solver::SearchHeur
                 if DELTA && self.params.ev_escape_persistent {
                     item.pn_delta = esc.min(32);
                 } else {
-                    let pn0 = 1u16.saturating_add(esc.min(64) as u16);
-                    item.sort_key = (item.sort_key & !0xffff) | (pn0 as u64);
+                    let pn0 = 1u32.saturating_add(esc.min(64) as u32);
+                    item.sort_key = (item.sort_key & !0xffff) | (pn0 as u128);
                     if !item.search() {
                         item.tdata.pn = item.tdata.pn.max(pn0);
                     }
@@ -1597,7 +1624,7 @@ impl<'a, const DELTA: bool, const FLOOR: bool> crate::futsuu::solver::SearchHeur
             return;
         }
         let max_fl = if FLOOR || DELTA {
-            self.params.or_pn_delta_cap.max(self.params.tail_pn_delta) as u16
+            self.params.or_pn_delta_cap.max(self.params.tail_pn_delta) as u32
         } else {
             0
         };
@@ -1637,13 +1664,9 @@ impl<'a, const DELTA: bool, const FLOOR: bool> crate::futsuu::solver::SearchHeur
                 let mut esc: u8 = 0;
                 if f.ev_kind == 1 || f.ev_kind == 2 {
                     let dest = item.head_move().dest();
-                    let occ_after = pos
-                        .pos_aux()
-                        .occupied_bb()
-                        .and_not(BitBoard::from_u128(
-                            1u128 << SQ_TO_FMRS[ctx.king_sq as usize].index(),
-                        ))
-                        | BitBoard::from_u128(1u128 << SQ_TO_FMRS[dest].index());
+                    let occ_after = pos.pos_aux().occupied_bb().and_not(BitBoard::from_u128(
+                        1u128 << SQ_TO_FMRS[ctx.king_sq as usize].index(),
+                    )) | BitBoard::from_u128(1u128 << SQ_TO_FMRS[dest].index());
                     let new_safe = popcnt(BitBoard::from_u128(
                         KING_RING1[dest].and_not(occ_after).u128() & !att.black_e1,
                     ));
@@ -1662,8 +1685,8 @@ impl<'a, const DELTA: bool, const FLOOR: bool> crate::futsuu::solver::SearchHeur
                 if DELTA && self.params.ev_escape_persistent {
                     item.pn_delta = esc.min(32);
                 } else {
-                    let pn0 = 1u16.saturating_add(esc.min(64) as u16);
-                    item.sort_key = (item.sort_key & !0xffff) | (pn0 as u64);
+                    let pn0 = 1u32.saturating_add(esc.min(64) as u32);
+                    item.sort_key = (item.sort_key & !0xffff) | (pn0 as u128);
                     if !item.search() {
                         item.tdata.pn = item.tdata.pn.max(pn0);
                     }
@@ -1940,16 +1963,16 @@ impl<'a, const ENABLE_OR: bool, const USE_SEE_OR: bool, const DELTA: bool>
             let dest = mv.dest();
             let (ev, mover, cc, nz, rd, nl) = if mv.is_drop() {
                 let kt = ((mv.hand_ktype() - 1).min(6)) as usize;
-                let nlib = (empty_r1.saturating_sub(u8::from(DISTANCE[king_sq][dest] == 1)).min(4))
-                    as usize;
+                let nlib = (empty_r1
+                    .saturating_sub(u8::from(DISTANCE[king_sq][dest] == 1))
+                    .min(4)) as usize;
                 (4usize, kt, 0usize, kz, 0usize, nlib)
             } else {
                 let src = mv.prev_pos as usize;
                 let c_cat = (cap_category(item.cap_koma).min(4)) as usize;
                 if src == king_sq {
                     let ev_k = if c_cat > 0 { 1usize } else { 2usize };
-                    let occ_a = occ
-                        .and_not(BitBoard::from_u128(1u128 << SQ_TO_FMRS[src].index()))
+                    let occ_a = occ.and_not(BitBoard::from_u128(1u128 << SQ_TO_FMRS[src].index()))
                         | BitBoard::from_u128(1u128 << SQ_TO_FMRS[dest].index());
                     let nlib = (popcnt(KING_RING1[dest].and_not(occ_a)).min(4)) as usize;
                     let dr = (dest / 9) as i32 - (king_sq / 9) as i32;
@@ -1962,7 +1985,14 @@ impl<'a, const ENABLE_OR: bool, const USE_SEE_OR: bool, const DELTA: bool>
                     } else {
                         2usize
                     };
-                    (ev_k, 13usize, c_cat, (KING_ZONE[dest].min(5)) as usize, r_d, nlib)
+                    (
+                        ev_k,
+                        13usize,
+                        c_cat,
+                        (KING_ZONE[dest].min(5)) as usize,
+                        r_d,
+                        nlib,
+                    )
                 } else {
                     let ev_k = if c_cat > 0 { 0usize } else { 3usize };
                     let fk = if mv.is_promote() {
@@ -2329,12 +2359,10 @@ impl<
                         let dest_bit = BitBoard::from_u128(1u128 << dest_fmrs.index());
                         let occ_a = occ.and_not(king_bit) | dest_bit;
                         let nlib = (popcnt(KING_RING1[dest].and_not(occ_a)).min(8)) as usize;
-                        let atk_near =
-                            (popcnt(KING_RING2_OUTER[dest] & black_bb.and_not(dest_bit)).min(4))
-                                as usize;
+                        let atk_near = (popcnt(KING_RING2_OUTER[dest] & black_bb.and_not(dest_bit))
+                            .min(4)) as usize;
                         let def_near =
-                            (popcnt(KING_RING1[dest] & white_bb.and_not(king_bit)).min(2))
-                                as usize;
+                            (popcnt(KING_RING1[dest] & white_bb.and_not(king_bit)).min(2)) as usize;
                         let dr = (dest / 9) as i32 - (king_sq / 9) as i32;
                         let r_d = if dr > 0 {
                             3usize
@@ -2419,9 +2447,9 @@ impl<
                 let dest = mv.dest();
                 let (ev, mover, cc, nz, rd, nl) = if mv.is_drop() {
                     let kt = ((mv.hand_ktype() - 1).min(6)) as usize;
-                    let nlib =
-                        (empty_r1.saturating_sub(u8::from(DISTANCE[king_sq][dest] == 1)).min(4))
-                            as usize;
+                    let nlib = (empty_r1
+                        .saturating_sub(u8::from(DISTANCE[king_sq][dest] == 1))
+                        .min(4)) as usize;
                     (4usize, kt, 0usize, kz, 0usize, nlib)
                 } else {
                     let src = mv.prev_pos as usize;
@@ -2442,7 +2470,14 @@ impl<
                         } else {
                             2usize
                         };
-                        (ev_k, 13usize, c_cat, (KING_ZONE[dest].min(5)) as usize, r_d, nlib)
+                        (
+                            ev_k,
+                            13usize,
+                            c_cat,
+                            (KING_ZONE[dest].min(5)) as usize,
+                            r_d,
+                            nlib,
+                        )
                     } else {
                         let ev_k = if c_cat > 0 { 0usize } else { 3usize };
                         let fk = if mv.is_promote() {
@@ -2505,16 +2540,17 @@ pub fn score_fmrs_and_default(pos: &FmrsPos, list: &mut [MvItem]) {
         let is_drop = mv.is_drop();
         let (ev, mover, cc, nz, rd, nl) = if is_drop {
             let kt = ((mv.hand_ktype() - 1).min(6)) as usize;
-            let nlib =
-                (empty_r1.saturating_sub(u8::from(DISTANCE[king_sq][dest] == 1)).min(4)) as usize;
+            let nlib = (empty_r1
+                .saturating_sub(u8::from(DISTANCE[king_sq][dest] == 1))
+                .min(4)) as usize;
             (4usize, kt, 0usize, kz, 0usize, nlib)
         } else {
             let src = mv.prev_pos as usize;
             let c_cat = (cap_category(item.cap_koma).min(4)) as usize;
             if src == king_sq {
                 let ev_k = if c_cat > 0 { 1usize } else { 2usize };
-                let occ_a = occ.and_not(king_bit)
-                    | BitBoard::from_u128(1u128 << SQ_TO_FMRS[dest].index());
+                let occ_a =
+                    occ.and_not(king_bit) | BitBoard::from_u128(1u128 << SQ_TO_FMRS[dest].index());
                 let nlib = (popcnt(KING_RING1[dest].and_not(occ_a)).min(4)) as usize;
                 let dr = (dest / 9) as i32 - (king_sq / 9) as i32;
                 let fwd = if is_gote { dr > 0 } else { dr < 0 };
@@ -2526,7 +2562,14 @@ pub fn score_fmrs_and_default(pos: &FmrsPos, list: &mut [MvItem]) {
                 } else {
                     2usize
                 };
-                (ev_k, 13usize, c_cat, (KING_ZONE[dest].min(5)) as usize, r_d, nlib)
+                (
+                    ev_k,
+                    13usize,
+                    c_cat,
+                    (KING_ZONE[dest].min(5)) as usize,
+                    r_d,
+                    nlib,
+                )
             } else {
                 let ev_k = if c_cat > 0 { 0usize } else { 3usize };
                 let fk = if mv.is_promote() {
@@ -2563,7 +2606,7 @@ pub fn score_fmrs_and_default(pos: &FmrsPos, list: &mut [MvItem]) {
     for (i, item) in list[..n].iter_mut().enumerate() {
         let gap = (best_s - scores[i]).max(0);
         item.ml_tie = 1 + ((gap >> 3).min(126) as u8);
-        let extra = (((gap as u32) * 4) >> 8) as u16;
+        let extra = ((gap as u32) * 4) >> 8;
         let mut dn0 = 1 + extra.min(16);
         if has_board && item.head_move().is_drop() {
             dn0 = dn0.max(2);
@@ -2571,6 +2614,6 @@ pub fn score_fmrs_and_default(pos: &FmrsPos, list: &mut [MvItem]) {
         if !item.search() {
             item.tdata.dn = item.tdata.dn.max(dn0);
         }
-        item.sort_key = (item.sort_key & 0xffff) | ((dn0 as u64) << 16);
+        item.sort_key = (item.sort_key & 0xffff) | ((dn0 as u128) << 16);
     }
 }

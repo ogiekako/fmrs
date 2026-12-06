@@ -12,13 +12,13 @@ pub const PROMOTED: u8 = 8;
 pub const HAND: u8 = 100;
 
 pub const TSUME_MAX_DEPTH: u16 = 2000;
-pub const INFINATE: u16 = i16::MAX as u16; // 32767
-pub const PROOF_MAX: u16 = 256;
-pub const DISPROOF_MAX: u16 = 2048;
-pub const PRE_PROOF_MAX: u16 = 240;
-pub const PRE_DISPROOF_MAX: u16 = 1024;
-pub const MAKE_TREE_PN_PLUS: u16 = 1;
-pub const LEAF_PN_DEFAULT: u16 = 4;
+pub const INFINATE: u32 = 0x0007_FFFF; // 524,287 (19-bit max, packed inline in 64-bit w2)
+pub const PROOF_MAX: u32 = 256;
+pub const DISPROOF_MAX: u32 = 2048;
+pub const PRE_PROOF_MAX: u32 = 240;
+pub const PRE_DISPROOF_MAX: u32 = 1024;
+pub const MAKE_TREE_PN_PLUS: u32 = 1;
+pub const LEAF_PN_DEFAULT: u32 = 4;
 pub const MAKE_REPEAT_DEFAULT: u8 = 2;
 
 pub const ALL_DEPTH: i16 = -1;
@@ -26,7 +26,7 @@ pub const ALL_DEPTH: i16 = -1;
 pub const MCARDS_PER_MBYTE: usize = 16384;
 pub const GC_DELETE_RATE: usize = 20;
 pub const GC_TSUMI_RATE: usize = 50;
-pub const GC_DELETE_OFFSET: u16 = 5;
+pub const GC_DELETE_OFFSET: u32 = 5;
 
 // Piece types (KType)
 pub const OU: u8 = 0;
@@ -538,8 +538,8 @@ impl MKey {
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct TData {
-    pub pn: u16,
-    pub dn: u16,
+    pub pn: u32,
+    pub dn: u32,
     pub sh: u16,
 }
 
@@ -593,7 +593,7 @@ pub type MoveChain = SmallVec<[Move; 8]>;
 ///   `reorder_first` compare a single `u64` per step.
 #[derive(Clone, Debug, Default)]
 pub struct MvItem {
-    pub sort_key: u64,
+    pub sort_key: u128,
     pub mkey: MKey,
     pub def_need: MKey,
     tail: Option<Box<MoveChain>>,
@@ -607,6 +607,8 @@ pub struct MvItem {
     pub cap_koma: u8,
     pub pn_delta: u8,
     pub ml_tie: u8,
+    pub dag_flags: u8,
+    pub rep_plus1: u16,
 }
 
 impl MvItem {
@@ -627,6 +629,8 @@ impl MvItem {
             cap_koma,
             pn_delta: 0,
             ml_tie: 0,
+            dag_flags: 0,
+            rep_plus1: 0,
         }
     }
 
@@ -654,6 +658,8 @@ impl MvItem {
             cap_koma,
             pn_delta: 0,
             ml_tie: 0,
+            dag_flags: 0,
+            rep_plus1: 0,
         }
     }
 
@@ -677,7 +683,24 @@ impl MvItem {
             cap_koma: 0,
             pn_delta: 0,
             ml_tie: 0,
+            dag_flags: 0,
+            rep_plus1: 0,
         }
+    }
+
+    #[inline(always)]
+    pub const fn is_rep(&self) -> bool {
+        self.rep_plus1 != 0
+    }
+
+    #[inline(always)]
+    pub fn set_rep_depth(&mut self, dep: u16) {
+        self.rep_plus1 = dep.saturating_add(1).max(1);
+    }
+
+    #[inline(always)]
+    pub fn clear_rep(&mut self) {
+        self.rep_plus1 = 0;
     }
 
     #[inline(always)]
@@ -688,6 +711,14 @@ impl MvItem {
     #[inline(always)]
     pub const fn has_tail(&self) -> bool {
         self.tail.is_some()
+    }
+
+    #[inline(always)]
+    pub fn tail_len(&self) -> usize {
+        match &self.tail {
+            Some(t) => t.len(),
+            None => 0,
+        }
     }
 
     #[inline]
@@ -786,6 +817,19 @@ impl MvItem {
     pub fn set_dn_delta(&mut self, d: u8) {
         self.flags = (self.flags & 0x1f) | ((d.min(7)) << 5);
     }
+
+    #[inline(always)]
+    pub const fn dag_max(&self) -> bool {
+        (self.dag_flags & 1) != 0
+    }
+    #[inline(always)]
+    pub fn set_dag_max(&mut self, v: bool) {
+        if v {
+            self.dag_flags |= 1;
+        } else {
+            self.dag_flags &= !1;
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -793,7 +837,7 @@ pub struct SearchConfig {
     /// Hash table size in MB (default: 64 MB for fast tests/benchmarks; shtsume default is 256 MB)
     pub hash_mb: usize,
     /// Minimum pn threshold during make_tree (default: 4)
-    pub mt_min_pn: u16,
+    pub mt_min_pn: u32,
     /// Number of make_tree passes (default: 2)
     pub n_make_tree: u8,
     /// Additional search level (default: 0)
@@ -867,8 +911,8 @@ pub struct SearchResult {
     pub nodes: u64,
     pub elapsed_secs: f64,
     pub gc_num: u16,
-    pub gc_max_level: u16,
-    pub root_pn: u16,
+    pub gc_max_level: u32,
+    pub root_pn: u32,
     pub error: bool,
 }
 

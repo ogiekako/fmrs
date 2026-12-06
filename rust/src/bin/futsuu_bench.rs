@@ -41,6 +41,8 @@ fn main() {
     let mut use_cycle_skip: Option<bool> = None;
     let mut use_1ply_mate: Option<bool> = None;
     let mut show_stats = false;
+    let mut show_progress = false;
+    let mut trace_plies = 0usize;
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -77,6 +79,13 @@ fn main() {
             "--stats" => {
                 show_stats = true;
             }
+            "--progress" => {
+                show_progress = true;
+            }
+            "--trace" => {
+                i += 1;
+                trace_plies = args[i].parse().expect("invalid --trace");
+            }
             other => panic!("unknown arg: {other}"),
         }
         i += 1;
@@ -96,6 +105,31 @@ fn main() {
         cfg.use_1ply_mate = m1;
     }
     let mut solver = Solver::new(cfg);
+    if show_progress {
+        let t0 = std::time::Instant::now();
+        let last_ms = std::sync::atomic::AtomicU64::new(0);
+        solver.set_progress_callback(Some(std::sync::Arc::new(move |nodes| {
+            let ms = t0.elapsed().as_millis() as u64;
+            let prev = last_ms.load(std::sync::atomic::Ordering::Relaxed);
+            if ms >= prev + 5000
+                && last_ms
+                    .compare_exchange(
+                        prev,
+                        ms,
+                        std::sync::atomic::Ordering::Relaxed,
+                        std::sync::atomic::Ordering::Relaxed,
+                    )
+                    .is_ok()
+            {
+                let secs = (ms as f64) / 1000.0;
+                let mnps = (nodes as f64) / secs / 1e6;
+                eprintln!(
+                    "progress: elapsed={:.1}s nodes={} nps={:.1}M",
+                    secs, nodes, mnps
+                );
+            }
+        })));
+    }
 
     if let Some(sfen) = custom_sfen {
         let root = FmrsPos::from_sfen(&sfen).expect("invalid sfen");
@@ -108,6 +142,11 @@ fn main() {
                 res.root_pn,
                 solver.cycle_stats()
             );
+        }
+        if trace_plies > 0 {
+            for line in solver.dump_frontier(&root, trace_plies) {
+                eprintln!("{}", line);
+            }
         }
         println!(
             "custom               mate={:<11} steps={:<4} pv_len={:<4} nodes={:<10} bn_nodes={:<10} bn_secs={:.3}s mt_secs={:.3}s total={:.3}s",
@@ -126,6 +165,11 @@ fn main() {
     for p in PROBLEMS {
         let root = FmrsPos::from_sfen(p.sfen).expect(p.name);
         let res = solver.solve(&root);
+        if trace_plies > 0 {
+            for line in solver.dump_frontier(&root, trace_plies) {
+                eprintln!("{}", line);
+            }
+        }
         println!(
             "{:<20} mate={:<11} steps={:<4} nodes={:<10} time={:.3}s",
             p.name,

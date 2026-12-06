@@ -31,8 +31,8 @@ use crate::futsuu::types::{
 };
 
 const ADD_SEARCH_SH: u16 = 30;
-const EDGE_PN_CEIL: u16 = PRE_PROOF_MAX - 2;
-const EDGE_DN_CEIL: u16 = PRE_DISPROOF_MAX - 2;
+const EDGE_PN_CEIL: u32 = PRE_PROOF_MAX - 2;
+const EDGE_DN_CEIL: u32 = PRE_DISPROOF_MAX - 2;
 /// Depth threshold above which deep forcing-corridor OR refinements activate
 /// (`first_pn = 2` for unsearched 1-evasion chains and `1 + (pn >> 3)` OR hysteresis).
 const DEEP_CORRIDOR_DEPTH: u16 = 40;
@@ -74,8 +74,8 @@ pub trait SearchHeuristic<P: PositionBackend> {
         _pos: &P,
         _parent_mv: Move,
         _list: &[MvItem],
-        _old_pn: u16,
-        _old_dn: u16,
+        _old_pn: u32,
+        _old_dn: u32,
         _sub_nodes: u64,
     ) {
     }
@@ -86,8 +86,8 @@ pub trait SearchHeuristic<P: PositionBackend> {
         _pos: &P,
         _parent_mv: Move,
         _list: &[MvItem],
-        _old_pn: u16,
-        _old_dn: u16,
+        _old_pn: u32,
+        _old_dn: u32,
         _sub_nodes: u64,
     ) {
     }
@@ -108,42 +108,209 @@ impl<P: PositionBackend> SearchHeuristic<P> for DefaultHeuristic {
 /// Initial proof number `pn_0` for an unsearched OR check move (`DISTANCE[enemy_ou][dest]`),
 /// matching `max(pn) + count - 1` interposition growth in `proof_number`.
 #[inline(always)]
-pub(crate) fn initial_or_pn0(_enemy_ou: usize, item: &MvItem) -> u16 {
-    (item.length as u16).max(1)
+pub(crate) fn initial_or_pn0(_enemy_ou: usize, item: &MvItem) -> u32 {
+    (item.length as u32).max(1)
+}
+
+pub(crate) const SUM_DN_MAX_DEPTH: u16 = 40;
+pub(crate) const SUM_PN_MAX_DEPTH: u16 = 36;
+pub(crate) const SHALLOW_FOLD_MAX_DEPTH: u16 = 20;
+pub(crate) const SHALLOW_FOLD_CEIL: u32 = 262_144;
+const SUM_BUCKET_BUDGET: usize = 131_072;
+const MAX_SUM_BUCKET_CAP: u32 = 32_768;
+
+#[inline(always)]
+pub(crate) fn sum_bucket_cap(len: usize) -> u32 {
+    (SUM_BUCKET_BUDGET / len.max(1))
+        .min(MAX_SUM_BUCKET_CAP as usize)
+        .max(2) as u32
+}
+
+#[inline(always)]
+pub(crate) fn folded_ray_penalty(atk_dist: u8, check_mv: Move, list: &[MvItem]) -> u32 {
+    if atk_dist <= 2 || !check_mv.is_drop() || check_mv.hand_ktype() != crate::futsuu::types::KY {
+        return 0;
+    }
+    let mut max_tail = 0usize;
+    for it in list {
+        if it.tdata.pn != 0 {
+            let tl = it.tail_len();
+            if tl > max_tail {
+                max_tail = tl;
+            }
+        }
+    }
+    if max_tail == 0 {
+        return 0;
+    }
+    let skipped = (atk_dist - 2) as usize;
+    max_tail.min(skipped.saturating_mul(3)) as u32
 }
 
 #[inline]
-fn proof_number(list: &[MvItem]) -> (u16, u16) {
+pub(crate) fn proof_number_at(list: &[MvItem], use_sum: bool) -> (u32, u32) {
     let mut wpn = list[0].tdata.pn;
     if wpn == INFINATE && list[0].tdata.dn == 0 {
         return (INFINATE, 0);
     }
-    let mut pn: u16 = 0;
-    for item in &list[1..] {
-        if item.tdata.pn == 0 {
+    if wpn == 0 {
+        return (0, 0);
+    }
+    if !use_sum {
+        let mut pn: u32 = 0;
+        for item in &list[1..] {
+            if item.tdata.pn == 0 {
+                break;
+            }
+            pn = pn.saturating_add(1);
+            wpn = wpn.max(item.tdata.pn);
+        }
+        return ((INFINATE - 1).min(wpn.saturating_add(pn)), pn);
+    }
+    let cap = sum_bucket_cap(list.len());
+    let mut sum_part: u32 = 0;
+    let mut max_part: u32 = 0;
+    let mut cnt: u32 = 0;
+    for item in list {
+        let p = item.tdata.pn;
+        if p == 0 {
             break;
         }
-        pn = pn.saturating_add(1);
-        wpn = wpn.max(item.tdata.pn);
+        cnt = cnt.saturating_add(1);
+        if p < cap && !item.dag_max() {
+            sum_part = sum_part.saturating_add(p);
+        } else {
+            max_part = max_part.max(p);
+        }
     }
-    ((INFINATE - 1).min(wpn.saturating_add(pn)), pn)
+    (
+        (INFINATE - 1).min(sum_part.saturating_add(max_part)),
+        cnt.saturating_sub(1),
+    )
 }
 
 #[inline]
-fn disproof_number(list: &[MvItem]) -> (u16, u16) {
+pub(crate) fn child_pn_threshold(
+    list: &[MvItem],
+    best_idx: usize,
+    th_pn: u32,
+    pcnt: u32,
+    use_sum: bool,
+) -> u32 {
+    if !use_sum {
+        return th_pn.saturating_sub(pcnt);
+    }
+    let cap = sum_bucket_cap(list.len());
+    let mut other_sum: u32 = 0;
+    let mut other_max: u32 = 0;
+    for (j, item) in list.iter().enumerate() {
+        let p = item.tdata.pn;
+        if p == 0 {
+            break;
+        }
+        if j == best_idx {
+            continue;
+        }
+        if p < cap && !item.dag_max() {
+            other_sum = other_sum.saturating_add(p);
+        } else {
+            other_max = other_max.max(p);
+        }
+    }
+    let deduct = if list[best_idx].tdata.pn < cap && !list[best_idx].dag_max() {
+        other_sum.saturating_add(other_max)
+    } else {
+        other_sum
+    };
+    th_pn.saturating_sub(deduct)
+}
+
+#[inline]
+pub(crate) fn disproof_number_at(list: &[MvItem], use_sum: bool) -> (u32, u32) {
     let mut wdn = list[0].tdata.dn;
     if wdn == INFINATE && list[0].tdata.pn == 0 {
         return (INFINATE, 0);
     }
-    let mut dn: u16 = 0;
-    for item in &list[1..] {
-        if item.tdata.dn == 0 {
+    if wdn == 0 {
+        return (0, 0);
+    }
+    if !use_sum {
+        let mut dn: u32 = 0;
+        for item in &list[1..] {
+            if item.tdata.dn == 0 {
+                break;
+            }
+            dn = dn.saturating_add(1);
+            wdn = wdn.max(item.tdata.dn);
+        }
+        return ((INFINATE - 2).min(wdn.saturating_add(dn)), dn);
+    }
+    let cap = sum_bucket_cap(list.len());
+    let mut sum_part: u32 = 0;
+    let mut max_part: u32 = 0;
+    let mut cnt: u32 = 0;
+    for item in list {
+        let d = item.tdata.dn;
+        if d == 0 {
             break;
         }
-        dn = dn.saturating_add(1);
-        wdn = wdn.max(item.tdata.dn);
+        cnt = cnt.saturating_add(1);
+        if d < cap && !item.dag_max() {
+            sum_part = sum_part.saturating_add(d);
+        } else {
+            max_part = max_part.max(d);
+        }
     }
-    ((INFINATE - 1).min(wdn.saturating_add(dn)), dn)
+    (
+        (INFINATE - 2).min(sum_part.saturating_add(max_part)),
+        cnt.saturating_sub(1),
+    )
+}
+
+#[inline]
+pub(crate) fn child_dn_threshold(
+    list: &[MvItem],
+    best_idx: usize,
+    th_dn: u32,
+    dcnt: u32,
+    use_sum: bool,
+) -> u32 {
+    if !use_sum {
+        return th_dn.saturating_sub(dcnt);
+    }
+    let cap = sum_bucket_cap(list.len());
+    let mut other_sum: u32 = 0;
+    let mut other_max: u32 = 0;
+    for (j, item) in list.iter().enumerate() {
+        let d = item.tdata.dn;
+        if d == 0 {
+            break;
+        }
+        if j == best_idx {
+            continue;
+        }
+        if d < cap && !item.dag_max() {
+            other_sum = other_sum.saturating_add(d);
+        } else {
+            other_max = other_max.max(d);
+        }
+    }
+    let deduct = if list[best_idx].tdata.dn < cap && !list[best_idx].dag_max() {
+        other_sum.saturating_add(other_max)
+    } else {
+        other_sum
+    };
+    th_dn.saturating_sub(deduct)
+}
+
+#[inline]
+fn proof_number(list: &[MvItem]) -> (u32, u32) {
+    proof_number_at(list, false)
+}
+
+#[inline]
+fn disproof_number(list: &[MvItem]) -> (u32, u32) {
+    disproof_number_at(list, false)
 }
 
 #[inline(always)]
@@ -576,9 +743,9 @@ pub struct Solver {
     error: bool,
     redundant: bool,
     symmetry: bool,
-    max_thpn: u16,
-    add_thpn: u16,
-    root_pn: u16,
+    max_thpn: u32,
+    add_thpn: u32,
+    root_pn: u32,
     pub last_bn_nodes: u64,
     pub last_bn_secs: f64,
     pub last_make_tree_secs: f64,
@@ -684,6 +851,13 @@ impl Solver {
             return par.cycle_stats();
         }
         self.cycle_tracker.as_ref().map(|c| c.stats)
+    }
+
+    pub fn dump_frontier<P: PositionBackend>(&self, root: &P, max_plies: usize) -> Vec<String> {
+        if let Some(par) = &self.parallel {
+            return par.dump_frontier(root, max_plies);
+        }
+        Vec::new()
     }
 
     pub fn nodes(&self) -> u64 {
@@ -821,7 +995,7 @@ impl Solver {
         &mut self,
         root: &P,
         heuristic: &mut H,
-        max_pn_cap: u16,
+        max_pn_cap: u32,
     ) -> SearchResult {
         let sp_anchor = 0u8;
         self.stack_root_sp = &sp_anchor as *const u8 as usize;
@@ -2770,8 +2944,8 @@ impl Solver {
         let mut has_mate = false;
         let mut has_fudumi = false;
         let mut all_unsearched = true;
-        let mut min_pn: u16 = INFINATE;
-        let mut max_dn: u16 = 0;
+        let mut min_pn: u32 = INFINATE;
+        let mut max_dn: u32 = 0;
         for i in 0..n {
             if i + 3 < n {
                 let ks3 = pos.key_forward_item(&list[i + 3]);
@@ -2812,7 +2986,7 @@ impl Solver {
             }
             item.length = DISTANCE[enemy_ou][item.head_move().dest()];
             let base_pn0 = initial_or_pn0(enemy_ou, item);
-            item.sort_key = base_pn0 as u64;
+            item.sort_key = base_pn0 as u128;
             if !item.search() {
                 item.tdata.pn = item.tdata.pn.max(base_pn0);
             } else {
@@ -2835,7 +3009,7 @@ impl Solver {
             && !H::HAS_PN_FLOOR
             && !H::HAS_EDGE_DELTA
         {
-            let dn_val = (INFINATE - 1).min(max_dn.saturating_add((n - 1) as u16));
+            let dn_val = (INFINATE - 2).min(max_dn.saturating_add((n - 1) as u32));
             if dn_val >= th_tdata.dn || min_pn >= th_tdata.pn || 1 >= th_tdata.sh {
                 // Before exiting as `unknown` (especially under `dn` choking from side evasions),
                 // check for an immediate 1-ply mate so trivial evasions clear instead of inflating `pcnt`.
@@ -2861,7 +3035,7 @@ impl Solver {
         }
         if H::HAS_PN_FLOOR {
             for item in list.iter_mut() {
-                let fl = item.pn_delta as u16;
+                let fl = item.pn_delta as u32;
                 if fl > 1 && item.tdata.pn > 0 && item.tdata.pn < fl {
                     item.tdata.pn = fl;
                 }
@@ -2873,7 +3047,7 @@ impl Solver {
                     item.tdata.pn = item
                         .tdata
                         .pn
-                        .saturating_add(item.pn_delta as u16)
+                        .saturating_add(item.pn_delta as u32)
                         .min(EDGE_PN_CEIL);
                 }
             }
@@ -2885,6 +3059,7 @@ impl Solver {
         }
 
         let mut expanded_any = false;
+        let mut next_nomate_check: u32 = 2048;
         let mut corridor_mv = if !self.in_cycle_probe {
             self.cycle_tracker
                 .as_mut()
@@ -2912,7 +3087,7 @@ impl Solver {
                         self.bn_search_and::<P, H, false>(&child_pos, c_th, item, heuristic);
                         item.set_search(true);
                         if H::HAS_PN_FLOOR {
-                            let fl = item.pn_delta as u16;
+                            let fl = item.pn_delta as u32;
                             if fl > 1 && item.tdata.pn > 0 && item.tdata.pn < fl {
                                 item.tdata.pn = fl;
                             }
@@ -2926,9 +3101,27 @@ impl Solver {
             if pos.count() == 0 {
                 self.root_pn = mvlist.tdata.pn;
                 self.tbase.root_pn = self.root_pn;
+                if mvlist.tdata.pn >= next_nomate_check && mvlist.tdata.pn != 0 && !self.suspend {
+                    next_nomate_check = next_nomate_check.saturating_mul(4);
+                    let tbase = &mut self.tbase;
+                    if crate::futsuu::proof::verify_coinductive_nomate(
+                        pos,
+                        |cks, ctn| {
+                            let mut tmp = MvItem::empty_root();
+                            tbase.lookup(cks, &mut tmp, ctn);
+                            tmp.tdata
+                        },
+                        8192,
+                    ) {
+                        mvlist.tdata = TData::FUDUMI;
+                        self.tbase.update(&ks, mvlist, tn);
+                        return;
+                    }
+                }
             }
+            let use_sum_dn = pos.count() > 0 && pos.count() < SUM_DN_MAX_DEPTH;
             let (dn_val, dcnt) = if pos.count() > 0 {
-                disproof_number(list)
+                disproof_number_at(list, use_sum_dn)
             } else if list[0].tdata.pn == 0 {
                 (INFINATE, 0)
             } else if list.iter().all(|it| it.tdata.dn == 0) {
@@ -3008,7 +3201,7 @@ impl Solver {
             }
 
             let d_or = if H::HAS_EDGE_DELTA {
-                list[0].pn_delta as u16
+                list[0].pn_delta as u32
             } else {
                 0
             };
@@ -3031,16 +3224,16 @@ impl Solver {
                         0
                     };
                     let step = if eps_shift > 0 {
-                        1u16.saturating_add(s1 >> eps_shift)
+                        1u32.saturating_add(s1 >> eps_shift)
                     } else {
                         1
                     };
                     s1.saturating_add(step).min(INFINATE)
                 } else {
                     let first_pn = if pos.count() >= DEEP_CORRIDOR_DEPTH {
-                        2u16
+                        2u32
                     } else {
-                        1u16
+                        1u32
                     };
                     first_pn.saturating_add(d_or).min(INFINATE)
                 };
@@ -3048,7 +3241,7 @@ impl Solver {
                 let c_dn = if th_tdata.dn == INFINATE - 1 {
                     INFINATE - 1
                 } else if pos.count() > 0 {
-                    th_tdata.dn.saturating_sub(dcnt)
+                    child_dn_threshold(list, 0, th_tdata.dn, dcnt, use_sum_dn)
                 } else {
                     th_tdata.dn
                 };
@@ -3129,7 +3322,7 @@ impl Solver {
             }
 
             if H::HAS_PN_FLOOR {
-                let fl = list[0].pn_delta as u16;
+                let fl = list[0].pn_delta as u32;
                 if fl > 1 && list[0].tdata.pn > 0 && list[0].tdata.pn < fl {
                     list[0].tdata.pn = fl;
                 }
@@ -3242,14 +3435,14 @@ impl Solver {
                 }
                 all_fresh = false;
             }
-            list[i].sort_key = (1u64 << 16) | 1u64;
+            list[i].sort_key = (1u128 << 16) | 1u128;
             i += 1;
         }
 
         // Fast cutoff before ML scoring & sorting when all evasions are fresh TT misses
         // and `pn = list.len()` already meets `th_tdata.pn` (e.g. every `th_tdata.pn == 1` probe!).
         if all_fresh && !H::HAS_EDGE_DELTA && list.len() <= (PRE_PROOF_MAX as usize) {
-            let pn_val = list.len() as u16;
+            let pn_val = list.len() as u32;
             if pn_val >= th_tdata.pn || 1 >= th_tdata.dn || 1 >= th_tdata.sh {
                 mvlist.tdata = TData {
                     pn: pn_val,
@@ -3268,11 +3461,11 @@ impl Solver {
             for item in list.iter_mut() {
                 let dp = item.pn_delta;
                 if dp > 0 && item.tdata.pn > 0 && item.tdata.pn <= EDGE_PN_CEIL {
-                    item.tdata.pn = item.tdata.pn.saturating_add(dp as u16).min(EDGE_PN_CEIL);
+                    item.tdata.pn = item.tdata.pn.saturating_add(dp as u32).min(EDGE_PN_CEIL);
                 }
                 let d = item.dn_delta();
                 if d > 0 && item.tdata.dn > 0 && item.tdata.dn <= EDGE_DN_CEIL {
-                    item.tdata.dn = item.tdata.dn.saturating_add(d as u16).min(EDGE_DN_CEIL);
+                    item.tdata.dn = item.tdata.dn.saturating_add(d as u32).min(EDGE_DN_CEIL);
                 }
             }
         }
@@ -3322,40 +3515,74 @@ impl Solver {
                 return;
             }
 
+            let self_ou = pos.self_ou();
+            let atk_dist = DISTANCE[self_ou][pos.attack_sq()];
+            let use_sum_pn = pos.count() < SUM_PN_MAX_DEPTH;
+            let shallow_fold = pos.count() < SHALLOW_FOLD_MAX_DEPTH;
+            let fold_pn_ceil = if shallow_fold {
+                SHALLOW_FOLD_CEIL
+            } else {
+                PRE_PROOF_MAX
+            };
+            let fold_dn_ceil = if shallow_fold {
+                SHALLOW_FOLD_CEIL
+            } else {
+                PRE_DISPROOF_MAX
+            };
             let pcnt;
+            let mut delayed_pen: u32;
             loop {
                 mvlist.tdata.dn = list[0].tdata.dn;
-                let (pn_val, p) = proof_number(&list);
-                mvlist.tdata.pn = pn_val;
+                delayed_pen = folded_ray_penalty(atk_dist, mvlist.head_move(), list);
+                let (pn_raw, p) = proof_number_at(list, use_sum_pn);
+                mvlist.tdata.pn = if pn_raw > 0 && pn_raw < INFINATE && delayed_pen > 0 {
+                    (INFINATE - 1).min(pn_raw.saturating_add(delayed_pen))
+                } else {
+                    pn_raw
+                };
                 mvlist.tdata.sh = list[0].tdata.sh.saturating_add(1);
 
-                if mvlist.tdata.pn > PRE_PROOF_MAX
+                if ryuma_flag
+                    && mvlist.tdata.pn > fold_pn_ceil
                     && mvlist.tdata.dn != 0
                     && list.len() > 1
                     && list[1].tdata.pn != 0
                     && list[0].cap_koma == 0
                 {
-                    // GHI (pn growth) mitigation: fold max-pn move into head
-                    let mut max_idx = 0;
+                    let mut max_idx: Option<usize> = None;
                     for idx in 1..list.len() {
-                        if list[idx].tdata.pn > list[max_idx].tdata.pn {
-                            max_idx = idx;
+                        let hm = list[idx].head_move();
+                        if list[idx].tdata.pn != 0
+                            && list[idx].cap_koma == 0
+                            && (!hm.is_board_move() || hm.prev_pos as usize != self_ou)
+                            && max_idx.is_none_or(|mi| list[idx].tdata.pn > list[mi].tdata.pn)
+                        {
+                            max_idx = Some(idx);
                         }
                     }
-                    let max_item = list.remove(max_idx);
-                    if SIMPLE {
-                        sort_and_simple(list);
+                    if let Some(mi) = max_idx {
+                        let max_item = list.remove(mi);
+                        if SIMPLE {
+                            sort_and_simple(list);
+                        } else {
+                            sort_and(list);
+                        }
+                        list[0].fold_moves_from(max_item);
                     } else {
-                        sort_and(list);
+                        pcnt = p;
+                        break;
                     }
-                    list[0].fold_moves_from(max_item);
-                } else if list[0].tdata.pn != 0
-                    && list[0].tdata.dn > PRE_DISPROOF_MAX
+                } else if ryuma_flag
+                    && list[0].tdata.pn != 0
+                    && list[0].tdata.dn > fold_dn_ceil
                     && list.len() > 1
                     && list[1].tdata.pn != 0
                     && list[1].tdata.dn != 0
+                    && list[1].cap_koma == 0
+                    && (!list[1].head_move().is_board_move()
+                        || list[1].head_move().prev_pos as usize != self_ou)
                 {
-                    // GHI (dn growth) mitigation: fold second move into head
+                    // GHI (dn growth) mitigation: fold non-king non-capture interposition into head
                     let second = list.remove(1);
                     list[0].fold_moves_from(second);
                 } else {
@@ -3402,6 +3629,11 @@ impl Solver {
                 return;
             }
 
+            let eff_th_pn = if th_tdata.pn >= INFINATE - 1 {
+                th_tdata.pn
+            } else {
+                th_tdata.pn.saturating_sub(delayed_pen)
+            };
             let c_threshold = if list.len() > 1 {
                 let s1_dn = list[1].tdata.dn;
                 let edn = if self.config.eps_dn_shift > 0 {
@@ -3412,30 +3644,30 @@ impl Solver {
                     0
                 };
                 let dn_step = if edn > 0 {
-                    1u16.saturating_add(s1_dn >> edn)
+                    1u32.saturating_add(s1_dn >> edn)
                 } else {
                     1
                 };
                 TData {
                     dn: th_tdata.dn.min(s1_dn.saturating_add(dn_step)),
-                    pn: th_tdata.pn.saturating_sub(pcnt),
+                    pn: child_pn_threshold(list, 0, eff_th_pn, pcnt, use_sum_pn),
                     sh: th_tdata.sh.saturating_sub(1),
                 }
             } else {
                 TData {
-                    pn: th_tdata.pn,
+                    pn: eff_th_pn,
                     dn: th_tdata.dn,
                     sh: th_tdata.sh.saturating_sub(1),
                 }
             };
 
             let d_and = if H::HAS_EDGE_DELTA {
-                list[0].dn_delta() as u16
+                list[0].dn_delta() as u32
             } else {
                 0
             };
             let dp_and = if H::HAS_EDGE_DELTA {
-                list[0].pn_delta as u16
+                list[0].pn_delta as u32
             } else {
                 0
             };
@@ -3537,12 +3769,12 @@ impl Solver {
                         let dp = item.pn_delta;
                         if dp > 0 && item.tdata.pn > 0 && item.tdata.pn <= EDGE_PN_CEIL {
                             item.tdata.pn =
-                                item.tdata.pn.saturating_add(dp as u16).min(EDGE_PN_CEIL);
+                                item.tdata.pn.saturating_add(dp as u32).min(EDGE_PN_CEIL);
                         }
                         let d = item.dn_delta();
                         if d > 0 && item.tdata.dn > 0 && item.tdata.dn <= EDGE_DN_CEIL {
                             item.tdata.dn =
-                                item.tdata.dn.saturating_add(d as u16).min(EDGE_DN_CEIL);
+                                item.tdata.dn.saturating_add(d as u32).min(EDGE_DN_CEIL);
                         }
                     }
                 }
@@ -3634,7 +3866,7 @@ impl Solver {
                 && item.tdata.sh == 0
                 && item.head_move().is_drop()
             {
-                item.tdata.pn = item.length as u16;
+                item.tdata.pn = item.length as u32;
             }
         }
 
@@ -3843,7 +4075,7 @@ impl Solver {
                 let thdata = TData {
                     pn: 1,
                     dn: INFINATE - 1,
-                    sh: 3u16.max(self.tbase.gc_max_level + 1),
+                    sh: 3u16.max(self.tbase.gc_max_level.min(8000) as u16 + 1),
                 };
                 self.bn_search_and::<P, H, false>(&child_pos, thdata, &mut list[i], heuristic);
             }
@@ -3855,7 +4087,7 @@ impl Solver {
                 && item.tdata.sh == 0
                 && item.head_move().is_drop()
             {
-                item.tdata.pn = item.length as u16;
+                item.tdata.pn = item.length as u32;
             }
         }
 
@@ -4127,7 +4359,7 @@ impl Solver {
                         let saved_tl = self.config.time_limit_secs.take();
                         let saved_susp = self.suspend;
                         self.suspend = false;
-                        'probe_or: for cap_pn in [4u16, 16, 64, 256, 1024, INFINATE - 1] {
+                        'probe_or: for cap_pn in [4u32, 16, 64, 256, 1024, INFINATE - 1] {
                             let th = TData {
                                 pn: cap_pn,
                                 dn: INFINATE - 1,
@@ -4637,7 +4869,7 @@ impl Solver {
                 && item.tdata.sh == 0
                 && item.head_move().is_drop()
             {
-                item.tdata.pn = item.length as u16;
+                item.tdata.pn = item.length as u32;
             }
         }
 
@@ -4815,9 +5047,9 @@ impl Solver {
                         let is_spare_drop = hm.is_drop()
                             && (cur_spare & (1u8 << (hm.hand_ktype().saturating_sub(1) & 7))) != 0;
                         let (pn_cap, node_cap) = if is_spare_drop || tmp_or.hinc() {
-                            (24u16, 96u64)
+                            (24u32, 96u64)
                         } else {
-                            (6u16, 24u64)
+                            (6u32, 24u64)
                         };
                         if list[j].tdata.pn < pn_cap {
                             let child_pos = pos.move_forward(hm);
@@ -5365,7 +5597,7 @@ impl Solver {
                     Some(m)
                 } else {
                     let mut found = None;
-                    'probe: for cap_pn in [4u16, 16, 64, 256, 1024] {
+                    'probe: for cap_pn in [4u32, 16, 64, 256, 1024] {
                         let th = TData {
                             pn: cap_pn,
                             dn: INFINATE - 1,

@@ -13,22 +13,22 @@ use crate::futsuu::futsuu_kernel::{
 };
 use crate::futsuu::types::{
     koma_to_kind, ktype_to_kind, KeyState, MKey, MKeyCmp, Move, MvItem, TData, Turn, FU, GI, HI,
-    KA, KE, KI, KY, PROMOTED,
+    INFINATE, KA, KE, KI, KY, PROMOTED,
 };
 use crate::piece::Kind;
 
-/// Branchless 64-bit sort key for OR nodes (attacker / 詰方), encoding all 13 tie-breaking
-/// levels of `proof_number_comp` into a single `u64` integer comparison.
+/// Branchless 128-bit sort key for OR nodes (attacker / 詰方), encoding exact `u32` `(pn, dn)`
+/// plus all 11 tie-breaking levels of `proof_number_comp` into one register-pair comparison.
 #[inline(always)]
-pub fn or_sort_key(a: &MvItem) -> u64 {
-    let pn = u64::from(a.tdata.pn.min(0x7fff));
-    let dn_raw = a.tdata.dn.min(0x7fff);
+pub fn or_sort_key(a: &MvItem) -> u128 {
+    let pn = u128::from(a.tdata.pn.min(INFINATE));
+    let dn_raw = a.tdata.dn.min(INFINATE);
     // Break `pn` ties among `unknown` moves (`0 < pn < INFINATE`) by descending `dn`
     // so forcing checks (hard for defender to refute) stay ahead of easily refuted siblings.
-    let dn = if a.tdata.pn > 0 && a.tdata.pn < 0x7fff {
-        u64::from(0x7fff - dn_raw)
+    let dn = if a.tdata.pn > 0 && a.tdata.pn < INFINATE {
+        u128::from(INFINATE - dn_raw)
     } else {
-        u64::from(dn_raw)
+        u128::from(dn_raw)
     };
     let not_imm = u64::from(!(a.tdata.pn == 0 && a.tdata.sh == 0));
     let not_inc = u64::from(!a.inc());
@@ -54,23 +54,22 @@ pub fn or_sort_key(a: &MvItem) -> u64 {
         (inv_cap << 8) | (not_board << 7) | (not_prom << 6) | (inv_drop << 3) | length
     };
 
-    (pn << 49)
-        | (dn << 34)
-        | (not_imm << 33)
+    let low = (not_imm << 33)
         | (not_inc << 32)
         | (sh << 21)
         | (pr << 20)
         | (cu << 19)
         | (nouse2 << 13)
-        | tie13
+        | tie13;
+    (pn << 64) | (dn << 36) | u128::from(low)
 }
 
-/// Branchless 64-bit sort key for AND nodes (defender / 玉方), encoding all 11 tie-breaking
-/// levels of `disproof_number_comp` into a single `u64` integer comparison.
+/// Branchless 128-bit sort key for AND nodes (defender / 玉方), encoding exact `u32` `(dn, pn)`
+/// plus all tie-breaking levels of `disproof_number_comp`.
 #[inline(always)]
-pub fn and_sort_key(a: &MvItem) -> u64 {
-    let dn = u64::from(a.tdata.dn.min(0x7fff));
-    let pn = u64::from(a.tdata.pn.min(0x7fff));
+pub fn and_sort_key(a: &MvItem) -> u128 {
+    let dn = u128::from(a.tdata.dn.min(INFINATE));
+    let pn = u128::from(a.tdata.pn.min(INFINATE));
     let inc = u64::from(a.inc());
     let nouse2 = u64::from(a.nouse2.min(63));
     let sh_clamped = a.tdata.sh.min(0x7ff);
@@ -101,7 +100,10 @@ pub fn and_sort_key(a: &MvItem) -> u64 {
         (not_board << 14) | (inv_cap << 9) | (src_ord << 4) | (not_prom << 3) | drop_ord
     };
 
-    (dn << 48) | (pn << 33) | (inc << 32) | (nouse2 << 26) | (sh_ord << 15) | tie15
+    let low = (inc << 32) | (nouse2 << 26) | (sh_ord << 15) | tie15;
+    let is_rep = u128::from(a.is_rep());
+    let inv_rep = u128::from(u16::MAX - a.rep_plus1);
+    (dn << 80) | (is_rep << 78) | (inv_rep << 60) | (pn << 36) | u128::from(low)
 }
 
 #[inline(always)]
@@ -149,7 +151,7 @@ pub fn sort_or(list: &mut [MvItem]) {
 }
 
 #[inline(always)]
-fn shift_head_to(list: &mut [MvItem], key: u64) {
+fn shift_head_to(list: &mut [MvItem], key: u128) {
     let len = list.len();
     if len <= 1 || key <= list[1].sort_key {
         return;
@@ -238,13 +240,13 @@ pub fn proof_koma<P: PositionBackend>(pos: &P) -> MKey {
 
 /// Simplified OR sort key for `simple_mate` mode (omits `hinc` / `nouse2`; prefers `equal_tsumi` over `super_tsumi`, `sh` up to 8191).
 #[inline(always)]
-pub fn or_sort_key_simple(a: &MvItem) -> u64 {
-    let pn = u64::from(a.tdata.pn.min(0x7fff));
-    let dn_raw = a.tdata.dn.min(0x7fff);
-    let dn = if a.tdata.pn > 0 && a.tdata.pn < 0x7fff {
-        u64::from(0x7fff - dn_raw)
+pub fn or_sort_key_simple(a: &MvItem) -> u128 {
+    let pn = u128::from(a.tdata.pn.min(INFINATE));
+    let dn_raw = a.tdata.dn.min(INFINATE);
+    let dn = if a.tdata.pn > 0 && a.tdata.pn < INFINATE {
+        u128::from(INFINATE - dn_raw)
     } else {
-        u64::from(dn_raw)
+        u128::from(dn_raw)
     };
     let not_imm = u64::from(!(a.tdata.pn == 0 && a.tdata.sh == 0));
     let cu = u64::from(a.cu());
@@ -267,21 +269,15 @@ pub fn or_sort_key_simple(a: &MvItem) -> u64 {
     } else {
         (inv_cap << 8) | (not_board << 7) | (not_prom << 6) | (inv_drop << 3) | length
     };
-    (pn << 49)
-        | (dn << 34)
-        | (not_imm << 33)
-        | (cu << 32)
-        | (sh << 19)
-        | (is_super << 18)
-        | (pr << 17)
-        | tie13
+    let low = (not_imm << 33) | (cu << 32) | (sh << 19) | (is_super << 18) | (pr << 17) | tie13;
+    (pn << 64) | (dn << 36) | u128::from(low)
 }
 
 /// Simplified AND sort key for `simple_mate` mode (omits `inc`, `nouse2`; orders `pn == 0` by max `sh` up to 8191).
 #[inline(always)]
-pub fn and_sort_key_simple(a: &MvItem) -> u64 {
-    let dn = u64::from(a.tdata.dn.min(0x7fff));
-    let pn = u64::from(a.tdata.pn.min(0x7fff));
+pub fn and_sort_key_simple(a: &MvItem) -> u128 {
+    let dn = u128::from(a.tdata.dn.min(INFINATE));
+    let pn = u128::from(a.tdata.pn.min(INFINATE));
     let sh_clamped = a.tdata.sh.min(0x1fff);
     let sh_ord = u64::from(if a.tdata.pn == 0 {
         0x1fff - sh_clamped
@@ -308,7 +304,10 @@ pub fn and_sort_key_simple(a: &MvItem) -> u64 {
     } else {
         (not_board << 14) | (inv_cap << 9) | (src_ord << 4) | (not_prom << 3) | drop_ord
     };
-    (dn << 48) | (pn << 33) | (sh_ord << 18) | tie15
+    let low = (sh_ord << 18) | tie15;
+    let is_rep = u128::from(a.is_rep());
+    let inv_rep = u128::from(u16::MAX - a.rep_plus1);
+    (dn << 80) | (is_rep << 78) | (inv_rep << 60) | (pn << 36) | u128::from(low)
 }
 
 #[inline]
@@ -550,7 +549,7 @@ pub fn disproof_koma_and<P: PositionBackend>(pos: &P, mvlist: &mut MvItem, best_
     mvlist.set_inc(tmkey.compare(mvlist.mkey) == MKeyCmp::Equal);
 }
 
-type ScoredEvasion = (Reverse<u16>, u16, u64, MKey, Move);
+type ScoredEvasion = (Reverse<u32>, u32, u64, MKey, Move);
 
 struct CoindCheckBranch<P> {
     q: P,
@@ -1028,7 +1027,7 @@ mod tests {
             0
         };
         let mut item = MvItem::single_with_hints(mv, src_koma, cap_koma);
-        let pns = [0u16, 1, 2, 5, 100, INFINATE];
+        let pns = [0u32, 1, 2, 5, 100, 50_000, INFINATE];
         let shs = [0u16, 1, 2, 30, 545, 2000];
         item.tdata = TData {
             pn: pns[rng.gen_range(0..pns.len())],

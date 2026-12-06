@@ -36,13 +36,13 @@ struct MCardNode {
     mkey: MKey,        // 8B
     next: u32,         // 4B
     tlist_tail: u32,   // 4B (overflow depths; NONE for >99% of cards)
-    head_tdata: TData, // 6B
+    head_tdata: TData, // 12B
+    cpn: u32,          // 4B
     head_dp: i16,      // 2B
-    cpn: u16,          // 2B
     nouse: u8,         // 1B
     flags: u8,         // 1B
 }
-const _: () = assert!(std::mem::size_of::<MCardNode>() == 28);
+const _: () = assert!(std::mem::size_of::<MCardNode>() == 36);
 
 impl MCardNode {
     #[inline(always)]
@@ -97,8 +97,8 @@ pub struct TBase {
     pub num: usize,
     pub pr_num: usize,
     pub gc_num: u16,
-    pub gc_max_level: u16,
-    pub root_pn: u16,
+    pub gc_max_level: u32,
+    pub root_pn: u32,
     pub preserve_even_tsumi: bool,
     hs_depth: u8,
     table: Vec<u32>,
@@ -331,7 +331,7 @@ impl TBase {
     fn should_delete_entry(
         tdata: TData,
         dp: i16,
-        gc_level: u16,
+        gc_level: u32,
         tsumi_delete_flag: bool,
         preserve_even_tsumi: bool,
         n_tsumi: &mut usize,
@@ -354,7 +354,7 @@ impl TBase {
             if gc_level < GC_DELETE_OFFSET {
                 tdata.sh.is_multiple_of(2)
             } else {
-                tdata.sh.is_multiple_of(2) || tdata.sh < gc_level - 2
+                tdata.sh.is_multiple_of(2) || (tdata.sh as u32) < gc_level - 2
             }
         } else {
             let dp_even = (dp & 1) == 0;
@@ -363,7 +363,7 @@ impl TBase {
     }
 
     pub fn gc(&mut self) {
-        let mut gc_level: u16 = 2u16.max(self.gc_max_level);
+        let mut gc_level: u32 = 2u32.max(self.gc_max_level);
         let mut tsumi_delete_flag = false;
         let mut delete_num: usize = 0;
         let gc_target = self.sz_elm * GC_DELETE_RATE / 100;
@@ -512,9 +512,9 @@ impl TBase {
         let mut equal_tsumi = NONE;
         let mut equal_fudumi = NONE;
         let mut equal_unknown = NONE;
-        let mut tmp_pn: u16 = 1;
-        let mut tmp_dn: u16 = 1;
-        let mut dom_cur_cpn: u16 = 0;
+        let mut tmp_pn: u32 = 1;
+        let mut tmp_dn: u32 = 1;
+        let mut dom_cur_cpn: u32 = 0;
 
         let mut mc = self.zpool[zf as usize].mcard;
         while mc != NONE {
@@ -632,7 +632,7 @@ impl TBase {
             let mcard = self.mpool[equal_unknown as usize];
             if mcard.current() {
                 mv.tdata = TData {
-                    pn: 1u16.max(mcard.cpn).max(dom_cur_cpn),
+                    pn: 1u32.max(mcard.cpn).max(dom_cur_cpn),
                     dn: 1,
                     sh: 0,
                 };
@@ -779,7 +779,7 @@ impl TBase {
         flag: bool,
         force_sh: bool,
     ) {
-        if mv.tdata.pn > INFINATE.saturating_sub(self.root_pn) && mv.tdata.dn != 0 {
+        if mv.tdata.pn > INFINATE.saturating_sub(self.root_pn.min(131_072)) && mv.tdata.dn != 0 {
             return;
         }
         self.maybe_gc();

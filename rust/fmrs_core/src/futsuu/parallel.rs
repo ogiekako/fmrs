@@ -3,7 +3,7 @@
 //! virtual proof/disproof diversification, and ancestor-solved unwinding.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use crate::futsuu::time::Instant;
@@ -26,8 +26,10 @@ use crate::futsuu::proof::{
 };
 use crate::futsuu::shared_tbase::{LocalTerminalEntry, SharedTBase, LOCAL_TT_SIZE};
 use crate::futsuu::solver::{
-    analyze_tsume_pv, compute_spare_mask, copy_proof_fields, initial_or_pn0, sort_and_simple_ab,
-    DefaultHeuristic, SearchHeuristic, SimpleDag, SimpleDagEntry, NO_CU,
+    analyze_tsume_pv, child_dn_threshold, child_pn_threshold, compute_spare_mask,
+    copy_proof_fields, disproof_number_at, folded_ray_penalty, initial_or_pn0, proof_number_at,
+    sort_and_simple_ab, DefaultHeuristic, SearchHeuristic, SimpleDag, SimpleDagEntry, NO_CU,
+    SHALLOW_FOLD_CEIL, SHALLOW_FOLD_MAX_DEPTH, SUM_DN_MAX_DEPTH, SUM_PN_MAX_DEPTH,
 };
 use crate::futsuu::types::{
     sq_file, sq_rank, KeyState, MKey, Move, MoveChain, MvItem, SearchConfig, SearchResult, TData,
@@ -47,7 +49,7 @@ const PROBE_WARMUP_NODES: u64 = 2048;
 const DEEP_CORRIDOR_DEPTH: u16 = 40;
 
 #[inline(always)]
-fn reorder_at_key(list: &mut [MvItem], idx: usize, key: u64) {
+fn reorder_at_key(list: &mut [MvItem], idx: usize, key: u128) {
     list[idx].sort_key = key;
     if idx > 0 && key < list[idx - 1].sort_key {
         let mut dst = idx - 1;
@@ -160,11 +162,392 @@ impl<'a> Drop for InFlightGuard<'a> {
     }
 }
 
+const SNDA_MAX_STEPS: usize = 64;
+
+#[inline(always)]
+fn dag_state_hash(zkey: u64, mkey: MKey, is_and: bool, salt: u64) -> u64 {
+    let mut h = zkey
+        ^ mkey.0.wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(27)
+        ^ if is_and { 0xd1b5_4a32_d192_ed03 } else { 0 }
+        ^ salt;
+    h ^= h >> 30;
+    h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h ^= h >> 27;
+    h | 1
+}
+
+#[inline(always)]
+fn dag_child_mask(child_zkey: u64) -> u64 {
+    let mut h = child_zkey.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    h ^= h >> 32;
+    let b0 = (h & 63) as u32;
+    let b1 = ((h >> 13) & 63) as u32;
+    (1u64 << b0) | (1u64 << b1)
+}
+
+#[inline(always)]
+fn advance_path_key(prev: u64, mv: Move, depth: usize) -> u64 {
+    let m = ((mv.prev_pos as u64) | ((mv.new_pos as u64) << 8)).wrapping_add(1);
+    let step = m.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        ^ (depth as u64)
+            .wrapping_add(1)
+            .wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    prev.rotate_left(13).wrapping_mul(0x94d0_49bb_1331_11eb) ^ step
+}
+
+#[repr(C)]
+struct RepSet {
+    ways: [AtomicU64; 2],
+}
+
+#[repr(C, align(32))]
+struct ParentSlot {
+    key: AtomicU64,
+    parent_zkey: AtomicU64,
+    parent_mkey_and: AtomicU64,
+    pndn: AtomicU64,
+}
+
+#[repr(C, align(64))]
+struct ParentSet {
+    ways: [ParentSlot; 2],
+}
+
+#[repr(C)]
+struct DagEdgeSlot {
+    key: AtomicU64,
+    bloom: AtomicU64,
+}
+
+#[repr(C)]
+struct DagEdgeSet {
+    ways: [DagEdgeSlot; 2],
+}
+
+/// Lock-free Kishimoto SNDA/CAA parent-chain table + 2-way `DagEdgeSet` child-`zkey` Bloom table.
+/// Records each node's last active parent `(parent_zkey, parent_mkey, parent_is_and, pn, dn)` across
+/// millions of entries (surviving 100k+ node subtrees in `ib180`/`ib063`), and walks the critical
+/// `(pn, dn)` spine up to `SNDA_MAX_STEPS` to identify the exact branch-root ancestor on `self.path`,
+/// switching BOTH merging children at the branch root from `SUM` to `MAX` (`MvItem::dag_max`).
+const LOCAL_HINT_SIZE: usize = 65536;
+const LOCAL_HINT_MASK: usize = LOCAL_HINT_SIZE - 1;
+
+struct SharedDagTable {
+    parents: Box<[ParentSet]>,
+    parent_mask: usize,
+    edges: Box<[DagEdgeSet]>,
+    edge_mask: usize,
+    reps: Box<[RepSet]>,
+    rep_mask: usize,
+    local_hints: Box<[AtomicU64]>,
+    epoch_salt: AtomicU64,
+}
+
+impl SharedDagTable {
+    fn new(hash_mb: usize) -> Self {
+        let (parent_sets, edge_sets, rep_sets) = if hash_mb >= 4096 {
+            (2_097_152usize, 1_048_576usize, 4_194_304usize)
+        } else if hash_mb >= 256 {
+            (131_072usize, 65_536usize, 131_072usize)
+        } else {
+            (16_384usize, 8_192usize, 16_384usize)
+        };
+        Self {
+            // SAFETY: AtomicU64 is #[repr(transparent)] over u64; all-zero has `key == 0` (empty).
+            parents: unsafe { alloc_zeroed_slice::<ParentSet>(parent_sets) },
+            parent_mask: parent_sets - 1,
+            edges: unsafe { alloc_zeroed_slice::<DagEdgeSet>(edge_sets) },
+            edge_mask: edge_sets - 1,
+            reps: unsafe { alloc_zeroed_slice::<RepSet>(rep_sets) },
+            rep_mask: rep_sets - 1,
+            local_hints: unsafe { alloc_zeroed_slice::<AtomicU64>(LOCAL_HINT_SIZE) },
+            epoch_salt: AtomicU64::new(0x517c_c1b7_2722_0a95),
+        }
+    }
+
+    #[inline]
+    fn clear(&self) {
+        // O(1) epoch bump invalidates all prior keys without faulting or scanning 128 MiB!
+        self.epoch_salt
+            .fetch_add(0x9e37_79b9_7f4a_7c15, Ordering::Relaxed);
+    }
+
+    #[inline(always)]
+    fn salt(&self) -> u64 {
+        self.epoch_salt.load(Ordering::Relaxed)
+    }
+
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn store_parent(
+        &self,
+        child_zkey: u64,
+        child_mkey: MKey,
+        child_is_and: bool,
+        parent_zkey: u64,
+        parent_mkey: MKey,
+        parent_is_and: bool,
+        pn: u32,
+        dn: u32,
+    ) {
+        let salt = self.salt();
+        let key = dag_state_hash(child_zkey, child_mkey, child_is_and, salt);
+        let p_mk_and =
+            (parent_mkey.0 & 0x7fff_ffff_ffff_ffff) | if parent_is_and { 1u64 << 63 } else { 0 };
+        let pndn = (pn as u64) | ((dn as u64) << 32);
+        let set = unsafe {
+            self.parents
+                .get_unchecked(((key >> 11) as usize) & self.parent_mask)
+        };
+        for w in &set.ways {
+            if w.key.load(Ordering::Relaxed) == key {
+                if w.parent_zkey.load(Ordering::Relaxed) != parent_zkey
+                    || w.parent_mkey_and.load(Ordering::Relaxed) != p_mk_and
+                {
+                    w.parent_zkey.store(parent_zkey, Ordering::Relaxed);
+                    w.parent_mkey_and.store(p_mk_and, Ordering::Relaxed);
+                    w.pndn.store(pndn, Ordering::Relaxed);
+                }
+                return;
+            }
+        }
+        for w in &set.ways {
+            if w.key.load(Ordering::Relaxed) == 0 {
+                w.parent_zkey.store(parent_zkey, Ordering::Relaxed);
+                w.parent_mkey_and.store(p_mk_and, Ordering::Relaxed);
+                w.pndn.store(pndn, Ordering::Relaxed);
+                w.key.store(key, Ordering::Relaxed);
+                return;
+            }
+        }
+        let victim = ((key >> 29) & 1) as usize;
+        let w = &set.ways[victim];
+        w.parent_zkey.store(parent_zkey, Ordering::Relaxed);
+        w.parent_mkey_and.store(p_mk_and, Ordering::Relaxed);
+        w.pndn.store(pndn, Ordering::Relaxed);
+        w.key.store(key, Ordering::Relaxed);
+    }
+
+    #[inline(always)]
+    fn lookup_parent(
+        &self,
+        zkey: u64,
+        mkey: MKey,
+        is_and: bool,
+        salt: u64,
+    ) -> Option<(u64, MKey, bool, u32, u32)> {
+        let key = dag_state_hash(zkey, mkey, is_and, salt);
+        let set = unsafe {
+            self.parents
+                .get_unchecked(((key >> 11) as usize) & self.parent_mask)
+        };
+        for w in &set.ways {
+            if w.key.load(Ordering::Relaxed) == key {
+                let pz = w.parent_zkey.load(Ordering::Relaxed);
+                let pma = w.parent_mkey_and.load(Ordering::Relaxed);
+                let pd = w.pndn.load(Ordering::Relaxed);
+                if w.key.load(Ordering::Relaxed) == key {
+                    let p_mk = MKey(pma & 0x7fff_ffff_ffff_ffff);
+                    let p_and = (pma >> 63) != 0;
+                    return Some((pz, p_mk, p_and, pd as u32, (pd >> 32) as u32));
+                }
+            }
+        }
+        None
+    }
+
+    #[inline(always)]
+    fn lookup_bloom(&self, zkey: u64, mkey: MKey, is_and: bool) -> u64 {
+        let key = dag_state_hash(zkey, mkey, is_and, self.salt());
+        let s = unsafe { self.edges.get_unchecked((key as usize) & self.edge_mask) };
+        if s.ways[0].key.load(Ordering::Relaxed) == key {
+            return s.ways[0].bloom.load(Ordering::Relaxed);
+        }
+        if s.ways[1].key.load(Ordering::Relaxed) == key {
+            return s.ways[1].bloom.load(Ordering::Relaxed);
+        }
+        0
+    }
+
+    #[inline]
+    fn mark_pair(&self, zkey: u64, mkey: MKey, is_and: bool, child_z_a: u64, child_z_b: u64) {
+        let key = dag_state_hash(zkey, mkey, is_and, self.salt());
+        let mask = dag_child_mask(child_z_a) | dag_child_mask(child_z_b);
+        let s = unsafe { self.edges.get_unchecked((key as usize) & self.edge_mask) };
+        for w in &s.ways {
+            if w.key.load(Ordering::Relaxed) == key {
+                if (w.bloom.load(Ordering::Relaxed) & mask) != mask {
+                    w.bloom.fetch_or(mask, Ordering::Relaxed);
+                }
+                return;
+            }
+        }
+        for w in &s.ways {
+            let cur = w.key.load(Ordering::Relaxed);
+            if cur == 0 {
+                match w
+                    .key
+                    .compare_exchange(0, key, Ordering::Relaxed, Ordering::Relaxed)
+                {
+                    Ok(_) => {
+                        w.bloom.store(mask, Ordering::Relaxed);
+                        return;
+                    }
+                    Err(actual) if actual == key => {
+                        w.bloom.fetch_or(mask, Ordering::Relaxed);
+                        return;
+                    }
+                    Err(_) => {}
+                }
+            } else if cur == key {
+                w.bloom.fetch_or(mask, Ordering::Relaxed);
+                return;
+            }
+        }
+        let victim = ((key >> 17) & 1) as usize;
+        s.ways[victim].bloom.store(mask, Ordering::Relaxed);
+        s.ways[victim].key.store(key, Ordering::Relaxed);
+    }
+
+    #[inline(always)]
+    fn rep_tag_and_idx(&self, path_key: u64) -> (u64, usize) {
+        let mut h = path_key ^ self.salt();
+        h ^= h >> 30;
+        h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        h ^= h >> 27;
+        let tag47 = (h >> 17).max(1);
+        let idx = (h as usize) & self.rep_mask;
+        (tag47, idx)
+    }
+
+    #[inline(always)]
+    fn lookup_rep(&self, path_key: u64) -> Option<u16> {
+        let (tag47, idx) = self.rep_tag_and_idx(path_key);
+        let set = unsafe { self.reps.get_unchecked(idx) };
+        let w0 = set.ways[0].load(Ordering::Relaxed);
+        if (w0 >> 17) == tag47 {
+            let rp1 = (w0 & 0xffff) as u16;
+            if rp1 != 0 {
+                return Some(rp1);
+            }
+        }
+        let w1 = set.ways[1].load(Ordering::Relaxed);
+        if (w1 >> 17) == tag47 {
+            let rp1 = (w1 & 0xffff) as u16;
+            if rp1 != 0 {
+                return Some(rp1);
+            }
+        }
+        None
+    }
+
+    #[inline]
+    fn store_rep(&self, path_key: u64, rep_plus1: u16, depth: usize) {
+        if rep_plus1 == 0 {
+            return;
+        }
+        let (tag47, idx) = self.rep_tag_and_idx(path_key);
+        let shallow_bit = u64::from(depth < 160) << 16;
+        let word = (tag47 << 17) | shallow_bit | (rep_plus1 as u64);
+        let set = unsafe { self.reps.get_unchecked(idx) };
+        let w0 = set.ways[0].load(Ordering::Relaxed);
+        if w0 == word {
+            return;
+        }
+        if w0 == 0 || (w0 >> 17) == tag47 {
+            set.ways[0].store(word, Ordering::Relaxed);
+            return;
+        }
+        let w1 = set.ways[1].load(Ordering::Relaxed);
+        if w1 == word {
+            return;
+        }
+        if w1 == 0 || (w1 >> 17) == tag47 {
+            set.ways[1].store(word, Ordering::Relaxed);
+            return;
+        }
+        // Protect shallow spine repetitions (`depth < 160`) in Way 0 from deep subtree churn!
+        if depth < 160 {
+            if (w0 & (1u64 << 16)) == 0 {
+                set.ways[0].store(word, Ordering::Relaxed);
+            } else if (w1 & (1u64 << 16)) == 0 {
+                set.ways[1].store(word, Ordering::Relaxed);
+            } else {
+                let victim = ((tag47 >> 7) & 1) as usize;
+                set.ways[victim].store(word, Ordering::Relaxed);
+            }
+        } else if (w1 & (1u64 << 16)) == 0 {
+            set.ways[1].store(word, Ordering::Relaxed);
+        } else if (w0 & (1u64 << 16)) == 0 {
+            set.ways[0].store(word, Ordering::Relaxed);
+        }
+    }
+
+    #[inline(always)]
+    fn king5_tag_and_idx<P: PositionBackend>(&self, pos: &P) -> (u64, usize) {
+        let ou = pos.enemy_ou();
+        let kf = (ou % 9) as i32;
+        let kr = (ou / 9) as i32;
+        let mut h = self.salt() ^ ((ou as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let r0 = (kr - 2).max(0);
+        let r1 = (kr + 2).min(8);
+        let f0 = (kf - 2).max(0);
+        let f1 = (kf + 2).min(8);
+        let mut r = r0;
+        while r <= r1 {
+            let mut f = f0;
+            while f <= f1 {
+                let sq = (r * 9 + f) as usize;
+                let k = pos.board_at(sq) as u64;
+                if k != 0 {
+                    let mix = ((sq as u64 + 1).wrapping_mul(0x517c_c1b7_2722_0a95))
+                        ^ k.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                    h ^= mix.rotate_left(((sq * 7) & 63) as u32);
+                }
+                f += 1;
+            }
+            r += 1;
+        }
+        h ^= h >> 30;
+        h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        h ^= h >> 27;
+        let tag48 = (h >> 16).max(1);
+        let idx = (h as usize) & LOCAL_HINT_MASK;
+        (tag48, idx)
+    }
+
+    #[inline(always)]
+    fn lookup_local_hint<P: PositionBackend>(&self, pos: &P) -> Option<Move> {
+        let (tag48, idx) = self.king5_tag_and_idx(pos);
+        let w = unsafe { self.local_hints.get_unchecked(idx) }.load(Ordering::Relaxed);
+        if (w >> 16) == tag48 {
+            Some(Move {
+                prev_pos: (w & 0xff) as u8,
+                new_pos: ((w >> 8) & 0xff) as u8,
+            })
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    fn record_local_hint<P: PositionBackend>(&self, pos: &P, mv: Move) {
+        let (tag48, idx) = self.king5_tag_and_idx(pos);
+        let word = (tag48 << 16) | (mv.prev_pos as u64) | ((mv.new_pos as u64) << 8);
+        let slot = unsafe { self.local_hints.get_unchecked(idx) };
+        if slot.load(Ordering::Relaxed) != word {
+            slot.store(word, Ordering::Relaxed);
+        }
+    }
+}
+
 #[derive(Copy, Clone)]
 struct PathEntry {
     ks: KeyState,
     tn: Turn,
-    cpn: u16,
+    is_and: bool,
+    child_zkey: u64,
+    cpn: u32,
     prev: u16,
     if_slot: u32,
 }
@@ -194,7 +577,15 @@ impl LocalPathTable {
     }
 
     #[inline(always)]
-    fn push(&mut self, ks: KeyState, tn: Turn, cpn: u16, if_slot: u32) {
+    fn push(
+        &mut self,
+        ks: KeyState,
+        tn: Turn,
+        is_and: bool,
+        child_zkey: u64,
+        cpn: u32,
+        if_slot: u32,
+    ) {
         let b = (ks.zkey as usize) & PATH_MASK;
         let prev = self.buckets[b];
         let idx = self.entries.len() as u16;
@@ -205,6 +596,8 @@ impl LocalPathTable {
         self.entries.push(PathEntry {
             ks,
             tn,
+            is_and,
+            child_zkey,
             cpn,
             prev,
             if_slot,
@@ -237,6 +630,19 @@ impl LocalPathTable {
     }
 
     #[inline(always)]
+    fn find_child_zkey(&self, zkey: u64, mkey: MKey, is_and: bool) -> Option<u64> {
+        let mut idx = self.buckets[(zkey as usize) & PATH_MASK];
+        while idx != u16::MAX {
+            let e = unsafe { *self.entries.get_unchecked(idx as usize) };
+            if e.ks.zkey == zkey && e.is_and == is_and && e.ks.mkey_for(e.tn).0 == mkey.0 {
+                return Some(e.child_zkey);
+            }
+            idx = e.prev;
+        }
+        None
+    }
+
+    #[inline(always)]
     fn self_slot_count(&self, sidx: usize) -> u32 {
         unsafe { *self.slot_counts.get_unchecked(sidx) as u32 }
     }
@@ -244,7 +650,14 @@ impl LocalPathTable {
     /// Apply exact repetition (`MC_CURRENT`) and superior-hand repetition (`mcard.mkey.ge_all(mkey)`)
     /// bounds in L1 cache with zero shared-memory writes.
     #[inline(always)]
-    fn apply_cycle_bounds(&self, cks: &KeyState, mv: &mut MvItem, tn: Turn) {
+    fn apply_cycle_bounds(
+        &self,
+        cks: &KeyState,
+        mv: &mut MvItem,
+        tn: Turn,
+        child_is_and: bool,
+        use_rep_disproof: bool,
+    ) {
         if mv.tdata.pn == 0 || mv.tdata.dn == 0 {
             return;
         }
@@ -253,8 +666,31 @@ impl LocalPathTable {
             return;
         }
         let mkey = cks.mkey_for(tn);
-        let mut exact_cpn: u16 = 0;
-        let mut dom_cpn: u16 = 0;
+        if use_rep_disproof {
+            while idx != u16::MAX {
+                let e = unsafe { *self.entries.get_unchecked(idx as usize) };
+                if e.is_and == child_is_and && e.ks.zkey == cks.zkey {
+                    let anc_mk = e.ks.mkey_for(tn);
+                    if anc_mk.0 == mkey.0
+                        || crate::futsuu::futsuu_kernel::ancestor_dominates_cycle(anc_mk, mkey)
+                    {
+                        mv.tdata = TData {
+                            pn: INFINATE,
+                            dn: 0,
+                            sh: 0,
+                        };
+                        // `self.buckets` is LIFO, so the first hit is the deepest matching ancestor!
+                        mv.set_rep_depth(idx);
+                        mv.set_search(true);
+                        return;
+                    }
+                }
+                idx = e.prev;
+            }
+            return;
+        }
+        let mut exact_cpn: u32 = 0;
+        let mut dom_cpn: u32 = 0;
         while idx != u16::MAX {
             let e = unsafe { *self.entries.get_unchecked(idx as usize) };
             if e.ks.zkey == cks.zkey {
@@ -278,8 +714,11 @@ impl LocalPathTable {
                 sh: 0,
             };
             mv.set_search(true);
-        } else if dom_cpn > mv.tdata.pn {
-            mv.tdata.pn = dom_cpn;
+        } else if dom_cpn > 0 {
+            if dom_cpn > mv.tdata.pn {
+                mv.tdata.pn = dom_cpn;
+            }
+            mv.set_search(true);
         }
     }
 
@@ -375,38 +814,31 @@ impl<'a> HsOracle for WorkerOracle<'a> {
     }
 }
 
-#[inline]
-fn proof_number(list: &[MvItem]) -> (u16, u16) {
-    let mut wpn = list[0].tdata.pn;
-    if wpn == INFINATE && list[0].tdata.dn == 0 {
-        return (INFINATE, 0);
+#[inline(always)]
+fn apply_dag_bloom<P: PositionBackend>(pos: &P, list: &mut [MvItem], bloom: u64) {
+    if bloom == 0 {
+        return;
     }
-    let mut pn: u16 = 0;
-    for item in &list[1..] {
-        if item.tdata.pn == 0 {
-            break;
+    for item in list.iter_mut() {
+        if item.tdata.pn == 0 || item.tdata.dn == 0 {
+            continue;
         }
-        pn = pn.saturating_add(1);
-        wpn = wpn.max(item.tdata.pn);
+        let cks = pos.key_forward_item(item);
+        let m = dag_child_mask(cks.zkey);
+        if (bloom & m) == m {
+            item.set_dag_max(true);
+        }
     }
-    ((INFINATE - 1).min(wpn.saturating_add(pn)), pn)
 }
 
 #[inline]
-fn disproof_number(list: &[MvItem]) -> (u16, u16) {
-    let mut wdn = list[0].tdata.dn;
-    if wdn == INFINATE && list[0].tdata.pn == 0 {
-        return (INFINATE, 0);
-    }
-    let mut dn: u16 = 0;
-    for item in &list[1..] {
-        if item.tdata.dn == 0 {
-            break;
-        }
-        dn = dn.saturating_add(1);
-        wdn = wdn.max(item.tdata.dn);
-    }
-    ((INFINATE - 1).min(wdn.saturating_add(dn)), dn)
+fn proof_number(list: &[MvItem]) -> (u32, u32) {
+    proof_number_at(list, false)
+}
+
+#[inline]
+fn disproof_number(list: &[MvItem]) -> (u32, u32) {
+    disproof_number_at(list, false)
 }
 
 #[inline]
@@ -457,13 +889,14 @@ struct SharedRunState<'a> {
     ni_cache: &'a SharedNiCache,
     inflight: &'a InFlightTable,
     corridor: &'a SharedCorridorTable,
+    dag: &'a SharedDagTable,
     num_workers: usize,
     start: Instant,
     symmetry: bool,
     abort_bn: AtomicBool,
     suspended: AtomicBool,
     global_nodes: CachePaddedAtomicU64,
-    max_thpn: AtomicU16,
+    max_thpn: AtomicU32,
     winner_root: Mutex<Option<MvItem>>,
     scout_stats: Mutex<Option<CycleStats>>,
     external_abort: Option<Arc<AtomicBool>>,
@@ -480,6 +913,7 @@ impl<'a> SharedRunState<'a> {
         ni_cache: &'a SharedNiCache,
         inflight: &'a InFlightTable,
         corridor: &'a SharedCorridorTable,
+        dag: &'a SharedDagTable,
         num_workers: usize,
         start: Instant,
         symmetry: bool,
@@ -491,13 +925,14 @@ impl<'a> SharedRunState<'a> {
             ni_cache,
             inflight,
             corridor,
+            dag,
             num_workers,
             start,
             symmetry,
             abort_bn: AtomicBool::new(false),
             suspended: AtomicBool::new(false),
             global_nodes: CachePaddedAtomicU64(AtomicU64::new(init_nodes)),
-            max_thpn: AtomicU16::new(0),
+            max_thpn: AtomicU32::new(0),
             winner_root: Mutex::new(None),
             scout_stats: Mutex::new(None),
             external_abort: None,
@@ -596,7 +1031,8 @@ struct WorkerCtx<'a, H> {
     raw_epoch: u64,
     local_nodes: u64,
     flushed_nodes: u64,
-    local_max_thpn: u16,
+    local_max_thpn: u32,
+    path_key: u64,
     abort: bool,
     unwind_target: Option<usize>,
     warmup_cap: Option<u64>,
@@ -607,6 +1043,7 @@ struct WorkerCtx<'a, H> {
     use_ni: bool,
     is_cycle_scout: bool,
     in_cycle_probe: bool,
+    allow_rep_disproof: bool,
     skip_root_ni: bool,
     in_make_tree: bool,
 }
@@ -706,7 +1143,7 @@ impl<'a, H> WorkerCtx<'a, H> {
             && use_ni
             && !in_make_tree
             && warmup_cap.is_none()
-            && ((shared.num_workers >= 16 && (tid == 11 || tid == 27))
+            && ((shared.num_workers >= 16 && (tid == 11 || tid == 27 || tid == 43))
                 || (shared.config.use_cycle_skip && tid == scout_tid0));
         if is_cycle_scout && raw.cycle_tracker.is_none() {
             raw.cycle_tracker = Some(Box::new(CycleTracker::new()));
@@ -725,6 +1162,7 @@ impl<'a, H> WorkerCtx<'a, H> {
             local_nodes: 0,
             flushed_nodes: 0,
             local_max_thpn: 0,
+            path_key: 0,
             abort: false,
             unwind_target: None,
             warmup_cap,
@@ -735,6 +1173,7 @@ impl<'a, H> WorkerCtx<'a, H> {
             use_ni,
             is_cycle_scout,
             in_cycle_probe: false,
+            allow_rep_disproof: true,
             skip_root_ni: false,
             in_make_tree,
         }
@@ -771,6 +1210,106 @@ impl<'a, H> WorkerCtx<'a, H> {
     #[inline(always)]
     fn release_list(&mut self, v: Vec<MvItem>) {
         self.mv_pool.push(v);
+    }
+
+    #[inline]
+    fn snda_check_merge(
+        &self,
+        child_ks: &KeyState,
+        tn: Turn,
+        child_is_and: bool,
+        cur_ks: &KeyState,
+        self_is_and: bool,
+    ) {
+        let salt = self.shared.dag.salt();
+        let self_mkey = cur_ks.mkey_for(tn);
+        let Some((pz0, pmk0, pand0, _, _)) =
+            self.shared
+                .dag
+                .lookup_parent(child_ks.zkey, child_ks.mkey_for(tn), child_is_and, salt)
+        else {
+            return;
+        };
+        if pz0 == cur_ks.zkey && pand0 == self_is_and && pmk0.0 == self_mkey.0 {
+            return;
+        }
+        let mut prev_zkey = child_ks.zkey;
+        let mut step_zkey = pz0;
+        let mut step_mkey = pmk0;
+        let mut step_is_and = pand0;
+        let max_steps = (self.path.len() + 1).min(SNDA_MAX_STEPS);
+
+        for _ in 0..max_steps {
+            if step_zkey == cur_ks.zkey && step_is_and == self_is_and && step_mkey.0 == self_mkey.0
+            {
+                if prev_zkey != child_ks.zkey {
+                    self.shared.dag.mark_pair(
+                        cur_ks.zkey,
+                        self_mkey,
+                        self_is_and,
+                        prev_zkey,
+                        child_ks.zkey,
+                    );
+                }
+                return;
+            }
+            if let Some(anc_child_zkey) =
+                self.path.find_child_zkey(step_zkey, step_mkey, step_is_and)
+            {
+                if prev_zkey != anc_child_zkey {
+                    self.shared.dag.mark_pair(
+                        step_zkey,
+                        step_mkey,
+                        step_is_and,
+                        prev_zkey,
+                        anc_child_zkey,
+                    );
+                }
+                return;
+            }
+            let Some((npz, npmk, np_is_and, _, _)) =
+                self.shared
+                    .dag
+                    .lookup_parent(step_zkey, step_mkey, step_is_and, salt)
+            else {
+                return;
+            };
+            prev_zkey = step_zkey;
+            step_zkey = npz;
+            step_mkey = npmk;
+            step_is_and = np_is_and;
+        }
+    }
+
+    #[inline(always)]
+    fn apply_child_rep_bounds(
+        &self,
+        cks: &KeyState,
+        mv: &mut MvItem,
+        tn: Turn,
+        child_is_and: bool,
+    ) {
+        let depth = self.path.len();
+        let use_rep = self.allow_rep_disproof
+            && !self.in_make_tree
+            && !self.in_cycle_probe
+            && (cks.count as usize == depth + 1);
+        self.path
+            .apply_cycle_bounds(cks, mv, tn, child_is_and, use_rep);
+        if use_rep && mv.tdata.pn != 0 && mv.tdata.dn != 0 {
+            let cpk = advance_path_key(self.path_key, mv.head_move(), depth);
+            if let Some(rp1) = self.shared.dag.lookup_rep(cpk) {
+                if (rp1 as usize) <= depth + 1 {
+                    mv.tdata = TData {
+                        pn: INFINATE,
+                        dn: 0,
+                        sh: 0,
+                    };
+                    mv.rep_plus1 = rp1;
+                    mv.set_search(true);
+                }
+            }
+        }
     }
 
     #[inline(always)]
@@ -2171,7 +2710,7 @@ impl<'a, H> WorkerCtx<'a, H> {
                             && ev_item.tdata.pn > 0
                             && ev_item.tdata.dn > 0
                             && template_side_budget > stage1_budget
-                            && !(ev_item.tdata.pn >= 9 && ev_item.tdata.dn >= 45)
+                            && !(ev_item.tdata.pn >= 32 && ev_item.tdata.dn >= 512)
                         {
                             self.probe_or_bounded_local::<P, SIMPLE>(
                                 &cpos,
@@ -2186,7 +2725,7 @@ impl<'a, H> WorkerCtx<'a, H> {
                             break;
                         }
                         if ev_item.tdata.pn != 0 {
-                            if ev_item.tdata.pn >= 9 && ev_item.tdata.dn >= 45 {
+                            if ev_item.tdata.pn >= 32 && ev_item.tdata.dn >= 512 {
                                 likely_escape = true;
                             }
                             all_ev_proven = false;
@@ -2325,6 +2864,9 @@ impl<'a, H> WorkerCtx<'a, H> {
                         proof_koma_or(or_pos, &mut or_item, &and_item);
                     }
                     self.shared.tbase.update(&or_ks, &mut or_item, tn);
+                    if or_pos.count() > 0 {
+                        self.shared.dag.record_local_hint(or_pos, or_mv);
+                    }
                     if P::SUPPORTS_NI && self.use_ni && or_pos.count() > 0 {
                         self.ni_record_or_proof(or_pos, &or_item, &and_item, MIN_NI_INSERT_WORK);
                     }
@@ -2400,7 +2942,7 @@ impl<'a, H> WorkerCtx<'a, H> {
             && pos.count() < max_d - 1;
         let want_cyc = self.is_cycle_scout
             && !self.in_cycle_probe
-            && pos.count() >= 32
+            && pos.count() >= 4
             && th_tdata.pn >= 2
             && th_tdata.sh >= 2
             && pos.count() < max_d - 1;
@@ -2415,7 +2957,7 @@ impl<'a, H> WorkerCtx<'a, H> {
             {
                 return;
             }
-            if pos.count() >= DEEP_CORRIDOR_DEPTH
+            if pos.count() >= 16
                 && self
                     .cycle_tracker
                     .as_ref()
@@ -2535,8 +3077,8 @@ impl<'a, H> WorkerCtx<'a, H> {
         let mut has_mate = false;
         let mut has_fudumi = false;
         let mut all_unsearched = true;
-        let mut min_pn: u16 = INFINATE;
-        let mut max_dn: u16 = 0;
+        let mut min_pn: u32 = INFINATE;
+        let mut max_dn: u32 = 0;
 
         for i in 0..n {
             let cur_cks = ks0;
@@ -2559,7 +3101,7 @@ impl<'a, H> WorkerCtx<'a, H> {
                     .tbase
                     .lookup_cached(&cur_cks, &mut list[i], tn, &mut self.local_tt);
             }
-            self.path.apply_cycle_bounds(&cur_cks, &mut list[i], tn);
+            self.apply_child_rep_bounds(&cur_cks, &mut list[i], tn, true);
 
             let item = &mut list[i];
             if item.tdata.pn == 0 {
@@ -2584,7 +3126,7 @@ impl<'a, H> WorkerCtx<'a, H> {
             }
             item.length = DISTANCE[enemy_ou][item.head_move().dest()];
             let base_pn0 = initial_or_pn0(enemy_ou, item);
-            item.sort_key = base_pn0 as u64;
+            item.sort_key = base_pn0 as u128;
             if !item.search() {
                 item.tdata.pn = item.tdata.pn.max(base_pn0);
             } else {
@@ -2605,7 +3147,7 @@ impl<'a, H> WorkerCtx<'a, H> {
             && !H::HAS_PN_FLOOR
             && !H::HAS_EDGE_DELTA
         {
-            let dn_val = (INFINATE - 1).min(max_dn.saturating_add((n - 1) as u16));
+            let dn_val = (INFINATE - 2).min(max_dn.saturating_add((n - 1) as u32));
             if dn_val >= th_tdata.dn || min_pn >= th_tdata.pn || 1 >= th_tdata.sh {
                 if !checked_1ply_at_entry
                     && th_tdata.sh >= 2
@@ -2638,6 +3180,16 @@ impl<'a, H> WorkerCtx<'a, H> {
             self.heuristic
                 .score_or_moves_ctx(pos, mvlist.head_move(), gc_num, list);
         }
+        if !self.in_make_tree && !SIMPLE && list.len() > 1 && !has_mate {
+            if let Some(hmv) = self.shared.dag.lookup_local_hint(pos) {
+                for it in list.iter_mut() {
+                    if it.head_move() == hmv && it.tdata.pn > 0 && it.tdata.dn > 0 {
+                        it.ml_tie = 1;
+                        break;
+                    }
+                }
+            }
+        }
         if SIMPLE {
             sort_or_simple(list);
         } else {
@@ -2651,6 +3203,8 @@ impl<'a, H> WorkerCtx<'a, H> {
         } else {
             None
         };
+        let mut prev_dag_bloom: u64 = 0;
+        let mut next_nomate_check: u32 = 512;
 
         loop {
             if !SIMPLE
@@ -2691,17 +3245,55 @@ impl<'a, H> WorkerCtx<'a, H> {
             }
 
             mvlist.tdata.pn = list[0].tdata.pn;
-            if pos.count() == 0
-                && self.tid == 0
-                && self.shared.tbase.root_pn.load(Ordering::Relaxed) != mvlist.tdata.pn
-            {
-                self.shared
-                    .tbase
-                    .root_pn
-                    .store(mvlist.tdata.pn, Ordering::Relaxed);
+            if pos.count() == 0 {
+                if self.tid == 0
+                    && self.shared.tbase.root_pn.load(Ordering::Relaxed) != mvlist.tdata.pn
+                {
+                    self.shared
+                        .tbase
+                        .root_pn
+                        .store(mvlist.tdata.pn, Ordering::Relaxed);
+                }
+                if !self.in_make_tree
+                    && !self.in_cycle_probe
+                    && (self.tid == 0 || !self.allow_rep_disproof)
+                    && mvlist.tdata.pn >= next_nomate_check
+                    && mvlist.tdata.pn < INFINATE
+                {
+                    while next_nomate_check <= mvlist.tdata.pn {
+                        next_nomate_check = next_nomate_check.saturating_mul(4);
+                    }
+                    let tbase = self.shared.tbase;
+                    if crate::futsuu::proof::verify_coinductive_nomate(
+                        pos,
+                        |qks, qtn| {
+                            let mut tmp = MvItem::empty_root();
+                            tbase.lookup(qks, &mut tmp, qtn);
+                            tmp.tdata
+                        },
+                        4096,
+                    ) {
+                        mvlist.tdata = TData::FUDUMI;
+                        mvlist.mkey = ks.mkey_for(tn);
+                        mvlist.clear_rep();
+                        self.shared.tbase.update(&ks, mvlist, tn);
+                        return;
+                    }
+                }
+            }
+            let use_sum_dn = pos.count() > 0 && pos.count() < SUM_DN_MAX_DEPTH;
+            if use_sum_dn && !self.in_make_tree && list.len() > 1 {
+                let bloom = self
+                    .shared
+                    .dag
+                    .lookup_bloom(ks.zkey, ks.mkey_for(tn), false);
+                if bloom != prev_dag_bloom {
+                    apply_dag_bloom(pos, list, bloom);
+                    prev_dag_bloom = bloom;
+                }
             }
             let (dn_val, dcnt) = if pos.count() > 0 {
-                disproof_number(list)
+                disproof_number_at(list, use_sum_dn)
             } else if list[0].tdata.pn == 0 {
                 (INFINATE, 0)
             } else if list.iter().all(|it| it.tdata.dn == 0) {
@@ -2734,13 +3326,60 @@ impl<'a, H> WorkerCtx<'a, H> {
                     return;
                 }
                 if mvlist.tdata.pn == 0 {
+                    mvlist.clear_rep();
+                    if pos.count() > 0 && !self.in_make_tree {
+                        self.shared.dag.record_local_hint(pos, list[0].head_move());
+                    }
                     if SIMPLE {
                         proof_koma_or_simple(mvlist, &list[0]);
                     } else {
                         proof_koma_or(pos, mvlist, &list[0]);
                     }
                 } else if mvlist.tdata.dn == 0 {
+                    let mut min_rep_p1 = u16::MAX;
+                    for it in list.iter() {
+                        if it.rep_plus1 != 0 && it.rep_plus1 < min_rep_p1 {
+                            min_rep_p1 = it.rep_plus1;
+                        }
+                    }
+                    let cur_dep = self.path.len();
+                    if min_rep_p1 != u16::MAX {
+                        let self_p1 = (cur_dep as u16).saturating_add(1).max(1);
+                        mvlist.rep_plus1 = min_rep_p1.min(self_p1);
+                        if !self.in_make_tree
+                            && !self.in_cycle_probe
+                            && pos.count() > 0
+                            && (pos.count() as usize == cur_dep)
+                        {
+                            self.shared
+                                .dag
+                                .store_rep(self.path_key, mvlist.rep_plus1, cur_dep);
+                        }
+                        return;
+                    }
+                    mvlist.clear_rep();
                     disproof_koma_or(pos, mvlist, list);
+                } else if !expanded_any
+                    && !self.in_make_tree
+                    && pos.count() > 0
+                    && pos.count() < SUM_PN_MAX_DEPTH + 32
+                    && list[0].search()
+                    && list[0].tdata.pn > 0
+                    && list[0].tdata.dn > 0
+                    && (list[0].tdata.pn >= 8 || list[0].tdata.dn >= 8)
+                {
+                    let cks0 = pos.key_forward_item(&list[0]);
+                    self.snda_check_merge(&cks0, tn, true, &ks, false);
+                    self.shared.dag.store_parent(
+                        cks0.zkey,
+                        cks0.mkey_for(tn),
+                        true,
+                        ks.zkey,
+                        ks.mkey_for(tn),
+                        false,
+                        list[0].tdata.pn,
+                        list[0].tdata.dn,
+                    );
                 }
                 self.shared
                     .tbase
@@ -2813,7 +3452,7 @@ impl<'a, H> WorkerCtx<'a, H> {
                         self.eps_pn_shift
                     };
                     let step = if eps_shift > 0 && s1 < INFINATE {
-                        1u16.saturating_add(s1 >> eps_shift)
+                        1u32.saturating_add(s1 >> eps_shift)
                     } else {
                         1
                     };
@@ -2827,7 +3466,7 @@ impl<'a, H> WorkerCtx<'a, H> {
                 let c_dn = if th_tdata.dn == INFINATE - 1 {
                     INFINATE - 1
                 } else if pos.count() > 0 {
-                    th_tdata.dn.saturating_sub(dcnt)
+                    child_dn_threshold(list, 0, th_tdata.dn, dcnt, use_sum_dn)
                 } else {
                     th_tdata.dn
                 };
@@ -2842,7 +3481,7 @@ impl<'a, H> WorkerCtx<'a, H> {
                 )
             } else {
                 let mut best_i = 0usize;
-                let mut best_eff = u32::MAX;
+                let mut best_eff = u64::MAX;
                 let mut best_cks = ks;
                 let role = self.tid & 7;
                 let band = (self.tid >> 3) as u32;
@@ -2874,8 +3513,8 @@ impl<'a, H> WorkerCtx<'a, H> {
                     if item.tdata.dn == 0 {
                         break;
                     }
-                    let tpn = item.tdata.pn as u32;
-                    if tpn >= th_tdata.pn as u32 {
+                    let tpn = item.tdata.pn as u64;
+                    if tpn >= th_tdata.pn as u64 {
                         break;
                     }
                     if i > 0 && tpn > (best_eff >> 5) {
@@ -2893,9 +3532,9 @@ impl<'a, H> WorkerCtx<'a, H> {
                         w.saturating_sub(deep_slack)
                     } else {
                         w
-                    };
-                    let v_unit = 1 + (tpn >> shift_v);
-                    let eff = ((tpn + w_eff.min(w_cap) * v_unit) << 5) | (i.min(31) as u32);
+                    } as u64;
+                    let v_unit = 1u64 + (tpn >> shift_v);
+                    let eff = ((tpn + w_eff.min(w_cap as u64) * v_unit) << 5) | (i.min(31) as u64);
 
                     if eff < best_eff {
                         best_eff = eff;
@@ -2906,7 +3545,7 @@ impl<'a, H> WorkerCtx<'a, H> {
                         }
                     }
                 }
-                if best_eff == u32::MAX {
+                if best_eff == u64::MAX {
                     best_cks = pos.key_forward_item(&list[0]);
                 }
 
@@ -2941,7 +3580,7 @@ impl<'a, H> WorkerCtx<'a, H> {
                         self.eps_pn_shift
                     };
                     let step = if eps_shift > 0 && s1 < INFINATE {
-                        1u16.saturating_add(s1 >> eps_shift)
+                        1u32.saturating_add(s1 >> eps_shift)
                     } else {
                         1
                     };
@@ -2953,7 +3592,7 @@ impl<'a, H> WorkerCtx<'a, H> {
                 let raw_c_dn = if th_tdata.dn == INFINATE - 1 {
                     INFINATE - 1
                 } else if pos.count() > 0 {
-                    th_tdata.dn.saturating_sub(dcnt)
+                    child_dn_threshold(list, best_i, th_tdata.dn, dcnt, use_sum_dn)
                 } else {
                     th_tdata.dn
                 };
@@ -3004,16 +3643,60 @@ impl<'a, H> WorkerCtx<'a, H> {
             } else {
                 false
             };
-            self.path.push(ks, tn, mvlist.tdata.pn, path_slot);
+            if !self.in_make_tree
+                && pos.count() > 0
+                && pos.count() < SUM_PN_MAX_DEPTH + 32
+                && (list[best_idx].tdata.pn >= 8 || list[best_idx].tdata.dn >= 8)
+            {
+                self.snda_check_merge(&child_ks, tn, true, &ks, false);
+                self.shared.dag.store_parent(
+                    child_ks.zkey,
+                    child_ks.mkey_for(tn),
+                    true,
+                    ks.zkey,
+                    ks.mkey_for(tn),
+                    false,
+                    list[best_idx].tdata.pn,
+                    list[best_idx].tdata.dn,
+                );
+            }
+            let saved_pk = self.path_key;
+            self.path_key = advance_path_key(saved_pk, chosen_mv, self.path.len());
+            self.path
+                .push(ks, tn, false, child_ks.zkey, mvlist.tdata.pn, path_slot);
             let child_pos = pos.move_forward(chosen_mv);
             self.bn_search_and::<P, SIMPLE>(&child_pos, c_threshold, &mut list[best_idx]);
             self.path.pop();
+            self.path_key = saved_pk;
             if pushed_mv {
                 if let Some(ct) = self.cycle_tracker.as_mut() {
                     ct.pop_move();
                 }
             }
             drop(_if_guard);
+            let sub_nodes = self.local_nodes.saturating_sub(nodes_before);
+            if !self.in_make_tree
+                && !self.abort
+                && self.unwind_target.is_none()
+                && sub_nodes >= 16
+                && pos.count() > 0
+                && pos.count() < SUM_PN_MAX_DEPTH + 32
+                && list[best_idx].tdata.pn > 0
+                && list[best_idx].tdata.dn > 0
+                && (list[best_idx].tdata.pn >= 8 || list[best_idx].tdata.dn >= 8)
+            {
+                self.snda_check_merge(&child_ks, tn, true, &ks, false);
+                self.shared.dag.store_parent(
+                    child_ks.zkey,
+                    child_ks.mkey_for(tn),
+                    true,
+                    ks.zkey,
+                    ks.mkey_for(tn),
+                    false,
+                    list[best_idx].tdata.pn,
+                    list[best_idx].tdata.dn,
+                );
+            }
 
             // Check if an ancestor-solved unwind landed right at this node!
             if self.unwind_target == Some(self.path.len()) {
@@ -3029,7 +3712,6 @@ impl<'a, H> WorkerCtx<'a, H> {
                 return;
             }
 
-            let sub_nodes = self.local_nodes.saturating_sub(nodes_before);
             if H::HAS_ONLINE_LEARNING && best_idx == 0 {
                 self.heuristic.on_or_step(
                     pos,
@@ -3082,7 +3764,7 @@ impl<'a, H> WorkerCtx<'a, H> {
                             self.in_make_tree,
                             &mut self.local_tt,
                         );
-                        self.path.apply_cycle_bounds(&cks, sib, tn);
+                        self.apply_child_rep_bounds(&cks, sib, tn, true);
                         if !sib.search() {
                             sib.tdata.pn = sib.tdata.pn.max(base_pn0);
                         }
@@ -3178,7 +3860,7 @@ impl<'a, H> WorkerCtx<'a, H> {
 
         let mut i = 0;
         let mut all_fresh = !ryuma_flag;
-        let mut best_fudumi: Option<(u64, usize)> = None;
+        let mut best_fudumi: Option<(u128, usize)> = None;
         if list.len() > 1 {
             let cks0 = pos.key_forward_item(&list[0]);
             self.shared.tbase.prefetch(cks0.zkey);
@@ -3198,7 +3880,7 @@ impl<'a, H> WorkerCtx<'a, H> {
                     .tbase
                     .lookup_cached(&child_ks, &mut list[i], tn, &mut self.local_tt);
             }
-            self.path.apply_cycle_bounds(&child_ks, &mut list[i], tn);
+            self.apply_child_rep_bounds(&child_ks, &mut list[i], tn, false);
 
             if list[i].tdata.pn == 0 {
                 all_fresh = false;
@@ -3209,12 +3891,13 @@ impl<'a, H> WorkerCtx<'a, H> {
                 all_fresh = false;
             }
             if list[i].tdata.dn == 0 {
-                if SIMPLE {
+                if SIMPLE && !list[i].is_rep() {
                     mvlist.tdata = TData {
                         pn: INFINATE,
                         dn: 0,
                         sh: list[i].tdata.sh.saturating_add(1),
                     };
+                    mvlist.clear_rep();
                     disproof_koma_and(pos, mvlist, &list[i]);
                     self.shared.tbase.update(&ks, mvlist, tn);
                     return;
@@ -3225,7 +3908,7 @@ impl<'a, H> WorkerCtx<'a, H> {
                 }
                 all_fresh = false;
             }
-            list[i].sort_key = (1u64 << 16) | 1u64;
+            list[i].sort_key = (1u128 << 16) | 1u128;
             i += 1;
         }
 
@@ -3235,6 +3918,18 @@ impl<'a, H> WorkerCtx<'a, H> {
                 dn: 0,
                 sh: list[f_idx].tdata.sh.saturating_add(1),
             };
+            if list[f_idx].is_rep() {
+                let cur_dep = self.path.len();
+                let self_p1 = (cur_dep as u16).saturating_add(1).max(1);
+                mvlist.rep_plus1 = list[f_idx].rep_plus1.min(self_p1);
+                if !self.in_make_tree && !self.in_cycle_probe && (pos.count() as usize == cur_dep) {
+                    self.shared
+                        .dag
+                        .store_rep(self.path_key, mvlist.rep_plus1, cur_dep);
+                }
+                return;
+            }
+            mvlist.clear_rep();
             disproof_koma_and(pos, mvlist, &list[f_idx]);
             self.shared
                 .tbase
@@ -3243,7 +3938,7 @@ impl<'a, H> WorkerCtx<'a, H> {
         }
 
         if all_fresh && !H::HAS_EDGE_DELTA && list.len() <= (PRE_PROOF_MAX as usize) {
-            let pn_val = list.len() as u16;
+            let pn_val = list.len() as u32;
             if pn_val >= th_tdata.pn || 1 >= th_tdata.dn || 1 >= th_tdata.sh {
                 mvlist.tdata = TData {
                     pn: pn_val,
@@ -3273,6 +3968,8 @@ impl<'a, H> WorkerCtx<'a, H> {
         }
 
         let is_multi = self.warmup_cap.is_none();
+        let mut expanded_any = false;
+        let mut prev_dag_bloom: u64 = 0;
 
         loop {
             if ryuma_flag && list.len() > 1 {
@@ -3312,37 +4009,83 @@ impl<'a, H> WorkerCtx<'a, H> {
                 return;
             }
 
+            let self_ou = pos.self_ou();
+            let atk_dist = DISTANCE[self_ou][pos.attack_sq()];
+            let use_sum_pn = pos.count() < SUM_PN_MAX_DEPTH;
+            if use_sum_pn && !self.in_make_tree && list.len() > 1 {
+                let bloom = self.shared.dag.lookup_bloom(ks.zkey, ks.mkey_for(tn), true);
+                if bloom != prev_dag_bloom {
+                    apply_dag_bloom(pos, list, bloom);
+                    prev_dag_bloom = bloom;
+                }
+            }
+            let shallow_fold = pos.count() < SHALLOW_FOLD_MAX_DEPTH;
+            let fold_pn_ceil = if shallow_fold {
+                SHALLOW_FOLD_CEIL
+            } else {
+                PRE_PROOF_MAX
+            };
+            let fold_dn_ceil = if shallow_fold {
+                SHALLOW_FOLD_CEIL
+            } else {
+                PRE_DISPROOF_MAX
+            };
             let pcnt;
+            let mut delayed_pen: u32;
             loop {
                 mvlist.tdata.dn = list[0].tdata.dn;
-                let (pn_val, p) = proof_number(list);
-                mvlist.tdata.pn = pn_val;
+                delayed_pen = if !self.in_make_tree {
+                    folded_ray_penalty(atk_dist, mvlist.head_move(), list)
+                } else {
+                    0
+                };
+                let (pn_raw, p) = proof_number_at(list, use_sum_pn);
+                mvlist.tdata.pn = if pn_raw > 0 && pn_raw < INFINATE && delayed_pen > 0 {
+                    (INFINATE - 1).min(pn_raw.saturating_add(delayed_pen))
+                } else {
+                    pn_raw
+                };
                 mvlist.tdata.sh = list[0].tdata.sh.saturating_add(1);
 
-                if mvlist.tdata.pn > PRE_PROOF_MAX
+                if ryuma_flag
+                    && mvlist.tdata.pn > fold_pn_ceil
                     && mvlist.tdata.dn != 0
                     && list.len() > 1
                     && list[1].tdata.pn != 0
                     && list[0].cap_koma == 0
                 {
-                    let mut max_idx = 0;
+                    let mut max_idx: Option<usize> = None;
                     for idx in 1..list.len() {
-                        if list[idx].tdata.pn > list[max_idx].tdata.pn {
-                            max_idx = idx;
+                        let hm = list[idx].head_move();
+                        if list[idx].tdata.pn != 0
+                            && list[idx].cap_koma == 0
+                            && (!hm.is_board_move() || hm.prev_pos as usize != self_ou)
+                            && max_idx.is_none_or(|mi| list[idx].tdata.pn > list[mi].tdata.pn)
+                        {
+                            max_idx = Some(idx);
                         }
                     }
-                    let max_item = list.remove(max_idx);
-                    if SIMPLE {
-                        sort_and_simple(list);
+                    if let Some(mi) = max_idx {
+                        let max_item = list.remove(mi);
+                        if SIMPLE {
+                            sort_and_simple(list);
+                        } else {
+                            sort_and(list);
+                        }
+                        list[0].fold_moves_from(max_item);
                     } else {
-                        sort_and(list);
+                        pcnt = p;
+                        break;
                     }
-                    list[0].fold_moves_from(max_item);
-                } else if list[0].tdata.pn != 0
-                    && list[0].tdata.dn > PRE_DISPROOF_MAX
+                } else if ryuma_flag
+                    && list[0].tdata.pn != 0
+                    && list[0].tdata.dn > fold_dn_ceil
                     && list.len() > 1
                     && list[1].tdata.pn != 0
                     && list[1].tdata.dn != 0
+                    && list[1].cap_koma == 0
+                    && (!list[1].head_move().is_board_move()
+                        || list[1].head_move().prev_pos as usize != self_ou)
                 {
                     let second = list.remove(1);
                     list[0].fold_moves_from(second);
@@ -3361,8 +4104,24 @@ impl<'a, H> WorkerCtx<'a, H> {
                 || mvlist.tdata.sh >= th_tdata.sh
             {
                 if mvlist.tdata.dn == 0 {
+                    if list[0].is_rep() {
+                        let cur_dep = self.path.len();
+                        let self_p1 = (cur_dep as u16).saturating_add(1).max(1);
+                        mvlist.rep_plus1 = list[0].rep_plus1.min(self_p1);
+                        if !self.in_make_tree
+                            && !self.in_cycle_probe
+                            && (pos.count() as usize == cur_dep)
+                        {
+                            self.shared
+                                .dag
+                                .store_rep(self.path_key, mvlist.rep_plus1, cur_dep);
+                        }
+                        return;
+                    }
+                    mvlist.clear_rep();
                     disproof_koma_and(pos, mvlist, &list[0]);
                 } else if mvlist.tdata.pn == 0 {
+                    mvlist.clear_rep();
                     if SIMPLE {
                         proof_koma_and_simple(pos, mvlist, list);
                     } else if proof_flag {
@@ -3378,6 +4137,26 @@ impl<'a, H> WorkerCtx<'a, H> {
                     } else {
                         proof_koma_and(pos, mvlist, list);
                     }
+                } else if !expanded_any
+                    && !self.in_make_tree
+                    && pos.count() < SUM_PN_MAX_DEPTH + 32
+                    && list[0].search()
+                    && list[0].tdata.pn > 0
+                    && list[0].tdata.dn > 0
+                    && (list[0].tdata.pn >= 8 || list[0].tdata.dn >= 8)
+                {
+                    let cks0 = pos.key_forward_item(&list[0]);
+                    self.snda_check_merge(&cks0, tn, false, &ks, true);
+                    self.shared.dag.store_parent(
+                        cks0.zkey,
+                        cks0.mkey_for(tn),
+                        false,
+                        ks.zkey,
+                        ks.mkey_for(tn),
+                        true,
+                        list[0].tdata.pn,
+                        list[0].tdata.dn,
+                    );
                 }
                 self.shared
                     .tbase
@@ -3394,6 +4173,11 @@ impl<'a, H> WorkerCtx<'a, H> {
                 return;
             }
 
+            let eff_th_pn = if th_tdata.pn >= INFINATE - 1 {
+                th_tdata.pn
+            } else {
+                th_tdata.pn.saturating_sub(delayed_pen)
+            };
             let len = list.len();
             let edn = if gc_num < 2 { self.eps_dn_shift } else { 0 };
             let (best_idx, c_threshold, child_ks) = if len == 1 {
@@ -3401,7 +4185,7 @@ impl<'a, H> WorkerCtx<'a, H> {
                 (
                     0usize,
                     TData {
-                        pn: th_tdata.pn,
+                        pn: eff_th_pn,
                         dn: th_tdata.dn,
                         sh: th_tdata.sh.saturating_sub(1),
                     },
@@ -3410,7 +4194,7 @@ impl<'a, H> WorkerCtx<'a, H> {
             } else if !is_multi || self.tid == 0 {
                 let s1_dn = list[1].tdata.dn;
                 let dn_step = if edn > 0 {
-                    1u16.saturating_add(s1_dn >> edn)
+                    1u32.saturating_add(s1_dn >> edn)
                 } else {
                     1
                 };
@@ -3418,25 +4202,29 @@ impl<'a, H> WorkerCtx<'a, H> {
                     0usize,
                     TData {
                         dn: th_tdata.dn.min(s1_dn.saturating_add(dn_step)),
-                        pn: th_tdata.pn.saturating_sub(pcnt),
+                        pn: child_pn_threshold(list, 0, eff_th_pn, pcnt, use_sum_pn),
                         sh: th_tdata.sh.saturating_sub(1),
                     },
                     pos.key_forward_item(&list[0]),
                 )
             } else {
                 let mut best_i = 0usize;
-                let mut best_eff = u32::MAX;
+                let mut best_eff = u64::MAX;
                 let mut best_cks = ks;
                 let role = self.tid & 7;
                 let band = (self.tid >> 3) as u32;
-                let w_and_cap = if band == 0 { 4 } else { (4 + band).min(8) };
+                let w_and_cap = if band == 0 {
+                    4u64
+                } else {
+                    (4 + band).min(8) as u64
+                };
 
                 for (i, item) in list.iter().enumerate() {
                     if item.tdata.pn == 0 {
                         break;
                     }
-                    let tdn = item.tdata.dn as u32;
-                    if tdn >= th_tdata.dn as u32 {
+                    let tdn = item.tdata.dn as u64;
+                    if tdn >= th_tdata.dn as u64 {
                         break;
                     }
                     if i > 0 && tdn > (best_eff >> 5) {
@@ -3446,9 +4234,9 @@ impl<'a, H> WorkerCtx<'a, H> {
                     let sidx = InFlightTable::slot_idx(cks.zkey, cks.mkey_for(tn));
                     let raw_w = self.shared.inflight.get_slot(sidx);
                     let w = if raw_w == 0 {
-                        0
+                        0u64
                     } else {
-                        raw_w.saturating_sub(self.path.self_slot_count(sidx))
+                        raw_w.saturating_sub(self.path.self_slot_count(sidx)) as u64
                     };
                     let v_unit = if band == 0 {
                         match role {
@@ -3461,10 +4249,16 @@ impl<'a, H> WorkerCtx<'a, H> {
                             0 | 3 => 1 + (tdn >> 2),
                             1 | 5 => 2 + (tdn >> 2),
                             2 | 6 => 2 + (tdn >> 1),
-                            _ => 3 + (tdn >> 1) + band.min(2),
+                            _ => 3 + (tdn >> 1) + (band.min(2) as u64),
                         }
                     };
-                    let eff = ((tdn + w.min(w_and_cap) * v_unit) << 5) | (i.min(31) as u32);
+                    let dag_pen = if i > 0 && item.dag_max() {
+                        1 + (tdn >> 2)
+                    } else {
+                        0
+                    };
+                    let eff =
+                        ((tdn + w.min(w_and_cap) * v_unit + dag_pen) << 5) | (i.min(31) as u64);
 
                     if eff < best_eff {
                         best_eff = eff;
@@ -3475,7 +4269,7 @@ impl<'a, H> WorkerCtx<'a, H> {
                         }
                     }
                 }
-                if best_eff == u32::MAX {
+                if best_eff == u64::MAX {
                     best_cks = pos.key_forward_item(&list[0]);
                 }
 
@@ -3491,7 +4285,7 @@ impl<'a, H> WorkerCtx<'a, H> {
                     raw_next.min(tdn_best.saturating_add((tdn_best >> 1).max(3)))
                 };
                 let dn_step = if edn > 0 && s1_dn < INFINATE {
-                    1u16.saturating_add(s1_dn >> edn)
+                    1u32.saturating_add(s1_dn >> edn)
                 } else {
                     1
                 };
@@ -3502,7 +4296,7 @@ impl<'a, H> WorkerCtx<'a, H> {
                     best_i,
                     TData {
                         dn: th_tdata.dn.min(target_dn),
-                        pn: th_tdata.pn.saturating_sub(pcnt),
+                        pn: child_pn_threshold(list, best_i, eff_th_pn, pcnt, use_sum_pn),
                         sh: th_tdata.sh.saturating_sub(1),
                     },
                     best_cks,
@@ -3533,16 +4327,59 @@ impl<'a, H> WorkerCtx<'a, H> {
             } else {
                 false
             };
-            self.path.push(ks, tn, mvlist.tdata.pn, path_slot);
+            expanded_any = true;
+            if !self.in_make_tree
+                && pos.count() < SUM_PN_MAX_DEPTH + 32
+                && (list[best_idx].tdata.pn >= 8 || list[best_idx].tdata.dn >= 8)
+            {
+                self.snda_check_merge(&child_ks, tn, false, &ks, true);
+                self.shared.dag.store_parent(
+                    child_ks.zkey,
+                    child_ks.mkey_for(tn),
+                    false,
+                    ks.zkey,
+                    ks.mkey_for(tn),
+                    true,
+                    list[best_idx].tdata.pn,
+                    list[best_idx].tdata.dn,
+                );
+            }
+            let saved_pk = self.path_key;
+            self.path_key = advance_path_key(saved_pk, chosen_mv, self.path.len());
+            self.path
+                .push(ks, tn, true, child_ks.zkey, mvlist.tdata.pn, path_slot);
             let child_pos = pos.move_forward(chosen_mv);
             self.bn_search_or::<P, SIMPLE>(&child_pos, c_threshold, &mut list[best_idx]);
             self.path.pop();
+            self.path_key = saved_pk;
             if pushed_mv {
                 if let Some(ct) = self.cycle_tracker.as_mut() {
                     ct.pop_move();
                 }
             }
             drop(_if_guard);
+            let sub_nodes = self.local_nodes.saturating_sub(nodes_before);
+            if !self.in_make_tree
+                && !self.abort
+                && self.unwind_target.is_none()
+                && sub_nodes >= 16
+                && pos.count() < SUM_PN_MAX_DEPTH + 32
+                && list[best_idx].tdata.pn > 0
+                && list[best_idx].tdata.dn > 0
+                && (list[best_idx].tdata.pn >= 8 || list[best_idx].tdata.dn >= 8)
+            {
+                self.snda_check_merge(&child_ks, tn, false, &ks, true);
+                self.shared.dag.store_parent(
+                    child_ks.zkey,
+                    child_ks.mkey_for(tn),
+                    false,
+                    ks.zkey,
+                    ks.mkey_for(tn),
+                    true,
+                    list[best_idx].tdata.pn,
+                    list[best_idx].tdata.dn,
+                );
+            }
 
             if self.unwind_target == Some(self.path.len()) {
                 self.unwind_target = None;
@@ -3557,7 +4394,6 @@ impl<'a, H> WorkerCtx<'a, H> {
                 return;
             }
 
-            let sub_nodes = self.local_nodes.saturating_sub(nodes_before);
             if H::HAS_ONLINE_LEARNING && best_idx == 0 {
                 self.heuristic.on_and_step(
                     pos,
@@ -3575,6 +4411,21 @@ impl<'a, H> WorkerCtx<'a, H> {
                     dn: 0,
                     sh: list[best_idx].tdata.sh.saturating_add(1),
                 };
+                if list[best_idx].is_rep() {
+                    let cur_dep = self.path.len();
+                    let self_p1 = (cur_dep as u16).saturating_add(1).max(1);
+                    mvlist.rep_plus1 = list[best_idx].rep_plus1.min(self_p1);
+                    if !self.in_make_tree
+                        && !self.in_cycle_probe
+                        && (pos.count() as usize == cur_dep)
+                    {
+                        self.shared
+                            .dag
+                            .store_rep(self.path_key, mvlist.rep_plus1, cur_dep);
+                    }
+                    return;
+                }
+                mvlist.clear_rep();
                 disproof_koma_and(pos, mvlist, &list[best_idx]);
                 self.shared.tbase.update(&ks, mvlist, tn);
                 return;
@@ -3602,9 +4453,12 @@ impl<'a, H> WorkerCtx<'a, H> {
                         .tbase
                         .lookup_cached(&cks, &mut next_item, tn, &mut self.local_tt);
                 }
-                self.path.apply_cycle_bounds(&cks, &mut next_item, tn);
+                self.apply_child_rep_bounds(&cks, &mut next_item, tn, false);
                 list.insert(best_idx, next_item);
                 n_inserted += 1;
+            }
+            if n_inserted > 0 {
+                prev_dag_bloom = 0;
             }
 
             if is_multi && sub_nodes >= 24 && list.len() > 1 {
@@ -3622,7 +4476,7 @@ impl<'a, H> WorkerCtx<'a, H> {
                             self.in_make_tree,
                             &mut self.local_tt,
                         );
-                        self.path.apply_cycle_bounds(&cks, &mut list[j], tn);
+                        self.apply_child_rep_bounds(&cks, &mut list[j], tn, false);
                         if list[j].tdata.pn == 0 {
                             if let Some(tail) = list[j].take_tail() {
                                 list.insert(j + 1, split_tail_item(pos, tail));
@@ -3681,6 +4535,7 @@ struct PostTreeBuilder<'a, H, F> {
     ni_cache: &'a SharedNiCache,
     inflight: &'a InFlightTable,
     corridor: &'a SharedCorridorTable,
+    dag: &'a SharedDagTable,
     pool: &'a rayon::ThreadPool,
     scratches: &'a ScratchPool,
     solve_epoch: u64,
@@ -3692,7 +4547,7 @@ struct PostTreeBuilder<'a, H, F> {
     error: bool,
     redundant: bool,
     skip_sh_capped_probes: bool,
-    add_thpn: u16,
+    add_thpn: u32,
     mt_stack: &'a mut std::collections::HashMap<(u64, MKey), u16>,
     simple_dag: &'a mut SimpleDag,
     mv_pool: &'a mut Vec<Vec<MvItem>>,
@@ -3771,6 +4626,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
             self.ni_cache,
             self.inflight,
             self.corridor,
+            self.dag,
             self.pool.current_num_threads(),
             self.start,
             false,
@@ -3817,6 +4673,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
             self.ni_cache,
             self.inflight,
             self.corridor,
+            self.dag,
             self.pool.current_num_threads(),
             self.start,
             false,
@@ -3900,6 +4757,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                 self.ni_cache,
                 self.inflight,
                 self.corridor,
+                self.dag,
                 self.pool.current_num_threads(),
                 self.start,
                 false,
@@ -3978,6 +4836,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                 self.ni_cache,
                 self.inflight,
                 self.corridor,
+                self.dag,
                 self.pool.current_num_threads(),
                 self.start,
                 false,
@@ -4020,6 +4879,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
             self.ni_cache,
             self.inflight,
             self.corridor,
+            self.dag,
             self.pool.current_num_threads(),
             self.start,
             false,
@@ -4111,6 +4971,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
             self.ni_cache,
             self.inflight,
             self.corridor,
+            self.dag,
             self.pool.current_num_threads(),
             self.start,
             false,
@@ -4483,7 +5344,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                 && item.tdata.sh == 0
                 && item.head_move().is_drop()
             {
-                item.tdata.pn = item.length as u16;
+                item.tdata.pn = item.length as u32;
             }
         }
 
@@ -4727,7 +5588,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                 let thdata = TData {
                     pn: 1,
                     dn: INFINATE - 1,
-                    sh: 3u16.max(self.tbase.gc_max_level() + 1),
+                    sh: 3u16.max(self.tbase.gc_max_level().min(8000) as u16 + 1),
                 };
                 self.probe_and::<P, false>(&child_pos, thdata, &mut list[i]);
             }
@@ -4739,7 +5600,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                 && item.tdata.sh == 0
                 && item.head_move().is_drop()
             {
-                item.tdata.pn = item.length as u16;
+                item.tdata.pn = item.length as u32;
             }
         }
 
@@ -5250,7 +6111,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                 && item.tdata.sh == 0
                 && item.head_move().is_drop()
             {
-                item.tdata.pn = item.length as u16;
+                item.tdata.pn = item.length as u32;
             }
         }
 
@@ -5429,9 +6290,9 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                         let is_spare_drop = hm.is_drop()
                             && (cur_spare & (1u8 << (hm.hand_ktype().saturating_sub(1) & 7))) != 0;
                         let (pn_cap, node_cap) = if is_spare_drop || tmp_or.hinc() {
-                            (24u16, 96u64)
+                            (24u32, 96u64)
                         } else {
-                            (6u16, 24u64)
+                            (6u32, 24u64)
                         };
                         if list[j].tdata.pn < pn_cap {
                             let child_pos = pos.move_forward(hm);
@@ -6014,7 +6875,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                     if !has_any_proven_child {
                         let saved_susp = self.suspend;
                         self.suspend = false;
-                        'probe_or: for cap_pn in [4u16, 16, 64, 256, 1024, INFINATE - 1] {
+                        'probe_or: for cap_pn in [4u32, 16, 64, 256, 1024, INFINATE - 1] {
                             let th = TData {
                                 pn: cap_pn,
                                 dn: INFINATE - 1,
@@ -6240,7 +7101,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                     Some(m)
                 } else {
                     let mut found = None;
-                    'probe: for cap_pn in [4u16, 16, 64, 256, 1024, INFINATE - 1] {
+                    'probe: for cap_pn in [4u32, 16, 64, 256, 1024, INFINATE - 1] {
                         let th = TData {
                             pn: cap_pn,
                             dn: INFINATE - 1,
@@ -6361,6 +7222,7 @@ pub struct ParallelEngine {
     ni_cache: SharedNiCache,
     inflight: InFlightTable,
     corridor: SharedCorridorTable,
+    dag: SharedDagTable,
     scratches: ScratchPool,
     solve_epoch: u64,
     mt_stack: std::collections::HashMap<(u64, MKey), u16>,
@@ -6382,7 +7244,9 @@ impl ParallelEngine {
             .stack_size(16 * 1024 * 1024)
             .build()
             .expect("failed to build parallel solver thread pool");
-        let (ni_buckets, ni_meta) = if hash_mb >= 4096 {
+        let (ni_buckets, ni_meta) = if hash_mb >= 32768 {
+            (65536, 1_048_576)
+        } else if hash_mb >= 4096 {
             (16384, 262144)
         } else if hash_mb >= 512 {
             (8192, 262144)
@@ -6395,6 +7259,7 @@ impl ParallelEngine {
             ni_cache: SharedNiCache::new(ni_buckets, ni_meta),
             inflight: InFlightTable::new(),
             corridor: SharedCorridorTable::new(),
+            dag: SharedDagTable::new(hash_mb),
             scratches: ScratchPool::new(n_workers + 1),
             solve_epoch: 0,
             mt_stack: std::collections::HashMap::new(),
@@ -6423,6 +7288,120 @@ impl ParallelEngine {
 
     pub fn cycle_stats(&self) -> Option<CycleStats> {
         self.last_cycle_stats
+    }
+
+    pub fn dump_frontier<P: PositionBackend>(&self, root: &P, max_plies: usize) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut cur = root.clone();
+        let tn = root.turn();
+        let mut path = LocalPathTable::new();
+        let mut path_key = 0u64;
+        for ply in 0..max_plies {
+            let ks = cur.key_state();
+            let mut list = Vec::new();
+            if ply % 2 == 0 {
+                cur.generate_check_fast(&mut list);
+                let enemy_ou = cur.enemy_ou();
+                for it in &mut list {
+                    it.length = DISTANCE[enemy_ou][it.head_move().dest()];
+                    let cks = cur.key_forward_item(it);
+                    self.tbase.lookup(&cks, it, tn);
+                    path.apply_cycle_bounds(&cks, it, tn, true, true);
+                    if it.tdata.pn != 0 && it.tdata.dn != 0 {
+                        let cpk = advance_path_key(path_key, it.head_move(), path.len());
+                        if let Some(rp1) = self.dag.lookup_rep(cpk) {
+                            if (rp1 as usize) <= path.len() + 1 {
+                                it.tdata = TData {
+                                    pn: INFINATE,
+                                    dn: 0,
+                                    sh: 0,
+                                };
+                                it.rep_plus1 = rp1;
+                                it.set_search(true);
+                            }
+                        }
+                    }
+                    if !it.search() && it.tdata.pn == 1 && it.tdata.dn == 1 {
+                        it.tdata.pn = initial_or_pn0(enemy_ou, it);
+                    }
+                }
+                sort_or(&mut list);
+            } else {
+                let mut oracle = WorkerOracle {
+                    tbase: &self.tbase,
+                    local_tt: None,
+                    hs_depth: 0,
+                };
+                cur.generate_evasion_with(&mut oracle, &mut list);
+                let mut i = 0;
+                while i < list.len() {
+                    let cks = cur.key_forward_item(&list[i]);
+                    self.tbase.lookup(&cks, &mut list[i], tn);
+                    path.apply_cycle_bounds(&cks, &mut list[i], tn, false, true);
+                    if list[i].tdata.pn != 0 && list[i].tdata.dn != 0 {
+                        let cpk = advance_path_key(path_key, list[i].head_move(), path.len());
+                        if let Some(rp1) = self.dag.lookup_rep(cpk) {
+                            if (rp1 as usize) <= path.len() + 1 {
+                                list[i].tdata = TData {
+                                    pn: INFINATE,
+                                    dn: 0,
+                                    sh: 0,
+                                };
+                                list[i].rep_plus1 = rp1;
+                                list[i].set_search(true);
+                            }
+                        }
+                    }
+                    if list[i].tdata.pn == 0 {
+                        if let Some(tail) = list[i].take_tail() {
+                            list.insert(i + 1, split_tail_item(&cur, tail));
+                        }
+                    }
+                    i += 1;
+                }
+                sort_and(&mut list);
+            }
+            if list.is_empty() {
+                out.push(format!("ply {:3}: <empty>", ply));
+                break;
+            }
+            let bloom = self
+                .dag
+                .lookup_bloom(ks.zkey, ks.mkey_for(tn), ply % 2 != 0);
+            apply_dag_bloom(&cur, &mut list, bloom);
+            let top: Vec<String> = list
+                .iter()
+                .take(6)
+                .map(|it| {
+                    format!(
+                        "{}({},{},sh={},s={},r={},d={})",
+                        it.head_move().to_sfen(),
+                        it.tdata.pn,
+                        it.tdata.dn,
+                        it.tdata.sh,
+                        u8::from(it.search()),
+                        it.rep_plus1,
+                        u8::from(it.dag_max())
+                    )
+                })
+                .collect();
+            out.push(format!(
+                "ply {:3} [{} n={}]: {}",
+                ply,
+                if ply % 2 == 0 { "OR " } else { "AND" },
+                list.len(),
+                top.join(" | ")
+            ));
+            if !list[0].search() || list[0].tdata.pn == 0 || list[0].tdata.dn == 0 {
+                break;
+            }
+            let chosen = list[0].head_move();
+            let cks = cur.key_forward_item(&list[0]);
+            path_key = advance_path_key(path_key, chosen, path.len());
+            path.push(ks, tn, ply % 2 != 0, cks.zkey, list[0].tdata.pn, u32::MAX);
+            cur = cur.move_forward(chosen);
+        }
+        out
     }
 
     pub fn solve<P: PositionBackend>(&mut self, config: &SearchConfig, root: &P) -> SearchResult {
@@ -6456,7 +7435,7 @@ impl ParallelEngine {
         config: &SearchConfig,
         root: &P,
         make_heuristic: F,
-        max_pn_cap: u16,
+        max_pn_cap: u32,
     ) -> SearchResult
     where
         P: PositionBackend,
@@ -6466,6 +7445,7 @@ impl ParallelEngine {
         self.tbase.clear();
         self.ni_cache.clear();
         self.corridor.clear();
+        self.dag.clear();
         self.last_cycle_stats = None;
         #[cfg(debug_assertions)]
         self.inflight.assert_empty();
@@ -6497,6 +7477,7 @@ impl ParallelEngine {
             &self.ni_cache,
             &self.inflight,
             &self.corridor,
+            &self.dag,
             caller_slot,
             start,
             symmetry,
@@ -6519,6 +7500,7 @@ impl ParallelEngine {
         {
             let mut w0 =
                 WorkerCtx::from_raw::<P>(0, &shared, caller_h, caller_raw, Some(warmup_cap), false);
+            w0.allow_rep_disproof = false;
             if config.simple_mate {
                 w0.bn_search_or::<P, true>(root, th_warmup, &mut root_mv);
             } else {
@@ -6530,11 +7512,12 @@ impl ParallelEngine {
             caller_raw = r_back;
             caller_h = h_back;
 
-            if !w0_abort && (root_mv.tdata.pn == 0 || root_mv.tdata.dn == 0) {
+            if !w0_abort && (root_mv.tdata.pn == 0 || (root_mv.tdata.dn == 0 && !root_mv.is_rep()))
+            {
                 *shared.winner_root.lock().unwrap() = Some(root_mv.clone());
                 shared.abort_bn.store(true, Ordering::Release);
             } else if !w0_abort
-                && root_mv.tdata.pn >= th_warmup.pn
+                && (root_mv.tdata.pn >= th_warmup.pn || root_mv.tdata.dn == 0)
                 && !shared.suspended.load(Ordering::Relaxed)
                 && crate::futsuu::proof::verify_coinductive_nomate(
                     root,
@@ -6543,7 +7526,7 @@ impl ParallelEngine {
                         self.tbase.lookup(ks, &mut tmp, tn);
                         tmp.tdata
                     },
-                    1024,
+                    4096,
                 )
             {
                 let mut done_mv = MvItem::empty_root();
@@ -6594,7 +7577,7 @@ impl ParallelEngine {
             });
         }
 
-        let bn_nodes = shared.global_nodes.load(Ordering::Relaxed);
+        let mut bn_nodes = shared.global_nodes.load(Ordering::Relaxed);
         let bn_secs = start.elapsed().as_secs_f64();
         self.last_bn_nodes = bn_nodes;
         self.last_bn_secs = bn_secs;
@@ -6611,21 +7594,66 @@ impl ParallelEngine {
             .abort_flag
             .as_ref()
             .is_some_and(|f| f.load(Ordering::Relaxed));
-        if mvlist.tdata.pn != 0
-            && mvlist.tdata.dn != 0
-            && !suspend
-            && !final_aborted
-            && crate::futsuu::proof::verify_coinductive_nomate(
+        let hit_rep_root = (mvlist.tdata.dn == 0 && mvlist.is_rep())
+            || (root_mv.tdata.dn == 0 && root_mv.is_rep());
+        if mvlist.tdata.dn == 0 && mvlist.is_rep() {
+            mvlist.tdata = TData {
+                pn: INFINATE - 1,
+                dn: 1,
+                sh: 0,
+            };
+            mvlist.clear_rep();
+        }
+        if mvlist.tdata.pn != 0 && mvlist.tdata.dn != 0 && !suspend && !final_aborted {
+            let mut nomate_ok = crate::futsuu::proof::verify_coinductive_nomate(
                 root,
                 |ks, tn| {
                     let mut tmp = MvItem::empty_root();
                     self.tbase.lookup(ks, &mut tmp, tn);
                     tmp.tdata
                 },
-                4096,
-            )
-        {
-            mvlist.tdata = TData::FUDUMI;
+                32768,
+            );
+            if !nomate_ok && hit_rep_root {
+                shared.abort_bn.store(false, Ordering::Relaxed);
+                let mut cpn_root = MvItem::empty_root();
+                let mut w_cpn =
+                    WorkerCtx::from_raw::<P>(0, &shared, caller_h, caller_raw, None, false);
+                w_cpn.allow_rep_disproof = false;
+                w_cpn.eps_pn_shift = 2;
+                w_cpn.deep_eps_pn_shift = 2;
+                if config.simple_mate {
+                    w_cpn.bn_search_or::<P, true>(root, th_tdata, &mut cpn_root);
+                } else {
+                    w_cpn.bn_search_or::<P, false>(root, th_tdata, &mut cpn_root);
+                }
+                w_cpn.flush_stats();
+                let cpn_abort = w_cpn.abort;
+                let (r_back, h_back) = w_cpn.into_raw();
+                caller_raw = r_back;
+                caller_h = h_back;
+                bn_nodes = shared.global_nodes.load(Ordering::Relaxed);
+                self.last_bn_nodes = bn_nodes;
+                suspend = shared.suspended.load(Ordering::Relaxed);
+                if !cpn_abort && cpn_root.tdata.pn == 0 {
+                    mvlist = cpn_root;
+                } else if !cpn_abort && cpn_root.tdata.dn == 0 && !cpn_root.is_rep() {
+                    mvlist = cpn_root;
+                } else if !suspend {
+                    nomate_ok = crate::futsuu::proof::verify_coinductive_nomate(
+                        root,
+                        |ks, tn| {
+                            let mut tmp = MvItem::empty_root();
+                            self.tbase.lookup(ks, &mut tmp, tn);
+                            tmp.tdata
+                        },
+                        32768,
+                    );
+                }
+            }
+            if nomate_ok && mvlist.tdata.pn != 0 {
+                mvlist.tdata = TData::FUDUMI;
+            }
         }
         let max_thpn = shared.max_thpn.load(Ordering::Relaxed);
 
@@ -6637,6 +7665,7 @@ impl ParallelEngine {
             ni_cache: &self.ni_cache,
             inflight: &self.inflight,
             corridor: &self.corridor,
+            dag: &self.dag,
             pool: &self.pool,
             scratches: &self.scratches,
             solve_epoch: epoch,
@@ -6726,28 +7755,22 @@ impl ParallelEngine {
                     root,
                     post.extract_pv(root),
                 );
-                if suspend {
-                    if p.is_empty() || p.len() % 2 == 0 {
+                if p.is_empty() || p.len() % 2 == 0 {
+                    mate = None;
+                } else {
+                    let mut end_pos = root.clone();
+                    for &mv in &p {
+                        end_pos = end_pos.move_forward(mv);
+                    }
+                    let mut rem_ev = Vec::with_capacity(8);
+                    end_pos.generate_evasion_simple_fast(&mut rem_ev);
+                    if !rem_ev.is_empty() {
                         mate = None;
                     } else {
-                        let mut end_pos = root.clone();
-                        for &mv in &p {
-                            end_pos = end_pos.move_forward(mv);
-                        }
-                        let mut rem_ev = Vec::with_capacity(8);
-                        end_pos.generate_evasion_simple_fast(&mut rem_ev);
-                        if !rem_ev.is_empty() {
-                            mate = None;
-                        } else {
-                            let (_, rem_eff, eff_unused) = analyze_tsume_pv(root, &p);
-                            mvlist.tdata.sh = rem_eff[0];
-                            post.redundant = eff_unused > 0;
-                        }
+                        let (_, rem_eff, eff_unused) = analyze_tsume_pv(root, &p);
+                        mvlist.tdata.sh = rem_eff[0];
+                        post.redundant = eff_unused > 0;
                     }
-                } else if !p.is_empty() && p.len() % 2 == 1 {
-                    let (_, rem_eff, eff_unused) = analyze_tsume_pv(root, &p);
-                    mvlist.tdata.sh = rem_eff[0];
-                    post.redundant = eff_unused > 0;
                 }
                 if mate == Some(true) {
                     p
