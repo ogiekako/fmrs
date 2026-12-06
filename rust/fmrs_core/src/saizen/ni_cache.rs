@@ -1771,16 +1771,13 @@ mod tests {
         ];
         for &(sfen, expected) in cases {
             let root = FmrsPos::from_sfen(sfen).unwrap();
-            for &use_ni_cache in &[false, true] {
-                let mut s = Solver::new(SearchConfig {
-                    hash_mb: 32,
-                    use_ni_cache,
-                    node_limit: Some(200_000),
-                    ..Default::default()
-                });
-                let r = s.solve(&root);
-                assert_eq!(r.mate, Some(expected), "sfen={} ni={}", sfen, use_ni_cache);
-            }
+            let mut s = Solver::new(SearchConfig {
+                hash_mb: 32,
+                node_limit: Some(200_000),
+                ..Default::default()
+            });
+            let r = s.solve(&root);
+            assert_eq!(r.mate, Some(expected), "sfen={}", sfen);
         }
     }
 
@@ -2113,34 +2110,23 @@ mod tests {
         // positions where capture happens mid-tree inside a single solve!).
         for &(sfen, _hint) in &adv_sfens {
             let root = FmrsPos::from_sfen(sfen).unwrap();
-            let mut s_off = Solver::new(SearchConfig {
+            let mut s_1t = Solver::new(SearchConfig {
                 hash_mb: 32,
                 threads: 1,
-                use_ni_cache: false,
-                node_limit: Some(200_000),
-                ..Default::default()
-            });
-            let mut s_on = Solver::new(SearchConfig {
-                hash_mb: 32,
-                threads: 1,
-                use_ni_cache: true,
                 node_limit: Some(200_000),
                 ..Default::default()
             });
             let mut s_par = Solver::new(SearchConfig {
                 hash_mb: 64,
                 threads: 4,
-                use_ni_cache: true,
                 node_limit: Some(200_000),
                 ..Default::default()
             });
-            let r_off = s_off.solve(&root);
-            let r_on = s_on.solve(&root);
+            let r_1t = s_1t.solve(&root);
             let r_par = s_par.solve(&root);
-            assert_eq!(r_on.mate, r_off.mate, "1T mismatch on {}", sfen);
-            assert_eq!(r_par.mate, r_off.mate, "4T mismatch on {}", sfen);
-            if r_off.mate == Some(true) {
-                assert_eq!(r_on.mate_steps, r_off.mate_steps, "steps mismatch on {}", sfen);
+            assert_eq!(r_par.mate, r_1t.mate, "4T mismatch on {}", sfen);
+            if r_1t.mate == Some(true) {
+                assert_eq!(r_par.mate_steps, r_1t.mate_steps, "steps mismatch on {}", sfen);
             }
         }
     }

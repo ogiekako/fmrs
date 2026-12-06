@@ -462,6 +462,21 @@ impl SimpleDag {
         None
     }
 
+    #[inline]
+    pub(crate) fn lookup_any_best_mv(&self, zkey: u64, att_mkey: MKey) -> Option<Move> {
+        let cards = self.map.get(&zkey)?;
+        let mut best: Option<(u16, Move)> = None;
+        for &e in cards.iter() {
+            if e.best_mv != Move::default()
+                && att_mkey.ge_all(e.mkey)
+                && best.is_none_or(|(bsh, _)| e.sh < bsh)
+            {
+                best = Some((e.sh, e.best_mv));
+            }
+        }
+        best.map(|(_, mv)| mv)
+    }
+
     #[inline(always)]
     pub(crate) fn lookup(
         &self,
@@ -601,29 +616,17 @@ const STACK_SAFE_BYTES: usize = if cfg!(target_arch = "wasm32") {
 };
 
 impl Solver {
-    pub fn new(mut config: SearchConfig) -> Self {
-        // 最善詰モード固定: 駒余り・無駄合を許容し、厳密ミニマックス最短手数を探索する。
-        config.simple_mate = true;
-        config.use_ni_cache = false;
+    pub fn new(config: SearchConfig) -> Self {
         let n_threads = config.resolved_threads();
-        let (tbase, parallel, ni_cache) = if n_threads > 1 {
+        let (tbase, parallel) = if n_threads > 1 {
             (
                 TBase::new(1),
                 Some(ParallelEngine::new(config.hash_mb, n_threads)),
-                None,
             )
         } else {
-            let ni = if config.use_ni_cache {
-                if config.hash_mb >= 512 {
-                    Some(NiCache::new(8192, 131072))
-                } else {
-                    Some(NiCache::new(4096, 65536))
-                }
-            } else {
-                None
-            };
-            (TBase::new(config.hash_mb), None, ni)
+            (TBase::new(config.hash_mb), None)
         };
+        let ni_cache: Option<NiCache> = None;
         let cycle_tracker = if n_threads == 1 && config.use_cycle_skip {
             Some(CycleTracker::new())
         } else {
@@ -735,10 +738,7 @@ impl Solver {
             sh: max_sh,
         };
         let mut h = DefaultHeuristic;
-        let saved_ni = self.config.use_ni_cache;
-        self.config.use_ni_cache = false;
-        self.bn_search_and::<P, DefaultHeuristic, false>(and_pos, th, mv_item, &mut h);
-        self.config.use_ni_cache = saved_ni;
+        self.bn_search_and::<P, DefaultHeuristic, true>(and_pos, th, mv_item, &mut h);
     }
 
     /// Probe an OR node directly (e.g. after a candidate Defender evasion) without clearing `self.tbase`.
@@ -756,10 +756,7 @@ impl Solver {
             sh: max_sh,
         };
         let mut h = DefaultHeuristic;
-        let saved_ni = self.config.use_ni_cache;
-        self.config.use_ni_cache = false;
-        self.bn_search_or::<P, DefaultHeuristic, false>(or_pos, th, &mut mv_item, &mut h);
-        self.config.use_ni_cache = saved_ni;
+        self.bn_search_or::<P, DefaultHeuristic, true>(or_pos, th, &mut mv_item, &mut h);
         mv_item.tdata
     }
 
@@ -787,6 +784,7 @@ impl Solver {
             return res;
         }
         let hash_mb = self.config.hash_mb;
+        let threads = self.config.resolved_threads();
         let base_nodes = res.nodes;
         let time_limit_secs = self.config.time_limit_secs;
         let node_limit = self.config.node_limit;
@@ -794,6 +792,11 @@ impl Solver {
         let progress_cb = self.progress_cb.clone();
         let initial_ub = res.mate_steps;
         let hint_pv = &res.pv;
+        let hint_dag: Option<&SimpleDag> = if let Some(par) = &self.parallel {
+            Some(par.simple_dag())
+        } else {
+            Some(&self.simple_dag)
+        };
 
         #[cfg(not(target_arch = "wasm32"))]
         let outcome = if initial_ub >= 128 {
@@ -804,6 +807,7 @@ impl Solver {
                     .spawn_scoped(s, || {
                         let mut exact = crate::saizen::exact_minimax::ExactMinimaxSolver::new(
                             hash_mb,
+                            threads,
                             base_nodes,
                             solve_start,
                             time_limit_secs,
@@ -811,7 +815,7 @@ impl Solver {
                             abort_flag,
                             progress_cb,
                         );
-                        exact.solve_exact_with_pv(root, initial_ub, hint_pv)
+                        exact.solve_exact_with_dag(root, initial_ub, hint_pv, hint_dag)
                     })
                     .expect("failed to spawn saizen-exact thread")
                     .join()
@@ -820,6 +824,7 @@ impl Solver {
         } else {
             let mut exact = crate::saizen::exact_minimax::ExactMinimaxSolver::new(
                 hash_mb,
+                threads,
                 base_nodes,
                 solve_start,
                 time_limit_secs,
@@ -827,13 +832,14 @@ impl Solver {
                 abort_flag,
                 progress_cb,
             );
-            exact.solve_exact_with_pv(root, initial_ub, hint_pv)
+            exact.solve_exact_with_dag(root, initial_ub, hint_pv, hint_dag)
         };
 
         #[cfg(target_arch = "wasm32")]
         let outcome = {
             let mut exact = crate::saizen::exact_minimax::ExactMinimaxSolver::new(
                 hash_mb,
+                1,
                 base_nodes,
                 solve_start,
                 time_limit_secs,
@@ -841,14 +847,19 @@ impl Solver {
                 abort_flag,
                 progress_cb,
             );
-            exact.solve_exact_with_pv(root, initial_ub, hint_pv)
+            exact.solve_exact_with_dag(root, initial_ub, hint_pv, hint_dag)
         };
+
+        if let Some(par) = &mut self.parallel {
+            par.clear_simple_dag();
+        } else {
+            self.simple_dag.clear();
+        }
 
         match outcome {
             crate::saizen::exact_minimax::ExactMinimaxOutcome::Mate { steps, pv, nodes } => {
                 res.mate = Some(true);
                 res.mate_steps = steps;
-                res.redundant = false;
                 res.pv = pv;
                 res.nodes = res.nodes.saturating_add(nodes);
                 res.elapsed_secs = solve_start.elapsed().as_secs_f64();
@@ -857,7 +868,6 @@ impl Solver {
             crate::saizen::exact_minimax::ExactMinimaxOutcome::Suspended { nodes } => {
                 res.mate = None;
                 res.mate_steps = 0;
-                res.redundant = false;
                 res.pv.clear();
                 res.nodes = res.nodes.saturating_add(nodes);
                 res.elapsed_secs = solve_start.elapsed().as_secs_f64();
@@ -930,10 +940,7 @@ impl Solver {
         let sp_anchor = 0u8;
         self.stack_root_sp = &sp_anchor as *const u8 as usize;
         self.tbase.clear();
-        self.tbase.preserve_even_tsumi = self.config.simple_mate;
-        if let Some(ni) = &mut self.ni_cache {
-            ni.clear();
-        }
+        self.tbase.preserve_even_tsumi = true;
         if let Some(ct) = &mut self.cycle_tracker {
             ct.clear();
         }
@@ -955,22 +962,14 @@ impl Solver {
         }
 
         let mut mvlist = MvItem::empty_root();
-        let max_sh = if self.config.simple_mate {
-            SIMPLE_MAX_DEPTH
-        } else {
-            TSUME_MAX_DEPTH
-        };
+        let max_sh = SIMPLE_MAX_DEPTH;
         let th_tdata = TData {
             pn: (PROOF_MAX - 1).min(max_pn_cap),
             dn: INFINATE - 1,
             sh: max_sh,
         };
 
-        if self.config.simple_mate {
-            self.bn_search_or::<P, H, true>(root, th_tdata, &mut mvlist, heuristic);
-        } else {
-            self.bn_search_or::<P, H, false>(root, th_tdata, &mut mvlist, heuristic);
-        }
+        self.bn_search_or::<P, H, true>(root, th_tdata, &mut mvlist, heuristic);
         if max_pn_cap > PROOF_MAX - 1
             && mvlist.tdata.pn != 0
             && mvlist.tdata.dn != 0
@@ -982,44 +981,23 @@ impl Solver {
                 dn: INFINATE - 1,
                 sh: max_sh,
             };
-            if self.config.simple_mate {
-                self.bn_search_or::<P, H, true>(root, th_ext, &mut mvlist, heuristic);
-            } else {
-                self.bn_search_or::<P, H, false>(root, th_ext, &mut mvlist, heuristic);
-            }
+            self.bn_search_or::<P, H, true>(root, th_ext, &mut mvlist, heuristic);
         }
         self.last_bn_nodes = self.nodes;
         self.last_bn_secs = self.start.elapsed().as_secs_f64();
 
         if mvlist.tdata.pn == 0 && !self.suspend && !self.error {
             let mt_start = Instant::now();
-            if self.config.simple_mate {
-                self.tbase.clear_protect();
-                self.mt_stack.clear();
-                self.simple_dag.clear();
-                self.make_tree_simple_or(root, &mut mvlist, 0, heuristic);
-                self.mt_stack.clear();
-            } else {
-                self.make_tree(root, &mut mvlist, heuristic);
-                self.add_thpn = self.max_thpn;
-                let mut lv = self.config.search_level;
-                while lv > 0 && !self.redundant && !self.suspend && !self.error {
-                    self.add_thpn = self.add_thpn.saturating_add(1);
-                    self.tbase.clear_protect();
-                    let ptsh = mvlist.tdata.sh;
-                    self.bns_plus_or(root, &mut mvlist, ptsh, heuristic);
-                    self.make_tree(root, &mut mvlist, heuristic);
-                    lv -= 1;
-                }
-            }
+            self.tbase.clear_protect();
+            self.mt_stack.clear();
+            self.simple_dag.clear();
+            self.make_tree_simple_or(root, &mut mvlist, 0, heuristic);
+            self.mt_stack.clear();
             self.last_make_tree_secs = mt_start.elapsed().as_secs_f64();
         }
 
         let elapsed_secs = self.start.elapsed().as_secs_f64();
-        let mate = if mvlist.tdata.pn == 0
-            && !self.error
-            && (!self.config.simple_mate || !self.suspend)
-        {
+        let mate = if mvlist.tdata.pn == 0 && !self.error && !self.suspend {
             Some(true)
         } else if mvlist.tdata.dn == 0 && !self.error {
             Some(false)
@@ -1028,33 +1006,22 @@ impl Solver {
         };
 
         let pv = if mate == Some(true) {
-            if self.config.simple_mate {
-                let target_sh = mvlist.tdata.sh;
-                let mut p = self.extract_pv_from_simple_dag(root, target_sh);
-                if p.len() != target_sh as usize || p.is_empty() || p.len() % 2 == 0 {
-                    let saved_nl = self.config.node_limit.take();
-                    let saved_tl = self.config.time_limit_secs.take();
-                    let p2 = self.extract_pv_simple(root);
-                    self.config.node_limit = saved_nl;
-                    self.config.time_limit_secs = saved_tl;
-                    if !p2.is_empty() && p2.len() % 2 == 1 {
-                        p = p2;
-                    }
+            let target_sh = mvlist.tdata.sh;
+            let mut p = self.extract_pv_from_simple_dag(root, target_sh);
+            if p.len() != target_sh as usize || p.is_empty() || p.len() % 2 == 0 {
+                let saved_nl = self.config.node_limit.take();
+                let saved_tl = self.config.time_limit_secs.take();
+                let p2 = self.extract_pv_simple(root);
+                self.config.node_limit = saved_nl;
+                self.config.time_limit_secs = saved_tl;
+                if !p2.is_empty() && p2.len() % 2 == 1 {
+                    p = p2;
                 }
-                if !p.is_empty() && p.len() % 2 == 1 {
-                    mvlist.tdata.sh = p.len() as u16;
-                }
-                self.simple_dag.clear();
-                p
-            } else {
-                let p = self.extract_pv(root);
-                if !p.is_empty() && p.len() % 2 == 1 {
-                    let (_, rem_eff, eff_unused) = analyze_tsume_pv(root, &p);
-                    mvlist.tdata.sh = rem_eff[0];
-                    self.redundant = eff_unused > 0;
-                }
-                p
             }
+            if !p.is_empty() && p.len() % 2 == 1 {
+                mvlist.tdata.sh = p.len() as u16;
+            }
+            p
         } else {
             self.simple_dag.clear();
             Vec::new()
@@ -1067,7 +1034,6 @@ impl Solver {
             } else {
                 0
             },
-            redundant: self.redundant,
             pv,
             nodes: self.nodes,
             elapsed_secs,
@@ -1515,7 +1481,7 @@ impl Solver {
             proof_koma_or(pos, mvlist, &child_item);
         }
         self.tbase.update(ks, mvlist, tn);
-        if P::SUPPORTS_NI && self.config.use_ni_cache && pos.count() > 0 {
+        if P::SUPPORTS_NI && false && pos.count() > 0 {
             let child_pos = pos.move_forward(m1.mv);
             self.ni_record_and_leaf(&child_pos);
             self.ni_record_or_proof(pos, mvlist, &child_item, 0);
@@ -1754,7 +1720,7 @@ impl Solver {
             return false;
         }
         if P::SUPPORTS_NI
-            && self.config.use_ni_cache
+            && false
             && self.ni_try_lookup::<P, SIMPLE>(pos, th_tdata, out_item, tn)
         {
             return true;
@@ -1861,7 +1827,7 @@ impl Solver {
             let and_pos = pos.move_forward(cand_mv);
             if cand_item.tdata.pn != 0
                 && P::SUPPORTS_NI
-                && self.config.use_ni_cache
+                && false
                 && self.ni_try_lookup::<P, SIMPLE>(&and_pos, and_th, &mut cand_item, tn)
             {
                 // Proven via NiCache
@@ -1892,7 +1858,7 @@ impl Solver {
                         Self::tsumi_proof(&and_pos, &mut cand_item, proof_flag);
                     }
                     self.tbase.update(&and_ks, &mut cand_item, tn);
-                    if P::SUPPORTS_NI && self.config.use_ni_cache && !proof_flag && !invalid_flag {
+                    if P::SUPPORTS_NI && false && !proof_flag && !invalid_flag {
                         self.ni_record_and_leaf(&and_pos);
                     }
                 } else {
@@ -1932,7 +1898,7 @@ impl Solver {
                             sh: and_th.sh.saturating_sub(1),
                         };
                         if P::SUPPORTS_NI
-                            && self.config.use_ni_cache
+                            && false
                             && self.ni_try_lookup::<P, SIMPLE>(&cpos, cth, ev_item, tn)
                         {
                             continue;
@@ -2025,7 +1991,7 @@ impl Solver {
                         }
                         self.tbase.update(&and_ks, &mut cand_item, tn);
                         if P::SUPPORTS_NI
-                            && self.config.use_ni_cache
+                            && false
                             && !proof_flag
                             && !invalid_flag
                         {
@@ -2053,7 +2019,7 @@ impl Solver {
                     proof_koma_or(pos, out_item, &cand_item);
                 }
                 self.tbase.update(&or_ks, out_item, tn);
-                if P::SUPPORTS_NI && self.config.use_ni_cache && pos.count() > 0 {
+                if P::SUPPORTS_NI && false && pos.count() > 0 {
                     self.ni_record_or_proof(pos, out_item, &cand_item, MIN_NI_INSERT_WORK);
                 }
                 self.release_list(check_list);
@@ -2179,7 +2145,7 @@ impl Solver {
                     sh: max_d.saturating_sub(bpos.count() + 1),
                 };
                 if !(P::SUPPORTS_NI
-                    && self.config.use_ni_cache
+                    && false
                     && self.ni_try_lookup::<P, SIMPLE>(&bpos, bth, &mut bitem, tn))
                 {
                     let bud = if unknown_stepbacks == 0 {
@@ -2315,7 +2281,7 @@ impl Solver {
                 self.tbase.lookup(&and_ks, &mut and_item, tn);
                 if and_item.tdata.pn != 0
                     && P::SUPPORTS_NI
-                    && self.config.use_ni_cache
+                    && false
                     && self.ni_try_lookup::<P, SIMPLE>(
                         and_pos,
                         TData {
@@ -2377,7 +2343,7 @@ impl Solver {
                         };
                         // 1) Try NiCache
                         if P::SUPPORTS_NI
-                            && self.config.use_ni_cache
+                            && false
                             && self.ni_try_lookup::<P, SIMPLE>(&cpos, cth, ev_item, tn)
                         {
                             continue;
@@ -2548,7 +2514,7 @@ impl Solver {
                                     sh: max_d.saturating_sub(prev_bpos.count() + 1),
                                 };
                                 if !(P::SUPPORTS_NI
-                                    && self.config.use_ni_cache
+                                    && false
                                     && self.ni_try_lookup::<P, SIMPLE>(
                                         prev_bpos,
                                         pbth,
@@ -2617,7 +2583,7 @@ impl Solver {
                         }
                         self.tbase.update(&and_ks, &mut and_item, tn);
                         if P::SUPPORTS_NI
-                            && self.config.use_ni_cache
+                            && false
                             && !proof_flag
                             && !invalid_flag
                         {
@@ -2647,7 +2613,7 @@ impl Solver {
                         proof_koma_or(or_pos, &mut or_item, &and_item);
                     }
                     self.tbase.update(&or_ks, &mut or_item, tn);
-                    if P::SUPPORTS_NI && self.config.use_ni_cache && or_pos.count() > 0 {
+                    if P::SUPPORTS_NI && false && or_pos.count() > 0 {
                         self.ni_record_or_proof(or_pos, &or_item, &and_item, MIN_NI_INSERT_WORK);
                     }
                     cur_or_item = or_item;
@@ -2708,7 +2674,7 @@ impl Solver {
             TSUME_MAX_DEPTH
         };
         let want_ni = P::SUPPORTS_NI
-            && self.config.use_ni_cache
+            && false
             && pos.count() > 0
             && th_tdata.pn >= 2
             && th_tdata.sh >= 2
@@ -2881,7 +2847,7 @@ impl Solver {
                     };
                     proof_koma_or_simple(mvlist, item);
                     self.tbase.update(&ks, mvlist, tn);
-                    if P::SUPPORTS_NI && self.config.use_ni_cache && pos.count() > 0 {
+                    if P::SUPPORTS_NI && false && pos.count() > 0 {
                         let work = self.nodes.saturating_sub(entry_nodes);
                         self.ni_record_or_proof(pos, mvlist, item, work);
                     }
@@ -3045,7 +3011,7 @@ impl Solver {
                 self.tbase.update(&ks, mvlist, tn);
                 if mvlist.tdata.pn == 0
                     && P::SUPPORTS_NI
-                    && self.config.use_ni_cache
+                    && false
                     && pos.count() > 0
                 {
                     let work = self.nodes.saturating_sub(entry_nodes);
@@ -3255,7 +3221,7 @@ impl Solver {
         let entry_nodes = self.nodes;
 
         if P::SUPPORTS_NI
-            && self.config.use_ni_cache
+            && false
             && th_tdata.pn >= 2
             && th_tdata.sh >= 2
             && self.ni_try_lookup::<P, SIMPLE>(pos, th_tdata, mvlist, tn)
@@ -3279,7 +3245,7 @@ impl Solver {
                 Self::tsumi_proof(pos, mvlist, proof_flag);
             }
             self.tbase.update(&ks, mvlist, tn);
-            if P::SUPPORTS_NI && self.config.use_ni_cache && !proof_flag && !invalid_flag {
+            if P::SUPPORTS_NI && false && !proof_flag && !invalid_flag {
                 self.ni_record_and_leaf(pos);
             }
             return;
@@ -3482,7 +3448,7 @@ impl Solver {
                 self.tbase.update(&ks, mvlist, tn);
                 if mvlist.tdata.pn == 0
                     && P::SUPPORTS_NI
-                    && self.config.use_ni_cache
+                    && false
                     && !proof_flag
                     && !invalid_flag
                 {

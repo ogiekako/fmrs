@@ -728,15 +728,9 @@ pub struct SearchConfig {
     pub eps_pn_shift: u8,
     /// Optional 1+epsilon shift `k` (`+ (dn >> k)`) at AND nodes (`0` = backend default)
     pub eps_dn_shift: u8,
-    /// Simplified mate mode: skips futile-interposition (無駄合) filtering and
-    /// unused-piece / non-uniqueness (駒余り・非限定) checks, finding any attacker mate
-    /// while maximizing defender evasion length (攻方任意・受方最長).
-    pub simple_mate: bool,
     /// Number of worker threads (`1` = single-threaded default; `0` = auto-detect all available
     /// CPU threads; `N >= 2` = parallel shared-TBase df-pn search with `N` threads).
     pub threads: usize,
-    /// Enable exact 81-bit `u128` Non-Interference (`NiCache`) proof footprint reuse (`B1-pn0`).
-    pub use_ni_cache: bool,
     /// Enable online periodic cycle detection + soft-corridor guidance (`B2`).
     pub use_cycle_skip: bool,
 }
@@ -767,9 +761,7 @@ impl Default for SearchConfig {
             use_ml_ordering: true,
             eps_pn_shift: 0,
             eps_dn_shift: 0,
-            simple_mate: true,
             threads: 1,
-            use_ni_cache: false,
             use_cycle_skip: false,
         }
     }
@@ -780,7 +772,6 @@ pub struct SearchResult {
     /// `Some(true)` = mate, `Some(false)` = no mate, `None` = unknown (suspended/timeout)
     pub mate: Option<bool>,
     pub mate_steps: u16,
-    pub redundant: bool,
     pub pv: Vec<Move>,
     pub nodes: u64,
     pub elapsed_secs: f64,
