@@ -1,9 +1,9 @@
-//! Benchmark CLI for the 最善詰 (exact minimax shortest-mate) solver (`fmrs_core::saizen`).
+//! Benchmark CLI for the fast ordinary-tsume (普通詰, 1-solution) solver (`fmrs_core::futsuu`).
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-use fmrs_core::saizen::{FmrsPos, PositionBackend, SearchConfig, Solver};
+use fmrs_core::futsuu::{FmrsPos, PositionBackend, SearchConfig, Solver};
 
 struct Problem {
     name: &'static str,

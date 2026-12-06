@@ -2,20 +2,16 @@ import { OverlayTrigger, Popover } from "react-bootstrap";
 import { BsInfoCircle } from "react-icons/bs";
 import * as model from "../../model";
 
-const saizenInfoPopover = (
-  <Popover id="saizen-info-popover" style={{ maxWidth: "min(380px, 90vw)" }}>
+const futsuuInfoPopover = (
+  <Popover id="futsuu-info-popover" style={{ maxWidth: "min(380px, 90vw)" }}>
     <Popover.Header as="h3" style={{ fontSize: "0.95rem" }}>
-      最善詰ソルバーの仕様と制限
+      普通詰ソルバーの仕様と制限
     </Popover.Header>
     <Popover.Body style={{ fontSize: "0.85rem" }}>
       <ul className="mb-0 ps-3">
         <li>
-          <strong>厳密な最善手数（ミニマックス）</strong>:
-          攻方は詰手数を最小化、受方は詰手数を最大化（または逃れ・千日手）する厳密なミニマックス最善手数を保証します。
-        </li>
-        <li>
-          <strong>無駄合・駒余り</strong>:
-          無駄合および駒余りはともに許容し、純粋に手数のみを最適化します。
+          <strong>1解高速探索</strong>:
+          詰み手順を 1 つ可能な限り高速に探索して提示します。余詰・早詰・非限定の検証や厳密な最短手数保証は行いません。
         </li>
         <li>
           <strong>基本ルール</strong>:
@@ -35,19 +31,19 @@ const saizenInfoPopover = (
 );
 
 export default function Info(props: { mode?: model.SolverMode }) {
-  if (props.mode === "saizen") {
+  if (props.mode === "futsuu") {
     return (
       <div>
         <OverlayTrigger
           trigger="click"
           rootClose
           placement="bottom-end"
-          overlay={saizenInfoPopover}
+          overlay={futsuuInfoPopover}
         >
           <button
             type="button"
             className="btn btn-link p-0 border-0 lh-1 text-secondary"
-            aria-label="最善詰ソルバーの仕様と制限"
+            aria-label="普通詰ソルバーの仕様と制限"
             title="仕様と制限"
           >
             <BsInfoCircle />

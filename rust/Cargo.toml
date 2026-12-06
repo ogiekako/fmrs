@@ -19,7 +19,7 @@ name = "fmrs"
 bench = false
 
 [[bin]]
-name = "saizen_bench"
+name = "futsuu_bench"
 bench = false
 
 [workspace]

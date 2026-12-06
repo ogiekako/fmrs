@@ -44,16 +44,16 @@ pub fn decode_and_validate_position(problem_sfen: &str) -> Result<PositionAux, S
     Ok(position)
 }
 
-/// Decodes and validates a best-play mate (最善詰) problem SFEN.
+/// Decodes and validates an ordinary-tsume (普通詰) problem SFEN.
 ///
-/// Unlike helpmate, 最善詰 starts on Black's turn with White's king
+/// Unlike helpmate, 普通詰 starts on Black's turn with White's king
 /// NOT yet in check, and does not support stones (`O`).
-pub fn decode_and_validate_saizen_position(problem_sfen: &str) -> Result<PositionAux, String> {
+pub fn decode_and_validate_futsuu_position(problem_sfen: &str) -> Result<PositionAux, String> {
     let position = sfen::decode_position(problem_sfen)
         .map_err(|_| "局面の読み込みに失敗しました。".to_string())?;
 
     if position.stone().is_some() {
-        return Err("最善詰では石（壁駒）は使用できません。".to_string());
+        return Err("普通詰では石（壁駒）は使用できません。".to_string());
     }
 
     if let Some(reason) = king_count_error(&position) {
@@ -69,7 +69,7 @@ pub fn decode_and_validate_saizen_position(problem_sfen: &str) -> Result<Positio
         return Err("受方玉にすでに王手がかかっています。".to_string());
     }
     if position.turn() == Color::WHITE {
-        return Err("最善詰は先手（攻方）番の局面のみ対応しています。".to_string());
+        return Err("普通詰は先手（攻方）番の局面のみ対応しています。".to_string());
     }
 
     let mut reasons = vec![];

@@ -1,6 +1,6 @@
 declare const FMRS_BASE_PATH: string;
 
-export type SolverMode = "helpmate" | "saizen";
+export type SolverMode = "helpmate" | "futsuu";
 
 function basePath(): string {
   if (typeof FMRS_BASE_PATH === "string" && FMRS_BASE_PATH) {
@@ -30,8 +30,8 @@ export function helpmatePagePath(): string {
   return basePath();
 }
 
-export function saizenPagePath(): string {
-  return basePath() + "saizen";
+export function futsuuPagePath(): string {
+  return basePath() + "futsuu";
 }
 
 export function ogiekakoPagePath(): string {
@@ -48,7 +48,7 @@ export function isOgiekakoPageUrl(): boolean {
   return name === "ogiekako";
 }
 
-export function isSaizenPageUrl(): boolean {
+export function isFutsuuPageUrl(): boolean {
   const base = basePath();
   const path = window.location.pathname;
   if (!path.startsWith(base)) {
@@ -56,45 +56,24 @@ export function isSaizenPageUrl(): boolean {
   }
   const rest = path.slice(base.length);
   return (
-    rest === "saizen" ||
-    rest === "saizen/" ||
-    rest.startsWith("saizen/")
+    rest === "futsuu" ||
+    rest === "futsuu/" ||
+    rest.startsWith("futsuu/")
   );
 }
 
-/**
- * 旧 /futsuu（および /futsuu/<sfen>）URL を /saizen（/saizen/<sfen>）へ置換リダイレクトする。
- */
-export function redirectLegacyFutsuuUrl(): void {
-  if (typeof window === "undefined") {
-    return;
-  }
-  const base = basePath();
-  const path = window.location.pathname;
-  if (!path.startsWith(base)) {
-    return;
-  }
-  const rest = path.slice(base.length);
-  if (rest === "futsuu" || rest === "futsuu/" || rest.startsWith("futsuu/")) {
-    const suffix = rest.slice("futsuu".length);
-    const target =
-      base + "saizen" + suffix + window.location.search + window.location.hash;
-    window.history.replaceState({}, "", window.location.origin + target);
-  }
-}
-
-export function isRootSaizenUrl(): boolean {
+export function isRootFutsuuUrl(): boolean {
   const base = basePath();
   const path = window.location.pathname;
   if (!path.startsWith(base)) {
     return false;
   }
   const rest = path.slice(base.length);
-  return rest === "saizen" || rest === "saizen/";
+  return rest === "futsuu" || rest === "futsuu/";
 }
 
 export function solverModeFromUrl(): SolverMode {
-  return isSaizenPageUrl() ? "saizen" : "helpmate";
+  return isFutsuuPageUrl() ? "futsuu" : "helpmate";
 }
 
 export function isNamedPositionUrl(): boolean {
@@ -107,8 +86,8 @@ export function sfenFromUrl(): string | null {
   }
   const base = basePath();
   const path = window.location.pathname;
-  if (isSaizenPageUrl()) {
-    const prefix = base + "saizen/";
+  if (isFutsuuPageUrl()) {
+    const prefix = base + "futsuu/";
     if (path.startsWith(prefix) && path.length > prefix.length) {
       const rest = path.slice(prefix.length);
       try {
@@ -139,8 +118,8 @@ export function sfenToPath(
   mode: SolverMode = "helpmate"
 ): string {
   const encoded = sfen.replace(/ /g, "_");
-  if (mode === "saizen") {
-    return basePath() + "saizen/" + encoded;
+  if (mode === "futsuu") {
+    return basePath() + "futsuu/" + encoded;
   }
   return basePath() + encoded;
 }
@@ -151,7 +130,7 @@ export function isOldFormatUrl(): boolean {
   if (
     path === base ||
     path === base.replace(/\/$/, "") ||
-    isRootSaizenUrl()
+    isRootFutsuuUrl()
   ) {
     return new URL(window.location.href).searchParams.has("sfen");
   }

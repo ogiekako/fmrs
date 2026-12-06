@@ -40,7 +40,7 @@ export const PRESET_PROBLEMS = [
   //   ],
 ] as const;
 
-export const SAIZEN_PRESET_PROBLEMS = [
+export const FUTSUU_PRESET_PROBLEMS = [
   ["4k4/9/9/9/9/9/9/9/9 b 2r2b4g4s4n4l18p 1", "単玉のみ"],
   ["4k4/9/9/9/9/9/9/9/4K4 b 2r2b4g4s4n4l18p 1", "双玉のみ"],
   ["3sks3/9/4S4/9/9/B8/9/9/9 b S2rb4g4n4l18p 1", "サンプル 3手詰"],

@@ -1,10 +1,10 @@
 export {
   Algorithm,
   BackwardSearch,
-  SaizenSolveResult,
+  FutsuuSolveResult,
   Solver,
   check_one_way_mate,
   is_white_in_check,
   moves_to_kif,
-  solve_saizen,
+  solve_futsuu,
 } from "../../docs/pkg";

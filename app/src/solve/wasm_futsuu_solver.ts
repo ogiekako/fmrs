@@ -1,36 +1,36 @@
-import { CancellationToken, SaizenResponse } from ".";
+import { CancellationToken, FutsuuResponse } from ".";
 import { WarmWorker } from "./worker_task";
 
-export type SaizenSolveRequest = {
+export type FutsuuSolveRequest = {
   sfen: string;
 };
 
-const saizenWorker = new WarmWorker(
-  () => new Worker(new URL("./saizen_worker.ts", import.meta.url))
+const futsuuWorker = new WarmWorker(
+  () => new Worker(new URL("./futsuu_worker.ts", import.meta.url))
 );
 
-export function warmSaizenWorker() {
-  saizenWorker.warm();
+export function warmFutsuuWorker() {
+  futsuuWorker.warm();
 }
 
-export function disposeSaizenWorker() {
-  saizenWorker.dispose();
+export function disposeFutsuuWorker() {
+  futsuuWorker.dispose();
 }
 
 /**
- * wasm の最善詰ソルバーを Web Worker で実行する (saizen_worker.ts)。
+ * wasm の普通詰ソルバーを Web Worker で実行する (futsuu_worker.ts)。
  * キャンセルされたらその時点で Worker を止めて undefined を返す。
  */
-export async function solveSaizenWasm(
+export async function solveFutsuuWasm(
   sfen: string,
   cancel: CancellationToken,
   onNodes: (nodes: number) => void
-): Promise<SaizenResponse | undefined> {
+): Promise<FutsuuResponse | undefined> {
   try {
-    return await saizenWorker.run<
-      SaizenSolveRequest,
+    return await futsuuWorker.run<
+      FutsuuSolveRequest,
       number,
-      SaizenResponse | undefined
+      FutsuuResponse | undefined
     >({ sfen }, cancel, onNodes, () => undefined);
   } catch (e) {
     console.error(e);
@@ -54,8 +54,8 @@ function toJapaneseErrorMessage(error: unknown): string {
   if (
     message.includes("両方の玉に王手がかかっています") ||
     message.includes("受方玉にすでに王手がかかっています") ||
-    message.includes("最善詰では石") ||
-    message.includes("最善詰は先手") ||
+    message.includes("普通詰では石") ||
+    message.includes("普通詰は先手") ||
     message.includes("初形が不正です") ||
     message.includes("局面の読み込みに失敗しました") ||
     message.includes("オフラインのため")

@@ -9,9 +9,9 @@ import assert from "node:assert";
 import * as fs from "fs";
 import * as path from "path";
 import { decodeSfen, encodeSfen, Position, Piece, Kind } from "../src/model";
-import { SAIZEN_PRESET_PROBLEMS, PRESET_PROBLEMS } from "../src/problem";
+import { FUTSUU_PRESET_PROBLEMS, PRESET_PROBLEMS } from "../src/problem";
 
-type SaizenSolveResult = {
+type FutsuuSolveResult = {
   is_mate(): boolean;
   is_no_mate(): boolean;
   is_suspended(): boolean;
@@ -24,11 +24,11 @@ type SaizenSolveResult = {
 };
 type Oracle = {
   is_white_in_check(sfen: string): boolean;
-  solve_saizen(
+  solve_futsuu(
     sfen: string,
     hash_mb: number,
     on_progress?: (nodes: number) => void,
-  ): SaizenSolveResult;
+  ): FutsuuSolveResult;
 };
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const wasm: Oracle = require(
@@ -144,7 +144,7 @@ test("実在の問題の初形", () => {
   const positions = [
     ...files.map((f) => decodeSfen(fs.readFileSync(f, "utf8"))),
     ...PRESET_PROBLEMS.map(([s]) => decodeSfen(s)),
-    ...SAIZEN_PRESET_PROBLEMS.map(([s]) => decodeSfen(s)),
+    ...FUTSUU_PRESET_PROBLEMS.map(([s]) => decodeSfen(s)),
   ];
   assert.ok(positions.length >= 40, `問題数 ${positions.length}`);
   assertAgree("実在の問題", positions);
@@ -245,38 +245,38 @@ test("ランダム局面 (駒の多い局面・玉の周りに寄せた局面・
   assertAgree("ランダム局面", gen());
 });
 
-test("最善詰 wasm 解図 (solve_saizen)", () => {
-  const cases: [string, string, boolean, number][] = [
-    ["3手詰", "3sks3/9/4S4/9/9/B8/9/9/9 b S2rb4g4n4l18p 1", true, 3],
-    ["打ち歩詰め不詰", "9/9/5lp2/5lk2/5l3/9/5N3/7L1/9 b P2r2b4g4s3n16p 1", false, 0],
-    // 最善詰では無駄合・駒余りともに許容（3lkl3/3p1p3/3G4R/... は受方歩合で3手詰）
-    ["無駄合許容 3手詰", "3lkl3/3p1p3/3G4R/9/9/9/9/9/9 b p 1", true, 3],
-    // 駒余り許容の最短手数（通常詰13手 -> 最善詰11手）
-    ["駒余り許容最短 11手詰", "9/6k2/4n4/3L5/4+P2K1/9/9/9/9 b 2BS 1", true, 11],
+test("普通詰 wasm 解図 (solve_futsuu)", () => {
+  const cases: [string, string, boolean][] = [
+    ["3手詰", "3sks3/9/4S4/9/9/B8/9/9/9 b S2rb4g4n4l18p 1", true],
+    ["打ち歩詰め不詰", "9/9/5lp2/5lk2/5l3/9/5N3/7L1/9 b P2r2b4g4s3n16p 1", false],
+    ["5手詰", "7nl/7k1/6p2/6S1p/9/9/9/9/9 b GS2r2b3g2s3n3l16p 1", true],
+    ["11手詰", "4k4/9/PPPPPPPPP/9/9/9/9/9/9 b B4L2rb4g4s4n9p 1", true],
   ];
-  for (const [name, problemSfen, wantMate, wantSteps] of cases) {
-    const res = wasm.solve_saizen(problemSfen, 32);
+  for (const [name, problemSfen, wantMate] of cases) {
+    const res = wasm.solve_futsuu(problemSfen, 32);
     try {
       assert.strictEqual(res.is_mate(), wantMate, `${name}: mate`);
       assert.strictEqual(res.is_no_mate(), !wantMate, `${name}: no_mate`);
-      assert.strictEqual(res.steps(), wantSteps, `${name}: steps`);
       if (wantMate) {
+        assert.ok(res.steps() > 0 && res.steps() % 2 === 1, `${name}: steps`);
         assert.ok(res.kif().includes("手数----指手"), `${name}: kif`);
+      } else {
+        assert.strictEqual(res.steps(), 0, `${name}: steps`);
       }
     } finally {
       res.free();
     }
   }
   assert.throws(
-    () => wasm.solve_saizen("4k4/4G4/9/9/9/9/9/9/9 b - 1", 16),
+    () => wasm.solve_futsuu("4k4/4G4/9/9/9/9/9/9/9 b - 1", 16),
     /受方玉にすでに王手がかかっています/,
   );
   assert.throws(
-    () => wasm.solve_saizen("4k4/9/4O4/9/9/9/9/9/9 b G 1", 16),
-    /最善詰では石/,
+    () => wasm.solve_futsuu("4k4/9/4O4/9/9/9/9/9/9 b G 1", 16),
+    /普通詰では石/,
   );
   assert.throws(
-    () => wasm.solve_saizen("4k4/9/4P4/9/9/9/9/9/9 w G 1", 16),
-    /最善詰は先手（攻方）番/,
+    () => wasm.solve_futsuu("4k4/9/4P4/9/9/9/9/9/9 w G 1", 16),
+    /普通詰は先手（攻方）番/,
   );
 });

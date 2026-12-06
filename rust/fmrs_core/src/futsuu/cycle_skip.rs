@@ -19,9 +19,9 @@ use std::sync::atomic::{fence, AtomicU32, AtomicU64, Ordering};
 
 use smallvec::SmallVec;
 
-use crate::saizen::backend::PositionBackend;
-use crate::saizen::ni_cache::BoardPlanes;
-use crate::saizen::types::{is_gote_koma, sq_file, sq_rank, MKey, Move, Turn, GOU};
+use crate::futsuu::backend::PositionBackend;
+use crate::futsuu::ni_cache::BoardPlanes;
+use crate::futsuu::types::{is_gote_koma, sq_file, sq_rank, MKey, Move, Turn, GOU};
 
 pub const MIN_CYCLE_LEN: usize = 8;
 pub const MAX_CYCLE_LEN: usize = 420;

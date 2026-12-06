@@ -19,7 +19,7 @@ export default function SolveButton(props: {
 }) {
   const buttonText = props.solving ? "Cancel" : "Solve";
   const buttonVariant = props.solving ? "danger" : "primary";
-  const isSaizen = props.mode === "saizen";
+  const isFutsuu = props.mode === "futsuu";
 
   const solveButtonWithProgress = (
     <div className="d-flex py-2" style={{ gap: "5px" }}>
@@ -36,7 +36,7 @@ export default function SolveButton(props: {
 
           props.dispatch({
             ty: "set-solving",
-            solving: { cancelToken, step: 0, nodes: isSaizen ? 0 : undefined },
+            solving: { cancelToken, step: 0, nodes: isFutsuu ? 0 : undefined },
           });
           props.dispatch({ ty: "set-solve-response", response: undefined });
 
@@ -70,15 +70,15 @@ export default function SolveButton(props: {
               solving: {
                 cancelToken,
                 step: lastStep,
-                nodes: isSaizen ? lastNodes : undefined,
+                nodes: isFutsuu ? lastNodes : undefined,
                 fallback,
               },
             });
           };
           const start = new Date();
           try {
-            if (isSaizen) {
-              const res = await solve.solveSaizen(
+            if (isFutsuu) {
+              const res = await solve.solveFutsuu(
                 props.position,
                 cancelToken,
                 onNodes,
@@ -100,8 +100,8 @@ export default function SolveButton(props: {
                       kif: res.kif,
                       sfen: res.sfen,
                       fromWhite: false,
-                      saizenSteps: res.steps,
-                      saizenNodes: res.nodes,
+                      futsuuSteps: res.steps,
+                      futsuuNodes: res.nodes,
                     },
                     stone,
                     millis,
@@ -183,7 +183,7 @@ export default function SolveButton(props: {
       >
         {buttonText}
       </Button>
-      {!isSaizen && (
+      {!isFutsuu && (
         <BackwardSearchButton
           position={props.position}
           solveResponse={props.solveResponse}
@@ -193,7 +193,7 @@ export default function SolveButton(props: {
       )}
       {props.solving ? (
         <>
-          {isSaizen ? (
+          {isFutsuu ? (
             <span style={{ fontSize: "0.8em" }}>
               Nodes
               <br />
@@ -239,7 +239,7 @@ export default function SolveButton(props: {
         type="checkbox"
         id="use-server-checkbox"
         label={
-          isSaizen
+          isFutsuu
             ? "サーバーで解図する（高速・最大10分）"
             : "サーバーで解図する（最大5分）"
         }
@@ -253,7 +253,7 @@ export default function SolveButton(props: {
         disabled={!!props.solving}
         className="mb-2"
       />
-      {!isSaizen && (
+      {!isFutsuu && (
         <>
           <InputGroup className="mb-3" style={{ width: "200px" }}>
             <InputGroup.Text>最大検出解数</InputGroup.Text>

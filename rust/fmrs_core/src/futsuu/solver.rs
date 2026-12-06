@@ -5,26 +5,26 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use crate::saizen::time::Instant;
+use crate::futsuu::time::Instant;
 
-use crate::saizen::backend::PositionBackend;
-use crate::saizen::cycle_skip::{
+use crate::futsuu::backend::PositionBackend;
+use crate::futsuu::cycle_skip::{
     rollout_corridor, shift_move, shift_sq, CertEdge, CertOrNode, CovariantCert, CycleDetection,
     CycleStats, CycleTracker, MAX_CERT_NODES,
 };
-use crate::saizen::ni_cache::{
+use crate::futsuu::ni_cache::{
     mkey_bound_dec_if_bounded, mkey_bound_inc, mkey_min_dec_sat, proof_tbase_mkey, BoardPlanes,
     NiCache, NiFootprint, NiHit, NiStats, MIN_NI_INSERT_SH, MIN_NI_INSERT_WORK,
 };
-use crate::saizen::parallel::ParallelEngine;
-use crate::saizen::proof::{
+use crate::futsuu::parallel::ParallelEngine;
+use crate::futsuu::proof::{
     disproof_koma, disproof_koma_and, disproof_koma_or, proof_koma, proof_koma_and,
     proof_koma_and_simple, proof_koma_or, proof_koma_or_simple, reorder_first_and,
     reorder_first_and_simple, reorder_first_or, reorder_first_or_simple, sort_and, sort_and_simple,
     sort_or, sort_or_simple,
 };
-use crate::saizen::tbase::TBase;
-use crate::saizen::types::{
+use crate::futsuu::tbase::TBase;
+use crate::futsuu::types::{
     sq_file, sq_rank, MKey, Move, MoveChain, MvItem, SearchConfig, SearchResult, TData, DISTANCE,
     INFINATE, IS_SKOMA, MAKE_TREE_PN_PLUS, PRE_DISPROOF_MAX, PRE_PROOF_MAX, PROMOTED, PROOF_MAX,
     TSUME_MAX_DEPTH,
@@ -225,7 +225,7 @@ pub fn analyze_tsume_pv<P: PositionBackend>(root: &P, pv: &[Move]) -> (Vec<u8>, 
             let atk_sq = cur.attack_sq();
             let is_king_or_cap = !mv.is_drop()
                 && ((cur.n_oute() == 1 && mv.dest() == atk_sq)
-                    || (cur.board_at(mv.prev_pos as usize) & 15) == crate::saizen::types::SOU);
+                    || (cur.board_at(mv.prev_pos as usize) & 15) == crate::futsuu::types::SOU);
             prev_was_inter_sq = if is_king_or_cap { None } else { Some(mv.dest()) };
         }
         cur = cur.move_forward(mv);
@@ -460,21 +460,6 @@ impl SimpleDag {
             }
         }
         None
-    }
-
-    #[inline]
-    pub(crate) fn lookup_any_best_mv(&self, zkey: u64, att_mkey: MKey) -> Option<Move> {
-        let cards = self.map.get(&zkey)?;
-        let mut best: Option<(u16, Move)> = None;
-        for &e in cards.iter() {
-            if e.best_mv != Move::default()
-                && att_mkey.ge_all(e.mkey)
-                && best.is_none_or(|(bsh, _)| e.sh < bsh)
-            {
-                best = Some((e.sh, e.best_mv));
-            }
-        }
-        best.map(|(_, mv)| mv)
     }
 
     #[inline(always)]
@@ -772,111 +757,6 @@ impl Solver {
         self.mv_pool.push(v);
     }
 
-    /// Phase 2: Certify the exact minimax shortest mate (`攻方最短・受方最長`, allowing 駒余り・無駄合)
-    /// using depth-bounded df-pn with sound hand-dominance tables and retrograde PV-spine certification.
-    fn certify_exact_minimax<P: PositionBackend>(
-        &mut self,
-        root: &P,
-        mut res: SearchResult,
-        solve_start: Instant,
-    ) -> SearchResult {
-        if res.mate != Some(true) || res.error {
-            return res;
-        }
-        let hash_mb = self.config.hash_mb;
-        let threads = self.config.resolved_threads();
-        let base_nodes = res.nodes;
-        let time_limit_secs = self.config.time_limit_secs;
-        let node_limit = self.config.node_limit;
-        let abort_flag = self.abort_flag.clone();
-        let progress_cb = self.progress_cb.clone();
-        let initial_ub = res.mate_steps;
-        let hint_pv = &res.pv;
-        let hint_dag: Option<&SimpleDag> = if let Some(par) = &self.parallel {
-            Some(par.simple_dag())
-        } else {
-            Some(&self.simple_dag)
-        };
-
-        #[cfg(not(target_arch = "wasm32"))]
-        let outcome = if initial_ub >= 128 {
-            std::thread::scope(|s| {
-                std::thread::Builder::new()
-                    .name("saizen-exact".to_string())
-                    .stack_size(64 * 1024 * 1024)
-                    .spawn_scoped(s, || {
-                        let mut exact = crate::saizen::exact_minimax::ExactMinimaxSolver::new(
-                            hash_mb,
-                            threads,
-                            base_nodes,
-                            solve_start,
-                            time_limit_secs,
-                            node_limit,
-                            abort_flag,
-                            progress_cb,
-                        );
-                        exact.solve_exact_with_dag(root, initial_ub, hint_pv, hint_dag)
-                    })
-                    .expect("failed to spawn saizen-exact thread")
-                    .join()
-                    .expect("saizen-exact thread panicked")
-            })
-        } else {
-            let mut exact = crate::saizen::exact_minimax::ExactMinimaxSolver::new(
-                hash_mb,
-                threads,
-                base_nodes,
-                solve_start,
-                time_limit_secs,
-                node_limit,
-                abort_flag,
-                progress_cb,
-            );
-            exact.solve_exact_with_dag(root, initial_ub, hint_pv, hint_dag)
-        };
-
-        #[cfg(target_arch = "wasm32")]
-        let outcome = {
-            let mut exact = crate::saizen::exact_minimax::ExactMinimaxSolver::new(
-                hash_mb,
-                1,
-                base_nodes,
-                solve_start,
-                time_limit_secs,
-                node_limit,
-                abort_flag,
-                progress_cb,
-            );
-            exact.solve_exact_with_dag(root, initial_ub, hint_pv, hint_dag)
-        };
-
-        if let Some(par) = &mut self.parallel {
-            par.clear_simple_dag();
-        } else {
-            self.simple_dag.clear();
-        }
-
-        match outcome {
-            crate::saizen::exact_minimax::ExactMinimaxOutcome::Mate { steps, pv, nodes } => {
-                res.mate = Some(true);
-                res.mate_steps = steps;
-                res.pv = pv;
-                res.nodes = res.nodes.saturating_add(nodes);
-                res.elapsed_secs = solve_start.elapsed().as_secs_f64();
-                self.nodes = res.nodes;
-            }
-            crate::saizen::exact_minimax::ExactMinimaxOutcome::Suspended { nodes } => {
-                res.mate = None;
-                res.mate_steps = 0;
-                res.pv.clear();
-                res.nodes = res.nodes.saturating_add(nodes);
-                res.elapsed_secs = solve_start.elapsed().as_secs_f64();
-                self.nodes = res.nodes;
-            }
-        }
-        res
-    }
-
     pub fn solve<P: PositionBackend>(&mut self, root: &P) -> SearchResult {
         self.solve_unbounded_pn(root)
     }
@@ -885,8 +765,7 @@ impl Solver {
     /// runs the standard `PROOF_MAX - 1` pass first, and if undecided (`pn != 0 && dn != 0`)
     /// without hitting `node_limit`/`time_limit`, continues in the warm `TBase` up to `INFINATE - 1`.
     pub fn solve_unbounded_pn<P: PositionBackend>(&mut self, root: &P) -> SearchResult {
-        let solve_start = Instant::now();
-        let res = if let Some(par) = &mut self.parallel {
+        if let Some(par) = &mut self.parallel {
             let res = par.solve_unbounded_pn(&self.config, root);
             self.nodes = res.nodes;
             self.last_bn_nodes = par.last_bn_nodes;
@@ -896,8 +775,7 @@ impl Solver {
         } else {
             let mut h = DefaultHeuristic;
             self.solve_with_pn_cap(root, &mut h, INFINATE - 1)
-        };
-        self.certify_exact_minimax(root, res, solve_start)
+        }
     }
 
     pub fn solve_parallel_with<P, H, F>(&mut self, root: &P, make_heuristic: F) -> SearchResult
@@ -906,8 +784,7 @@ impl Solver {
         H: SearchHeuristic<P> + Clone + Send + Sync,
         F: Fn(usize) -> H + Sync,
     {
-        let solve_start = Instant::now();
-        let res = if let Some(par) = &mut self.parallel {
+        if let Some(par) = &mut self.parallel {
             let res = par.solve_with_factory(&self.config, root, make_heuristic);
             self.nodes = res.nodes;
             self.last_bn_nodes = par.last_bn_nodes;
@@ -917,8 +794,7 @@ impl Solver {
         } else {
             let mut h = make_heuristic(0);
             self.solve_with_pn_cap(root, &mut h, PROOF_MAX - 1)
-        };
-        self.certify_exact_minimax(root, res, solve_start)
+        }
     }
 
     pub fn solve_with<P: PositionBackend, H: SearchHeuristic<P>>(
@@ -926,9 +802,7 @@ impl Solver {
         root: &P,
         heuristic: &mut H,
     ) -> SearchResult {
-        let solve_start = Instant::now();
-        let res = self.solve_with_pn_cap(root, heuristic, PROOF_MAX - 1);
-        self.certify_exact_minimax(root, res, solve_start)
+        self.solve_with_pn_cap(root, heuristic, PROOF_MAX - 1)
     }
 
     fn solve_with_pn_cap<P: PositionBackend, H: SearchHeuristic<P>>(
@@ -1021,6 +895,7 @@ impl Solver {
             if !p.is_empty() && p.len() % 2 == 1 {
                 mvlist.tdata.sh = p.len() as u16;
             }
+            self.simple_dag.clear();
             p
         } else {
             self.simple_dag.clear();
@@ -1144,7 +1019,7 @@ impl Solver {
         att_cur: MKey,
         def_cur: MKey,
         mvlist: &mut MvItem,
-        tn: crate::saizen::types::Turn,
+        tn: crate::futsuu::types::Turn,
     ) -> bool {
         let ks = pos.key_state();
         let tb_mkey = proof_tbase_mkey(hit.att_min, hit.def_max, att_cur, def_cur);
@@ -1186,9 +1061,9 @@ impl Solver {
         pos: &P,
         th_tdata: TData,
         mvlist: &mut MvItem,
-        tn: crate::saizen::types::Turn,
+        tn: crate::futsuu::types::Turn,
     ) -> bool {
-        if tn != crate::saizen::types::Turn::Sente || pos.n_oute() != 0 {
+        if tn != crate::futsuu::types::Turn::Sente || pos.n_oute() != 0 {
             return false;
         }
         let rhash = pos.ni_ring_hash();
@@ -1202,8 +1077,8 @@ impl Solver {
             return false;
         }
         let planes = pos.ni_planes();
-        let att_cur = pos.mkey(crate::saizen::types::Turn::Sente);
-        let def_cur = pos.mkey(crate::saizen::types::Turn::Gote);
+        let att_cur = pos.mkey(crate::futsuu::types::Turn::Sente);
+        let def_cur = pos.mkey(crate::futsuu::types::Turn::Gote);
         let forbid_inc = !SIMPLE && pos.count() < 30;
         let hit = {
             let Some(ni) = self.ni_cache.as_mut() else {
@@ -1233,13 +1108,13 @@ impl Solver {
         rhash: u64,
         th_tdata: TData,
         mvlist: &mut MvItem,
-        tn: crate::saizen::types::Turn,
+        tn: crate::futsuu::types::Turn,
     ) -> bool {
-        if tn != crate::saizen::types::Turn::Sente || pos.n_oute() != 0 {
+        if tn != crate::futsuu::types::Turn::Sente || pos.n_oute() != 0 {
             return false;
         }
-        let att_cur = pos.mkey(crate::saizen::types::Turn::Sente);
-        let def_cur = pos.mkey(crate::saizen::types::Turn::Gote);
+        let att_cur = pos.mkey(crate::futsuu::types::Turn::Sente);
+        let def_cur = pos.mkey(crate::futsuu::types::Turn::Gote);
         let forbid_inc = !SIMPLE && pos.count() < 30;
         let hit = {
             let Some(ni) = self.ni_cache.as_mut() else {
@@ -1366,7 +1241,7 @@ impl Solver {
             }
             let ev = ev_item.head_move();
             mask |= if ev.is_drop() {
-                crate::saizen::ni_cache::upgrade_ni_mask_for_white_drop(
+                crate::futsuu::ni_cache::upgrade_ni_mask_for_white_drop(
                     child_fp.mask,
                     ev.hand_ktype(),
                     sq_file(ev.dest()),
@@ -1407,8 +1282,8 @@ impl Solver {
         &mut self,
         pos: &P,
         mvlist: &mut MvItem,
-        tn: crate::saizen::types::Turn,
-        ks: &crate::saizen::types::KeyState,
+        tn: crate::futsuu::types::Turn,
+        ks: &crate::futsuu::types::KeyState,
     ) -> bool {
         let m1_opt = if SIMPLE {
             pos.find_1ply_mate_simple()
@@ -1553,7 +1428,7 @@ impl Solver {
         &mut self,
         pos: &P,
         cur_tracked: Option<u8>,
-        tn: crate::saizen::types::Turn,
+        tn: crate::futsuu::types::Turn,
         nodes: &mut Vec<CertOrNode>,
         memo: &mut std::collections::HashMap<(u64, MKey, Option<u8>), u16>,
         visiting: &mut HashSet<(u64, MKey)>,
@@ -2714,8 +2589,8 @@ impl Solver {
                     pos.zkey(),
                     rhash,
                     planes,
-                    pos.mkey(crate::saizen::types::Turn::Sente),
-                    pos.mkey(crate::saizen::types::Turn::Gote),
+                    pos.mkey(crate::futsuu::types::Turn::Sente),
+                    pos.mkey(crate::futsuu::types::Turn::Gote),
                 );
                 pushed_cycle_frame = true;
             }

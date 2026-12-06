@@ -1,7 +1,7 @@
-import { apiUrl, CancellationToken, SaizenResponse } from ".";
+import { apiUrl, CancellationToken, FutsuuResponse } from ".";
 import { ServerUnavailableError } from "./server_solver";
 
-type SaizenServerEvent =
+type FutsuuServerEvent =
   | {
       ty: "progress";
       nodes: number;
@@ -28,12 +28,12 @@ type SaizenServerEvent =
       };
     };
 
-export async function solveSaizenServer(
+export async function solveFutsuuServer(
   sfen: string,
   cancelToken: CancellationToken,
   onNodes: (nodes: number) => void,
   connectTimeoutMs: number
-): Promise<SaizenResponse | undefined> {
+): Promise<FutsuuResponse | undefined> {
   const controller = new AbortController();
   const timer = setTimeout(
     () => controller.abort(),
@@ -41,7 +41,7 @@ export async function solveSaizenServer(
   );
   let response: globalThis.Response;
   try {
-    response = await fetch(apiUrl("/solve_saizen"), {
+    response = await fetch(apiUrl("/solve_futsuu"), {
       method: "POST",
       body: sfen,
       signal: controller.signal,
@@ -95,7 +95,7 @@ export async function solveSaizenServer(
       }
       if (done) {
         if (line) {
-          const event = JSON.parse(line) as SaizenServerEvent;
+          const event = JSON.parse(line) as FutsuuServerEvent;
           const res = handleServerEvent(event, onNodes);
           return res ?? undefined;
         }
@@ -108,7 +108,7 @@ export async function solveSaizenServer(
           if (!line) {
             continue;
           }
-          const event = JSON.parse(line) as SaizenServerEvent;
+          const event = JSON.parse(line) as FutsuuServerEvent;
           const res = handleServerEvent(event, onNodes);
           if (res !== null) {
             return res;
@@ -134,9 +134,9 @@ export async function solveSaizenServer(
 }
 
 function handleServerEvent(
-  event: SaizenServerEvent,
+  event: FutsuuServerEvent,
   onNodes: (nodes: number) => void
-): SaizenResponse | null {
+): FutsuuResponse | null {
   switch (event.ty) {
     case "progress":
       onNodes(event.nodes);

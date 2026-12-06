@@ -8,11 +8,11 @@ on:
       - "rust/Cargo.toml"
       - "rust/Cargo.lock"
       - "rust/src/**"
-      - "!rust/src/bin/saizen_bench.rs"
+      - "!rust/src/bin/futsuu_bench.rs"
       - "!rust/src/command/server/**"
       - "rust/fmrs_core/Cargo.toml"
       - "rust/fmrs_core/src/**"
-      - "!rust/fmrs_core/src/saizen/**"
+      - "!rust/fmrs_core/src/futsuu/**"
       - "rust/benches/**"
       - ".github/workflows/rust_bench.yaml"
   workflow_dispatch:

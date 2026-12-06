@@ -8,8 +8,8 @@ use actix_web::{get, http::header, post, web, App, HttpRequest, HttpResponse, Ht
 use fmrs_core::{
     piece::Color,
     position::position::PositionAux,
-    saizen::{pv_to_movements, FmrsPos, SearchConfig, Solver as SaizenSolver},
-    validate::{decode_and_validate_position, decode_and_validate_saizen_position},
+    futsuu::{pv_to_movements, FmrsPos, SearchConfig, Solver as FutsuuSolver},
+    validate::{decode_and_validate_futsuu_position, decode_and_validate_position},
 };
 use futures::StreamExt;
 use serde::Serialize;
@@ -31,7 +31,7 @@ pub async fn server(port: u16) -> anyhow::Result<()> {
             .service(fmrs_alive)
             .service(index)
             .service(solve)
-            .service(solve_saizen)
+            .service(solve_futsuu)
     })
     .bind(address)?
     .run()
@@ -72,7 +72,7 @@ async fn index(req: HttpRequest) -> HttpResponse {
         "service": "fmrs-api",
         "status": "ok",
         "host": host,
-        "endpoints": ["/fmrs_alive", "/solve", "/solve_saizen"],
+        "endpoints": ["/fmrs_alive", "/solve", "/solve_futsuu"],
         "note": "GitHub Pages から /solve を POST してください。"
     }))
 }
@@ -182,24 +182,24 @@ async fn fmrs_alive() -> &'static str {
 
 #[derive(Serialize)]
 #[serde(tag = "ty", rename_all = "snake_case")]
-enum SaizenSolveResponse {
+enum FutsuuSolveResponse {
     Error { message: String },
     Progress { nodes: u64 },
     NoSolution { nodes: u64 },
     Suspended { nodes: u64 },
-    Solved { response: SaizenClientSolveResponse },
+    Solved { response: FutsuuClientSolveResponse },
 }
 
 #[derive(Serialize)]
-struct SaizenClientSolveResponse {
+struct FutsuuClientSolveResponse {
     steps: u16,
     nodes: u64,
     kif: String,
     sfen: String,
 }
 
-fn saizen_server_config() -> SearchConfig {
-    let hash_mb = std::env::var("FMRS_SAIZEN_HASH_MB")
+fn futsuu_server_config() -> SearchConfig {
+    let hash_mb = std::env::var("FMRS_FUTSUU_HASH_MB")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(2048)
@@ -208,12 +208,12 @@ fn saizen_server_config() -> SearchConfig {
         .map(|n| n.get())
         .unwrap_or(1)
         .min(8);
-    let threads = std::env::var("FMRS_SAIZEN_THREADS")
+    let threads = std::env::var("FMRS_FUTSUU_THREADS")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(default_threads)
         .max(1);
-    let time_limit_secs = match std::env::var("FMRS_SAIZEN_TIME_LIMIT_SECS")
+    let time_limit_secs = match std::env::var("FMRS_FUTSUU_TIME_LIMIT_SECS")
         .ok()
         .and_then(|s| s.parse::<f64>().ok())
     {
@@ -230,15 +230,15 @@ fn saizen_server_config() -> SearchConfig {
     }
 }
 
-#[post("/solve_saizen")]
-async fn solve_saizen(body_sfen: String) -> HttpResponse {
-    let problem = match decode_and_validate_saizen_position(&body_sfen) {
+#[post("/solve_futsuu")]
+async fn solve_futsuu(body_sfen: String) -> HttpResponse {
+    let problem = match decode_and_validate_futsuu_position(&body_sfen) {
         Ok(problem) => problem,
         Err(message) => return HttpResponse::BadRequest().body(message),
     };
 
     let (prog_tx, prog_rx) = futures::channel::mpsc::unbounded::<u64>();
-    let (res_tx, res_rx) = futures::channel::mpsc::unbounded::<SaizenSolveResponse>();
+    let (res_tx, res_rx) = futures::channel::mpsc::unbounded::<FutsuuSolveResponse>();
 
     let abort_flag = Arc::new(AtomicBool::new(false));
     let abort_for_cb = Arc::clone(&abort_flag);
@@ -246,8 +246,8 @@ async fn solve_saizen(body_sfen: String) -> HttpResponse {
     std::thread::spawn(move || {
         let mut problem = problem;
         let root = FmrsPos::from_pos_aux_root(problem.clone());
-        let srv_cfg = saizen_server_config();
-        let mut solver = SaizenSolver::new(srv_cfg);
+        let srv_cfg = futsuu_server_config();
+        let mut solver = FutsuuSolver::new(srv_cfg);
         solver.set_abort_flag(Some(Arc::clone(&abort_flag)));
         let progress_cb: Arc<dyn Fn(u64) + Send + Sync> = Arc::new(move |nodes: u64| {
             if prog_tx.unbounded_send(nodes).is_err() {
@@ -258,7 +258,7 @@ async fn solve_saizen(body_sfen: String) -> HttpResponse {
 
         let res = solver.solve(&root);
         let event = if res.error {
-            SaizenSolveResponse::Error {
+            FutsuuSolveResponse::Error {
                 message: "内部エラーにより探索を継続できませんでした。".to_string(),
             }
         } else {
@@ -269,8 +269,8 @@ async fn solve_saizen(body_sfen: String) -> HttpResponse {
                         &mut problem,
                         std::slice::from_ref(&movements),
                     );
-                    SaizenSolveResponse::Solved {
-                        response: SaizenClientSolveResponse {
+                    FutsuuSolveResponse::Solved {
+                        response: FutsuuClientSolveResponse {
                             steps: res.mate_steps,
                             nodes: res.nodes,
                             kif,
@@ -278,15 +278,15 @@ async fn solve_saizen(body_sfen: String) -> HttpResponse {
                         },
                     }
                 }
-                Some(false) => SaizenSolveResponse::NoSolution { nodes: res.nodes },
-                None => SaizenSolveResponse::Suspended { nodes: res.nodes },
+                Some(false) => FutsuuSolveResponse::NoSolution { nodes: res.nodes },
+                None => FutsuuSolveResponse::Suspended { nodes: res.nodes },
             }
         };
         let _ = res_tx.unbounded_send(event);
     });
 
     let stream = prog_rx
-        .map(|nodes| SaizenSolveResponse::Progress { nodes })
+        .map(|nodes| FutsuuSolveResponse::Progress { nodes })
         .chain(res_rx);
 
     HttpResponse::Ok()

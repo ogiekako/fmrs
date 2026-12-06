@@ -105,7 +105,7 @@ export default function SolveResponse(props: {
 function getNodes(r: types.SolveResponse): number | undefined {
   switch (r.ty) {
     case "solved":
-      return r.response.saizenNodes;
+      return r.response.futsuuNodes;
     case "no-solution":
     case "suspended":
       return r.nodes;
@@ -123,15 +123,15 @@ function getMessage(
     case "error":
       return r.message;
     case "no-solution":
-      return mode === "saizen" ? "不詰" : "No solution";
+      return mode === "futsuu" ? "不詰" : "No solution";
     case "suspended":
       return "探索を打ち切りました";
     case "solved":
-      if (mode === "saizen" && r.response.saizenSteps !== undefined) {
+      if (mode === "futsuu" && r.response.futsuuSteps !== undefined) {
         if (!r.response.solutions) {
           return "";
         }
-        return `${r.response.saizenSteps}手詰`;
+        return `${r.response.futsuuSteps}手詰`;
       }
       const count = r.response.solutions;
       if (!count) {

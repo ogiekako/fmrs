@@ -1,28 +1,28 @@
 import * as model from "../model";
 import { getPrecomputedSolveResponseBySfen } from "../ogiekako_problems";
 import { ServerUnavailableError, solveServer } from "./server_solver";
-import { solveSaizenServer } from "./server_saizen_solver";
+import { solveFutsuuServer } from "./server_futsuu_solver";
 import {
   disposeSolveWorker,
   solveWasm,
   warmSolveWorker,
 } from "./wasm_solver";
 import {
-  disposeSaizenWorker,
-  solveSaizenWasm,
-  warmSaizenWorker,
-} from "./wasm_saizen_solver";
+  disposeFutsuuWorker,
+  solveFutsuuWasm,
+  warmFutsuuWorker,
+} from "./wasm_futsuu_solver";
 
 /**
  * 現在開いているモードの WASM Worker を先読みし、もう一方の待機 Worker を解放する。
  * ページ表示後にオフラインになってもブラウザ内解図を開始できるようにする。
  */
 export function warmWorkerForMode(mode: model.SolverMode) {
-  if (mode === "saizen") {
+  if (mode === "futsuu") {
     disposeSolveWorker();
-    warmSaizenWorker();
+    warmFutsuuWorker();
   } else {
-    disposeSaizenWorker();
+    disposeFutsuuWorker();
     warmSolveWorker();
   }
 }
@@ -104,13 +104,13 @@ export type Response = {
   sfen: string;
   fromWhite: boolean;
   knownProblem?: boolean;
-  /** 最善詰の厳密最短詰手数（協力詰では undefined）。 */
-  saizenSteps?: number;
-  /** 最善詰の探索ノード数（協力詰では undefined）。 */
-  saizenNodes?: number;
+  /** 普通詰の詰手数（協力詰では undefined）。 */
+  futsuuSteps?: number;
+  /** 普通詰の探索ノード数（協力詰では undefined）。 */
+  futsuuNodes?: number;
 };
 
-export type SaizenResponse =
+export type FutsuuResponse =
   | {
       ty: "mate";
       steps: number;
@@ -127,16 +127,16 @@ export type SaizenResponse =
       nodes: number;
     };
 
-export async function solveSaizen(
+export async function solveFutsuu(
   position: model.Position,
   cancelToken: CancellationToken,
   onNodes: (nodes: number) => void,
   onFallback?: () => void,
   useServer: boolean = true
-): Promise<SaizenResponse | undefined> {
+): Promise<FutsuuResponse | undefined> {
   const sfen = model.encodeSfen(position);
   if (!useServer) {
-    return await solveSaizenWasm(sfen, cancelToken, onNodes);
+    return await solveFutsuuWasm(sfen, cancelToken, onNodes);
   }
   const requireServer = isLocalDevServerBackedPage();
   const deadline =
@@ -146,7 +146,7 @@ export async function solveSaizen(
       : SERVER_RESPONSE_BUDGET_MS);
   if (await isServerAvailable(deadline - Date.now())) {
     try {
-      return await solveSaizenServer(
+      return await solveFutsuuServer(
         sfen,
         cancelToken,
         onNodes,
@@ -159,7 +159,7 @@ export async function solveSaizen(
       if (requireServer) {
         throw e;
       }
-      console.warn("server saizen solve unavailable, falling back to wasm", e);
+      console.warn("server futsuu solve unavailable, falling back to wasm", e);
       onFallback?.();
     }
   } else if (requireServer) {
@@ -169,7 +169,7 @@ export async function solveSaizen(
   } else {
     onFallback?.();
   }
-  return await solveSaizenWasm(sfen, cancelToken, onNodes);
+  return await solveFutsuuWasm(sfen, cancelToken, onNodes);
 }
 
 export async function solve(
