@@ -4060,29 +4060,64 @@ impl Solver {
     fn extract_pv<P: PositionBackend>(&mut self, root: &P) -> Vec<Move> {
         let mut pv = Vec::new();
         let mut seen = HashSet::new();
+        let mut seen_and = HashSet::new();
+        let mut forbidden: HashSet<((u64, MKey), Move)> = HashSet::new();
+        let mut or_hist: Vec<(P, usize, (u64, MKey), (u64, MKey), Move)> = Vec::new();
+        let mut backtracks: usize = 0;
         let mut pos = root.clone();
         let root_tn = root.turn();
 
-        for ply in 0..TSUME_MAX_DEPTH {
+        while pv.len() < (TSUME_MAX_DEPTH as usize) {
+            let ply = pv.len();
             let key = (pos.zkey(), pos.mkey(root_tn));
-            if !seen.insert(key) {
-                break;
-            }
             if ply % 2 == 0 {
+                if seen.contains(&key) {
+                    if backtracks < 2048 {
+                        if let Some((p_pos, p_len, p_or, p_and, bad_mv)) = or_hist.pop() {
+                            backtracks += 1;
+                            seen.remove(&p_or);
+                            seen_and.remove(&p_and);
+                            forbidden.insert((p_or, bad_mv));
+                            pv.truncate(p_len);
+                            pos = p_pos;
+                            continue;
+                        }
+                    }
+                    break;
+                }
                 // OR node
                 let mut list = pos.generate_check(&mut self.tbase);
                 if list.is_empty() {
+                    if backtracks < 2048 {
+                        if let Some((p_pos, p_len, p_or, p_and, bad_mv)) = or_hist.pop() {
+                            backtracks += 1;
+                            seen.remove(&p_or);
+                            seen_and.remove(&p_and);
+                            forbidden.insert((p_or, bad_mv));
+                            pv.truncate(p_len);
+                            pos = p_pos;
+                            continue;
+                        }
+                    }
                     break;
                 }
                 for item in &mut list {
                     let child_ks = pos.key_forward_item(item);
                     self.tbase.make_tree_lookup(&child_ks, item, root_tn);
+                    if seen_and.contains(&(child_ks.zkey, child_ks.mkey_for(root_tn)))
+                        || forbidden.contains(&(key, item.head_move()))
+                    {
+                        item.set_cu(true);
+                    }
                 }
                 sort_or(&mut list);
-                if list[0].tdata.pn != 0 {
+                if list[0].tdata.pn != 0 || list[0].cu() {
                     let mut mate_mv = pos.find_1ply_mate().map(|m1| m1.mv);
                     if mate_mv.is_none() {
                         for item in &list {
+                            if forbidden.contains(&(key, item.head_move())) {
+                                continue;
+                            }
                             let child = pos.move_forward(item.head_move());
                             let (ev, _, _) = child.generate_evasion(&mut self.tbase);
                             if ev.is_empty() {
@@ -4094,12 +4129,29 @@ impl Solver {
                     if let Some(mv) = mate_mv {
                         pv.push(mv);
                         pos = pos.move_forward(mv);
+                        break;
+                    }
+                    if backtracks < 2048 {
+                        if let Some((p_pos, p_len, p_or, p_and, bad_mv)) = or_hist.pop() {
+                            backtracks += 1;
+                            seen.remove(&p_or);
+                            seen_and.remove(&p_and);
+                            forbidden.insert((p_or, bad_mv));
+                            pv.truncate(p_len);
+                            pos = p_pos;
+                            continue;
+                        }
                     }
                     break;
                 }
                 let mv = list[0].head_move();
+                let next_pos = pos.move_forward(mv);
+                let and_key = (next_pos.zkey(), next_pos.mkey(root_tn));
+                seen.insert(key);
+                seen_and.insert(and_key);
+                or_hist.push((pos, ply, key, and_key, mv));
                 pv.push(mv);
-                pos = pos.move_forward(mv);
+                pos = next_pos;
             } else {
                 // AND node
                 let (mut list, _, _) = pos.generate_evasion(&mut self.tbase);
@@ -4107,16 +4159,46 @@ impl Solver {
                     break;
                 }
                 let mut i = 0;
+                let mut hits_cycle = false;
                 while i < list.len() {
                     let child_ks = pos.key_forward_item(&list[i]);
+                    if seen.contains(&(child_ks.zkey, child_ks.mkey_for(root_tn))) {
+                        hits_cycle = true;
+                        break;
+                    }
                     self.tbase.make_tree_lookup(&child_ks, &mut list[i], root_tn);
                     if let Some(tail) = list[i].take_tail() {
                         list.insert(i + 1, split_tail_item(&pos, tail));
                     }
                     i += 1;
                 }
+                if hits_cycle {
+                    if backtracks < 2048 {
+                        if let Some((p_pos, p_len, p_or, p_and, bad_mv)) = or_hist.pop() {
+                            backtracks += 1;
+                            seen.remove(&p_or);
+                            seen_and.remove(&p_and);
+                            forbidden.insert((p_or, bad_mv));
+                            pv.truncate(p_len);
+                            pos = p_pos;
+                            continue;
+                        }
+                    }
+                    break;
+                }
                 sort_and(&mut list);
                 if list[0].tdata.pn != 0 {
+                    if backtracks < 2048 {
+                        if let Some((p_pos, p_len, p_or, p_and, bad_mv)) = or_hist.pop() {
+                            backtracks += 1;
+                            seen.remove(&p_or);
+                            seen_and.remove(&p_and);
+                            forbidden.insert((p_or, bad_mv));
+                            pv.truncate(p_len);
+                            pos = p_pos;
+                            continue;
+                        }
+                    }
                     break;
                 }
                 let mv = list[0].head_move();

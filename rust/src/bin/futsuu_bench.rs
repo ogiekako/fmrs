@@ -76,9 +76,10 @@ fn main() {
         let root = FmrsPos::from_sfen(&sfen).expect("invalid sfen");
         let res = solver.solve(&root);
         println!(
-            "custom               mate={:<11} steps={:<4} nodes={:<10} bn_nodes={:<10} bn_secs={:.3}s mt_secs={:.3}s total={:.3}s",
+            "custom               mate={:<11} steps={:<4} pv_len={:<4} nodes={:<10} bn_nodes={:<10} bn_secs={:.3}s mt_secs={:.3}s total={:.3}s",
             format!("{:?}", res.mate),
             res.mate_steps,
+            res.pv.len(),
             res.nodes,
             solver.last_bn_nodes,
             solver.last_bn_secs,

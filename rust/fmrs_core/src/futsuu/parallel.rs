@@ -5866,24 +5866,52 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
         let mut pv = Vec::new();
         let mut seen = HashSet::new();
         let mut seen_and = HashSet::new();
+        let mut forbidden: HashSet<((u64, MKey), Move)> = HashSet::new();
+        let mut or_hist: Vec<(P, usize, (u64, MKey), (u64, MKey), Move)> = Vec::new();
+        let mut backtracks: usize = 0;
         let mut pos = root.clone();
         let root_tn = root.turn();
 
-        for ply in 0..TSUME_MAX_DEPTH {
+        while pv.len() < (TSUME_MAX_DEPTH as usize) {
+            let ply = pv.len();
             let key = (pos.zkey(), pos.mkey(root_tn));
-            if !seen.insert(key) {
-                break;
-            }
             if ply % 2 == 0 {
+                if seen.contains(&key) {
+                    if backtracks < 2048 {
+                        if let Some((p_pos, p_len, p_or, p_and, bad_mv)) = or_hist.pop() {
+                            backtracks += 1;
+                            seen.remove(&p_or);
+                            seen_and.remove(&p_and);
+                            forbidden.insert((p_or, bad_mv));
+                            pv.truncate(p_len);
+                            pos = p_pos;
+                            continue;
+                        }
+                    }
+                    break;
+                }
                 let mut list = Vec::with_capacity(32);
                 pos.generate_check_fast(&mut list);
                 if list.is_empty() {
+                    if backtracks < 2048 {
+                        if let Some((p_pos, p_len, p_or, p_and, bad_mv)) = or_hist.pop() {
+                            backtracks += 1;
+                            seen.remove(&p_or);
+                            seen_and.remove(&p_and);
+                            forbidden.insert((p_or, bad_mv));
+                            pv.truncate(p_len);
+                            pos = p_pos;
+                            continue;
+                        }
+                    }
                     break;
                 }
                 for item in &mut list {
                     let child_ks = pos.key_forward_item(item);
                     self.tbase.make_tree_lookup(&child_ks, item, root_tn);
-                    if seen_and.contains(&(child_ks.zkey, child_ks.mkey_for(root_tn))) {
+                    if seen_and.contains(&(child_ks.zkey, child_ks.mkey_for(root_tn)))
+                        || forbidden.contains(&(key, item.head_move()))
+                    {
                         item.set_cu(true);
                     }
                 }
@@ -5893,6 +5921,9 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                     if mate_mv.is_none() {
                         let mut ev = Vec::with_capacity(8);
                         for item in &list {
+                            if forbidden.contains(&(key, item.head_move())) {
+                                continue;
+                            }
                             let child = pos.move_forward(item.head_move());
                             ev.clear();
                             child.generate_evasion_simple_fast(&mut ev);
@@ -5907,33 +5938,59 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                         pos = pos.move_forward(mv);
                         break;
                     }
-                    // Materialize children if `pos` was closed via `SharedNiCache` (`inc == true`).
-                    let saved_susp = self.suspend;
-                    self.suspend = false;
-                    let mut or_item = MvItem::empty_root();
-                    let or_th = TData {
-                        pn: INFINATE - 1,
-                        dn: INFINATE - 1,
-                        sh: TSUME_MAX_DEPTH.saturating_sub(pos.count()),
-                    };
-                    self.probe_or_inner::<P, false>(&pos, or_th, &mut or_item, true);
-                    self.suspend = saved_susp;
-                    for item in &mut list {
-                        let child_ks = pos.key_forward_item(item);
-                        self.tbase.make_tree_lookup(&child_ks, item, root_tn);
-                        if seen_and.contains(&(child_ks.zkey, child_ks.mkey_for(root_tn))) {
-                            item.set_cu(true);
+                    // Only probe children when TBase has NO proven child at all (e.g. closed via
+                    // SharedNiCache). If a proven child existed and was merely forbidden/cycled,
+                    // backtrack immediately without wasting millions of nodes on disproven checks.
+                    let has_any_proven_child = list.iter().any(|it| it.tdata.pn == 0);
+                    if !has_any_proven_child {
+                        let saved_susp = self.suspend;
+                        self.suspend = false;
+                        'probe_or: for cap_pn in [4u16, 16, 64, 256, 1024, INFINATE - 1] {
+                            let th = TData {
+                                pn: cap_pn,
+                                dn: INFINATE - 1,
+                                sh: TSUME_MAX_DEPTH.saturating_sub(pos.count() + 1),
+                            };
+                            for item in &mut list {
+                                if !item.cu()
+                                    && item.tdata.pn != 0
+                                    && item.tdata.dn != 0
+                                    && item.tdata.pn < cap_pn
+                                {
+                                    let child = pos.move_forward(item.head_move());
+                                    self.probe_and::<P, false>(&child, th, item);
+                                    if item.tdata.pn == 0 || self.suspend {
+                                        break 'probe_or;
+                                    }
+                                }
+                            }
                         }
+                        self.suspend = saved_susp;
+                        sort_or(&mut list);
                     }
-                    sort_or(&mut list);
                     if list[0].tdata.pn != 0 || list[0].cu() {
+                        if backtracks < 2048 {
+                            if let Some((p_pos, p_len, p_or, p_and, bad_mv)) = or_hist.pop() {
+                                backtracks += 1;
+                                seen.remove(&p_or);
+                                seen_and.remove(&p_and);
+                                forbidden.insert((p_or, bad_mv));
+                                pv.truncate(p_len);
+                                pos = p_pos;
+                                continue;
+                            }
+                        }
                         break;
                     }
                 }
                 let mv = list[0].head_move();
+                let next_pos = pos.move_forward(mv);
+                let and_key = (next_pos.zkey(), next_pos.mkey(root_tn));
+                seen.insert(key);
+                seen_and.insert(and_key);
+                or_hist.push((pos, ply, key, and_key, mv));
                 pv.push(mv);
-                pos = pos.move_forward(mv);
-                seen_and.insert((pos.zkey(), pos.mkey(root_tn)));
+                pos = next_pos;
             } else {
                 let mut list = Vec::with_capacity(16);
                 let mut oracle = WorkerOracle {
@@ -5945,31 +6002,69 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                 if list.is_empty() {
                     break;
                 }
+                // If any legal defender evasion returns to an already-visited OR position
+                // on the current path, the preceding attacker check allows a perpetual-check
+                // loop, so treat that check as invalid on this path and backtrack.
                 let mut i = 0;
+                let mut hits_cycle = false;
                 while i < list.len() {
                     let child_ks = pos.key_forward_item(&list[i]);
+                    if seen.contains(&(child_ks.zkey, child_ks.mkey_for(root_tn))) {
+                        hits_cycle = true;
+                        break;
+                    }
                     self.tbase.make_tree_lookup(&child_ks, &mut list[i], root_tn);
                     if let Some(tail) = list[i].take_tail() {
                         list.insert(i + 1, split_tail_item(&pos, tail));
                     }
                     i += 1;
                 }
-                let saved_susp = self.suspend;
-                self.suspend = false;
-                for item in &mut list {
-                    if item.tdata.pn != 0 {
-                        let child = pos.move_forward(item.head_move());
-                        let th = TData {
-                            pn: INFINATE - 1,
-                            dn: INFINATE - 1,
-                            sh: TSUME_MAX_DEPTH.saturating_sub(pos.count() + 1),
-                        };
-                        self.probe_or_inner::<P, false>(&child, th, item, true);
+                if hits_cycle {
+                    if backtracks < 2048 {
+                        if let Some((p_pos, p_len, p_or, p_and, bad_mv)) = or_hist.pop() {
+                            backtracks += 1;
+                            seen.remove(&p_or);
+                            seen_and.remove(&p_and);
+                            forbidden.insert((p_or, bad_mv));
+                            pv.truncate(p_len);
+                            pos = p_pos;
+                            continue;
+                        }
                     }
+                    break;
                 }
-                self.suspend = saved_susp;
+                if !list.iter().any(|it| it.tdata.pn == 0) {
+                    let saved_susp = self.suspend;
+                    self.suspend = false;
+                    for item in &mut list {
+                        if item.tdata.pn != 0 {
+                            let child = pos.move_forward(item.head_move());
+                            let th = TData {
+                                pn: INFINATE - 1,
+                                dn: INFINATE - 1,
+                                sh: TSUME_MAX_DEPTH.saturating_sub(pos.count() + 1),
+                            };
+                            self.probe_or_inner::<P, false>(&child, th, item, true);
+                            if item.tdata.pn == 0 {
+                                break;
+                            }
+                        }
+                    }
+                    self.suspend = saved_susp;
+                }
                 sort_and(&mut list);
                 if list[0].tdata.pn != 0 {
+                    if backtracks < 2048 {
+                        if let Some((p_pos, p_len, p_or, p_and, bad_mv)) = or_hist.pop() {
+                            backtracks += 1;
+                            seen.remove(&p_or);
+                            seen_and.remove(&p_and);
+                            forbidden.insert((p_or, bad_mv));
+                            pv.truncate(p_len);
+                            pos = p_pos;
+                            continue;
+                        }
+                    }
                     break;
                 }
                 let mv = list[0].head_move();
@@ -5978,8 +6073,13 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
             }
         }
 
-        let mut rem_ev = Vec::with_capacity(8);
-        pos.generate_evasion_simple_fast(&mut rem_ev);
+        let rem_ev = if !pv.is_empty() && pv.len() % 2 == 1 {
+            let mut v = Vec::with_capacity(8);
+            pos.generate_evasion_simple_fast(&mut v);
+            v
+        } else {
+            Vec::new()
+        };
         if !pv.is_empty() && pv.len() % 2 == 1 && !rem_ev.is_empty() {
             let mut tsume_ev = Vec::with_capacity(8);
             let mut oracle = WorkerOracle {
@@ -6524,8 +6624,8 @@ impl ParallelEngine {
 
         let pv_cfg = if mate == Some(true) {
             let mut c = config.clone();
-            c.node_limit = Some(post.nodes.saturating_add(500_000));
-            c.time_limit_secs = None;
+            c.use_ni_cache = false;
+            c.node_limit = Some(post.nodes.saturating_add(20_000_000));
             Some(c)
         } else {
             None
