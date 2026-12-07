@@ -321,4 +321,78 @@ def IsValidCheckmatingPv (root : FutsuuPos) (pv : List Movement) (states : List 
     lastPos.turn = .white ∧
     (∀ m p', applyWhiteFutsuuEvasion lastPos m ≠ some p')
 
+-- ============================================================================
+-- Attacker Strategy (`σ`) & `σ`-Longest Principal Variation Specification
+-- ============================================================================
+
+/-- An attacker strategy maps each Black-to-move position to at most one chosen check move. -/
+abbrev AttackerStrategy := FutsuuPos → Option Movement
+
+/-- A playout `pv` from `pos` under attacker strategy `σ`:
+    - At every Black turn (OR node), Black plays the unique move prescribed by `σ pos = some m`.
+    - At every White turn (AND node), White may play ANY legal evasion (`applyWhiteFutsuuEvasion`),
+      with no `無駄合` restriction.
+    - The playout terminates when White has zero legal evasions (checkmate). -/
+inductive IsSigmaPlayout (σ : AttackerStrategy) : FutsuuPos → List Movement → Prop where
+  | checkmate {q : FutsuuPos} :
+      q.turn = .white →
+      (∀ m p', applyWhiteFutsuuEvasion q m ≠ some p') →
+      IsSigmaPlayout σ q []
+  | orStep {p q : FutsuuPos} {m : Movement} {rest : List Movement} :
+      p.turn = .black →
+      σ p = some m →
+      applyBlackFutsuuCheck p m = some q →
+      IsSigmaPlayout σ q rest →
+      IsSigmaPlayout σ p (m :: rest)
+  | andStep {q p' : FutsuuPos} {m : Movement} {rest : List Movement} :
+      q.turn = .white →
+      applyWhiteFutsuuEvasion q m = some p' →
+      IsSigmaPlayout σ p' rest →
+      IsSigmaPlayout σ q (m :: rest)
+
+mutual
+  /-- Strategy `σ` forces checkmate from OR position `p` with exact worst-case defender resistance
+      `h` plies (`h = hq + 1`). -/
+  inductive StrategyForcesOr (σ : AttackerStrategy) : FutsuuPos → Nat → Prop where
+    | step {p q : FutsuuPos} {m : Movement} {hq : Nat} :
+        p.turn = .black →
+        σ p = some m →
+        applyBlackFutsuuCheck p m = some q →
+        StrategyForcesAnd σ q hq →
+        StrategyForcesOr σ p (hq + 1)
+
+  /-- Strategy `σ` forces checkmate from OR position `p` with worst-case resistance `≤ hmax`. -/
+  inductive StrategyForcesOrLe (σ : AttackerStrategy) : FutsuuPos → Nat → Prop where
+    | mk {p : FutsuuPos} {h hmax : Nat} :
+        h ≤ hmax →
+        StrategyForcesOr σ p h →
+        StrategyForcesOrLe σ p hmax
+
+  /-- Strategy `σ` forces checkmate from AND position `q` against ALL legal White evasions
+      (with zero `無駄合` exclusion) with exact worst-case defender resistance `h` plies:
+      - `0` when `q` is immediate checkmate,
+      - `hmax + 1` when every legal evasion lands in `StrategyForcesOrLe σ p' hmax`
+        and at least one legal evasion `(mStar, pStar)` achieves exact height `hmax`. -/
+  inductive StrategyForcesAnd (σ : AttackerStrategy) : FutsuuPos → Nat → Prop where
+    | checkmate {q : FutsuuPos} :
+        q.turn = .white →
+        (∀ m p', applyWhiteFutsuuEvasion q m ≠ some p') →
+        StrategyForcesAnd σ q 0
+    | evade {q : FutsuuPos} {hmax : Nat} (mStar : Movement) (pStar : FutsuuPos) :
+        q.turn = .white →
+        (∀ m p', applyWhiteFutsuuEvasion q m = some p' → StrategyForcesOrLe σ p' hmax) →
+        applyWhiteFutsuuEvasion q mStar = some pStar →
+        StrategyForcesOr σ pStar hmax →
+        StrategyForcesAnd σ q (hmax + 1)
+end
+
+/-- `pv` is a `σ`-longest checkmating procedure from `root`:
+    there exists a complete forced-checkmate attacker strategy `σ` from `root` such that
+    `pv` is a valid playout of `σ` and no legal defender playout against `σ` exceeds `pv.length`. -/
+def IsSigmaLongestPv (root : FutsuuPos) (pv : List Movement) : Prop :=
+  ∃ (σ : AttackerStrategy) (H : Nat),
+    StrategyForcesOr σ root H ∧
+    IsSigmaPlayout σ root pv ∧
+    (∀ pv', IsSigmaPlayout σ root pv' → pv'.length ≤ pv.length)
+
 end Fmrs.FutsuuSpec

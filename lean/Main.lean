@@ -245,6 +245,127 @@ private partial def processFutsuuPvLines (stdin : IO.FS.Stream) (stdout : IO.FS.
           stdout.putStrLn (" ".intercalate outToks)
   processFutsuuPvLines stdin stdout (idx + 1)
 
+private def parseCertEdge (tok : String) : Option (Movement × Proofs.CertEdgeTarget) :=
+  match tok.splitOn "@" with
+  | [evStr, targStr] =>
+      match parseCoreMove evStr with
+      | none => none
+      | some evMv =>
+          if targStr.startsWith "N:" then
+            let idxStr := (targStr.drop 2).toString
+            some (evMv, .node idxStr.toNat!)
+          else if targStr.startsWith "C:" then
+            let mvStr := (targStr.drop 2).toString
+            match parseCoreMove mvStr with
+            | some cmMv => some (evMv, .mate1 cmMv)
+            | none => none
+          else none
+  | _ => none
+
+private partial def parseCertEdgesLoop
+    (toks : Array String) (cursor : Nat) (rem : Nat)
+    (acc : List (Movement × Proofs.CertEdgeTarget)) :
+    Option (List (Movement × Proofs.CertEdgeTarget) × Nat) :=
+  if rem == 0 then
+    some (acc.reverse, cursor)
+  else
+    match toks[cursor]? with
+    | none => none
+    | some eTok =>
+        match parseCertEdge eTok with
+        | none => none
+        | some edge => parseCertEdgesLoop toks (cursor + 1) (rem - 1) (edge :: acc)
+
+private partial def parseCertNodesLoop
+    (toks : Array String) (cursor : Nat) (rem : Nat)
+    (acc : List Proofs.CertOrSpec) :
+    Option (List Proofs.CertOrSpec × Nat) :=
+  if rem == 0 then
+    some (acc.reverse, cursor)
+  else
+    if cursor + 5 > toks.size then none
+    else
+      let parentIdx := (toks.getD cursor "0").toNat!
+      let parentEvOpt := parseCoreMove (toks.getD (cursor + 1) "")
+      let checkMvOpt := parseCoreMove (toks.getD (cursor + 2) "")
+      let orHeight := (toks.getD (cursor + 3) "0").toNat!
+      let numEdges := (toks.getD (cursor + 4) "0").toNat!
+      match parentEvOpt, checkMvOpt with
+      | some parentEv, some checkMv =>
+          match parseCertEdgesLoop toks (cursor + 5) numEdges [] with
+          | none => none
+          | some (edges, nextCursor) =>
+              let spec : Proofs.CertOrSpec := {
+                parentIdx := parentIdx
+                parentEv := parentEv
+                checkMove := checkMv
+                orHeight := orHeight
+                edges := edges
+              }
+              parseCertNodesLoop toks nextCursor (rem - 1) (spec :: acc)
+      | _, _ => none
+
+private partial def processFutsuuCertLines (stdin : IO.FS.Stream) (stdout : IO.FS.Stream) (idx : Nat) : IO Unit := do
+  let line ← stdin.getLine
+  if line.isEmpty then
+    return ()
+  let trimmed := line.trimAscii.toString
+  if trimmed.isEmpty then
+    return ()
+  let tokList := (trimmed.splitOn " ").filter (fun s => !s.isEmpty)
+  let toks := tokList.toArray
+  if toks.size < 98 then
+    stdout.putStrLn s!"ERR:SHORT_LINE line={idx}"
+    processFutsuuCertLines stdin stdout (idx + 1)
+    return ()
+  let posNums := (tokList.take 96).map String.toNat!
+  let cellArr : Array Cell := (List.range 81).foldl (fun acc i =>
+    let code := posNums.getD i 0
+    acc.push (decodeCell code)) #[]
+  let bh := parseMKeyFromAt posNums 81
+  let wh := parseMKeyFromAt posNums 88
+  let turnCode := posNums.getD 95 0
+  let root : FutsuuSpec.FutsuuPos := {
+    board := fun sq => cellArr.getD sq.val .empty
+    blackHand := bh
+    whiteHand := wh
+    turn := if turnCode == 0 then .black else .white
+  }
+  let pvHdr := toks.getD 96 ""
+  if !pvHdr.startsWith "PV:" then
+    stdout.putStrLn s!"ERR:BAD_PV_HDR line={idx}"
+    processFutsuuCertLines stdin stdout (idx + 1)
+    return ()
+  let pvLen := (pvHdr.drop 3).toString.toNat!
+  if 97 + pvLen >= toks.size then
+    stdout.putStrLn s!"ERR:TRUNCATED_PV line={idx}"
+    processFutsuuCertLines stdin stdout (idx + 1)
+    return ()
+  let pvOpts := (List.range pvLen).map (fun k => parseCoreMove (toks.getD (97 + k) ""))
+  if pvOpts.any Option.isNone then
+    stdout.putStrLn s!"ERR:BAD_PV_MOVE line={idx}"
+    processFutsuuCertLines stdin stdout (idx + 1)
+    return ()
+  let pv := pvOpts.filterMap id
+  let nodesHdrIdx := 97 + pvLen
+  let nodesHdr := toks.getD nodesHdrIdx ""
+  if !nodesHdr.startsWith "NODES:" then
+    stdout.putStrLn s!"ERR:BAD_NODES_HDR line={idx}"
+    processFutsuuCertLines stdin stdout (idx + 1)
+    return ()
+  let numNodes := (nodesHdr.drop 6).toString.toNat!
+  match parseCertNodesLoop toks (nodesHdrIdx + 1) numNodes [] with
+  | none =>
+      stdout.putStrLn s!"ERR:BAD_CERT_PARSE line={idx}"
+  | some (cert, endCursor) =>
+      if endCursor != toks.size then
+        stdout.putStrLn s!"ERR:TRAILING_TOKENS line={idx}"
+      else if Proofs.verifySigmaLongestCertB root cert pv then
+        stdout.putStrLn s!"OK len={pv.length} nodes={cert.length}"
+      else
+        stdout.putStrLn s!"ERR:CERT_INVALID line={idx}"
+  processFutsuuCertLines stdin stdout (idx + 1)
+
 def main (args : List String) : IO Unit := do
   match args with
   | ["--batch-verify"] =>
@@ -267,5 +388,10 @@ def main (args : List String) : IO Unit := do
       let stdout ← IO.getStdout
       processFutsuuPvLines stdin stdout 0
       stdout.flush
+  | ["--verify-futsuu-cert"] =>
+      let stdin ← IO.getStdin
+      let stdout ← IO.getStdout
+      processFutsuuCertLines stdin stdout 0
+      stdout.flush
   | _ =>
-      IO.println "Fmrs Lean 4 formal verification suite (--batch-verify | --batch-verify-evasion | --batch-verify-futsuu | --verify-futsuu-pv)"
+      IO.println "Fmrs Lean 4 formal verification suite (--batch-verify | --batch-verify-evasion | --batch-verify-futsuu | --verify-futsuu-pv | --verify-futsuu-cert)"
