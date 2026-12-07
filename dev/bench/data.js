@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796549545021,
+  "lastUpdate": 1796666598384,
   "repoUrl": "https://github.com/ogiekako/fmrs",
   "entries": {
     "Rust Benchmark": [
@@ -68098,6 +68098,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "bench_near_mate",
             "value": 81541217,
+            "unit": "Instructions"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "committer": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "distinct": true,
+          "id": "ccc62e5be8c974128eae1614f594c241f82dab84",
+          "message": "futsuu・Lean検証周りのクリーンアップ（simple_mate・調査用API削除、clippy警告解消、ドキュメント更新）",
+          "timestamp": "2026-12-08T02:59:09+09:00",
+          "tree_id": "f5829e57d2e24531b3de8233a4a6cb2b039621a0",
+          "url": "https://github.com/ogiekako/fmrs/commit/ccc62e5be8c974128eae1614f594c241f82dab84"
+        },
+        "date": 1796666590626,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "bench_black_advance",
+            "value": 2390,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_white_advance",
+            "value": 5604,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_reachable",
+            "value": 11468,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_attacker",
+            "value": 105982,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_canonicalize",
+            "value": 942,
+            "unit": "Instructions"
+          },
+          {
+            "name": "bench_near_mate",
+            "value": 81541173,
             "unit": "Instructions"
           }
         ]
