@@ -7,6 +7,7 @@
 //! See `src/futsuu/LICENSE` for the full license text.
 
 pub mod backend;
+pub mod cert;
 pub mod cycle_skip;
 pub mod default_weights;
 pub mod fmrs_backend;
@@ -22,6 +23,10 @@ pub mod time;
 pub mod types;
 
 pub use backend::{HsOracle, PositionBackend};
+pub use cert::{
+    build_sigma_longest_cert, encode_sigma_cert_line_with_pv, SigmaEdgeTarget, SigmaLongestCert,
+    SigmaOrNode,
+};
 pub use fmrs_backend::{move_to_movement, pv_to_movements, FmrsPos};
 pub use solver::{DefaultHeuristic, SearchHeuristic, Solver};
 pub use types::{Move, SearchConfig, SearchResult};

@@ -953,6 +953,20 @@ impl Solver {
         self.mv_pool.push(v);
     }
 
+    #[inline]
+    pub(crate) fn lookup_warm_tbase(
+        &mut self,
+        ks: &crate::futsuu::types::KeyState,
+        item: &mut MvItem,
+        tn: crate::futsuu::types::Turn,
+    ) {
+        if let Some(par) = &self.parallel {
+            par.make_tree_lookup(ks, item, tn);
+        } else {
+            self.tbase.make_tree_lookup(ks, item, tn);
+        }
+    }
+
     pub fn solve<P: PositionBackend>(&mut self, root: &P) -> SearchResult {
         if let Some(par) = &mut self.parallel {
             let res = par.solve(&self.config, root);
@@ -1005,7 +1019,78 @@ impl Solver {
         root: &P,
         heuristic: &mut H,
     ) -> SearchResult {
-        self.solve_with_pn_cap(root, heuristic, INFINATE - 1)
+        self.solve_with_pn_cap_opts(root, heuristic, INFINATE - 1, true)
+    }
+
+    /// Fast warm OR proof query for `CertBuilder` (zero `tbase.clear()`, zero `clear_protect()`
+    /// table scans, zero `make_tree` / `extract_pv`).
+    pub(crate) fn prove_or_fast_warm<P: PositionBackend>(&mut self, root: &P) -> Option<bool> {
+        let sp_anchor = 0u8;
+        self.stack_root_sp = &sp_anchor as *const u8 as usize;
+        self.in_cycle_probe = false;
+        self.nodes = 0;
+        self.start = Instant::now();
+        self.suspend = false;
+        self.error = false;
+        self.symmetry = false;
+        let mut h = DefaultHeuristic;
+        let mut mvlist = MvItem::empty_root();
+        let th_warm = TData {
+            pn: PROOF_MAX - 1,
+            dn: INFINATE - 1,
+            sh: TSUME_MAX_DEPTH,
+        };
+        let saved_nl = self.config.node_limit;
+        self.config.node_limit = Some(2048);
+        self.bn_search_or::<P, DefaultHeuristic, false>(root, th_warm, &mut mvlist, &mut h);
+        self.config.node_limit = saved_nl;
+        self.suspend = false;
+        if mvlist.tdata.pn != 0 && mvlist.tdata.dn != 0 && !self.error {
+            let th_ext = TData {
+                pn: INFINATE - 1,
+                dn: INFINATE - 1,
+                sh: TSUME_MAX_DEPTH,
+            };
+            self.bn_search_or::<P, DefaultHeuristic, false>(root, th_ext, &mut mvlist, &mut h);
+        }
+        if mvlist.tdata.pn == 0 && !self.error && !self.suspend {
+            Some(true)
+        } else if mvlist.tdata.dn == 0 && !self.error {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    /// Fast warm AND proof query for `CertBuilder` with bounded `max_nodes` (used when `root` OR
+    /// hit `super_tsumi` in `TBase` without its child AND-node being expanded yet).
+    pub(crate) fn prove_and_fast_warm<P: PositionBackend>(
+        &mut self,
+        and_pos: &P,
+        item: &mut MvItem,
+        max_nodes: u64,
+    ) -> bool {
+        let sp_anchor = 0u8;
+        self.stack_root_sp = &sp_anchor as *const u8 as usize;
+        self.in_cycle_probe = false;
+        self.nodes = 0;
+        self.start = Instant::now();
+        self.suspend = false;
+        self.error = false;
+        self.symmetry = false;
+        let mut h = DefaultHeuristic;
+        let saved_nl = self.config.node_limit;
+        self.config.node_limit = Some(max_nodes);
+        let th = TData {
+            pn: INFINATE - 1,
+            dn: INFINATE - 1,
+            sh: TSUME_MAX_DEPTH,
+        };
+        self.bn_search_and::<P, DefaultHeuristic, false>(and_pos, th, item, &mut h);
+        self.config.node_limit = saved_nl;
+        let ok = item.tdata.pn == 0 && !self.error;
+        self.suspend = false;
+        ok
     }
 
     fn solve_with_pn_cap<P: PositionBackend, H: SearchHeuristic<P>>(
@@ -1014,16 +1099,28 @@ impl Solver {
         heuristic: &mut H,
         max_pn_cap: u32,
     ) -> SearchResult {
+        self.solve_with_pn_cap_opts(root, heuristic, max_pn_cap, true)
+    }
+
+    fn solve_with_pn_cap_opts<P: PositionBackend, H: SearchHeuristic<P>>(
+        &mut self,
+        root: &P,
+        heuristic: &mut H,
+        max_pn_cap: u32,
+        clear_tables: bool,
+    ) -> SearchResult {
         let sp_anchor = 0u8;
         self.stack_root_sp = &sp_anchor as *const u8 as usize;
-        self.tbase.clear();
+        if clear_tables {
+            self.tbase.clear();
+            if let Some(ni) = &mut self.ni_cache {
+                ni.clear();
+            }
+            if let Some(ct) = &mut self.cycle_tracker {
+                ct.clear();
+            }
+        }
         self.tbase.preserve_even_tsumi = self.config.simple_mate;
-        if let Some(ni) = &mut self.ni_cache {
-            ni.clear();
-        }
-        if let Some(ct) = &mut self.cycle_tracker {
-            ct.clear();
-        }
         self.in_cycle_probe = false;
         self.nodes = 0;
         self.start = Instant::now();

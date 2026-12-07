@@ -682,6 +682,46 @@ impl FmrsPos {
         next
     }
 
+    /// Return a copy of `self` with exact hand counts `(sente, gote)`, preserving turn and board.
+    #[inline]
+    pub fn with_hands(&self, sente: MKey, gote: MKey) -> Self {
+        let mut next = self.clone();
+        for &(kt, kind) in &[
+            (FU, Kind::Pawn),
+            (KY, Kind::Lance),
+            (KE, Kind::Knight),
+            (GI, Kind::Silver),
+            (KI, Kind::Gold),
+            (KA, Kind::Bishop),
+            (HI, Kind::Rook),
+        ] {
+            let cur_b = next.pos.hands().count(Color::BLACK, kind);
+            let want_b = sente.get(kt) as usize;
+            if want_b > cur_b {
+                next.pos
+                    .hands_mut()
+                    .add_n(Color::BLACK, kind, want_b - cur_b);
+            } else {
+                for _ in 0..(cur_b - want_b) {
+                    next.pos.hands_mut().remove(Color::BLACK, kind);
+                }
+            }
+            let cur_w = next.pos.hands().count(Color::WHITE, kind);
+            let want_w = gote.get(kt) as usize;
+            if want_w > cur_w {
+                next.pos
+                    .hands_mut()
+                    .add_n(Color::WHITE, kind, want_w - cur_w);
+            } else {
+                for _ in 0..(cur_w - want_w) {
+                    next.pos.hands_mut().remove(Color::WHITE, kind);
+                }
+            }
+        }
+        next.mkey = [sente, gote];
+        next
+    }
+
     #[inline(always)]
     pub fn self_ou(&self) -> usize {
         if self.pos.turn().is_white() {

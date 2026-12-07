@@ -7815,6 +7815,11 @@ impl ParallelEngine {
         out
     }
 
+    #[inline]
+    pub(crate) fn make_tree_lookup(&self, ks: &KeyState, item: &mut MvItem, tn: Turn) {
+        self.tbase.make_tree_lookup(ks, item, tn);
+    }
+
     pub fn solve<P: PositionBackend>(&mut self, config: &SearchConfig, root: &P) -> SearchResult {
         self.solve_with_factory_pn_cap(config, root, |_tid| DefaultHeuristic, INFINATE - 1)
     }

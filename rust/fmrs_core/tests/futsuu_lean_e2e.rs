@@ -21,7 +21,10 @@ use fmrs_core::futsuu::proof::{
     disproof_koma, proof_koma, pv_has_no_duplicate_positions, splice_pv_duplicate_positions,
 };
 use fmrs_core::futsuu::types::{MKey, Move, Turn, FU, GI, HI, KA, KE, KI, KY};
-use fmrs_core::futsuu::{PositionBackend, SearchConfig, Solver};
+use fmrs_core::futsuu::{
+    build_sigma_longest_cert, encode_sigma_cert_line_with_pv, PositionBackend, SearchConfig,
+    SigmaEdgeTarget, SigmaOrNode, Solver,
+};
 use fmrs_core::piece::Color;
 use fmrs_core::position::position::PositionAux;
 use fmrs_core::position::{Movement, Square};
@@ -660,6 +663,266 @@ fn test_futsuu_pv_no_duplicate_positions_rust_and_lean() {
             assert_eq!(
                 &got_moves, exp_moves,
                 "Lean splicePvCycles mismatch at line {idx}"
+            );
+        }
+    }
+}
+
+#[test]
+fn test_futsuu_sigma_longest_certificate_rust_and_lean_e2e() {
+    let cert_suite: &[(&str, &str, Option<usize>)] = &[
+        (
+            "1ply_gold",
+            "4k4/9/4P4/9/9/9/9/9/4K4 b G2r2b3g4s4n4l17p 1",
+            Some(1),
+        ),
+        (
+            "3ply_classic",
+            "3sks3/9/4S4/9/9/B8/9/9/9 b S2rb4g4n4l18p 1",
+            Some(3),
+        ),
+        (
+            "5ply_yane",
+            "7nl/7k1/6p2/6S1p/9/9/9/9/9 b GS2r2b3g2s3n3l16p 1",
+            Some(5),
+        ),
+        (
+            "futile_rook_1p",
+            "7lk/9/7S1/6R2/9/9/9/9/K8 b p 1",
+            Some(3),
+        ),
+        (
+            "futile_rook_2p",
+            "7lk/9/7S1/6R2/9/9/9/9/K8 b 2p 1",
+            Some(5),
+        ),
+        (
+            "11ply_lances",
+            "4k4/9/PPPPPPPPP/9/9/9/9/9/9 b B4L2rb4g4s4n9p 1",
+            Some(11),
+        ),
+        (
+            "37ply_classic",
+            "7n1/7kP/8s/7+B1/9/9/9/9/9 b R6Prb4g3s3n4l11p 1",
+            None,
+        ),
+        (
+            "611ply_kotobuki",
+            "g3p3+r/3lPG3/1s4ppp/1l1B4P/L2b1kPl1/3+p3+R+p/3+p2+s1S/+NP+p1gS3/1g+p2P3 b 4P3n 1",
+            None,
+        ),
+    ];
+
+    // (label, wire_line, expected_ok, expected_len_and_nodes)
+    let mut queries: Vec<(String, String, bool, Option<(usize, usize)>)> = Vec::new();
+
+    for simple_mate in [false, true] {
+        for threads in [1usize, 4usize] {
+            let mut solver = Solver::new(SearchConfig {
+                hash_mb: 64,
+                threads,
+                simple_mate,
+                use_ml_ordering: true,
+                use_ni_cache: true,
+                use_cycle_skip: true,
+                time_limit_secs: Some(15.0),
+                ..Default::default()
+            });
+            for &(name, sfen, exact_plies) in cert_suite {
+                // Run 611-ply Kotobuki once per thread count (`simple_mate = false`) to keep test fast.
+                if name == "611ply_kotobuki" && simple_mate {
+                    continue;
+                }
+                let root = FmrsPos::from_sfen(sfen).expect(name);
+                let res = solver.solve(&root);
+                assert_eq!(
+                    res.mate,
+                    Some(true),
+                    "{name} (simple={simple_mate}, threads={threads}) must be mate"
+                );
+                let cert = build_sigma_longest_cert(&mut solver, &root, &res.pv).unwrap_or_else(
+                    || panic!("failed to build sigma-longest cert for {name} (simple={simple_mate}, threads={threads})"),
+                );
+                assert_eq!(
+                    cert.pv.len(),
+                    cert.root_height(),
+                    "{name}: cert.pv.len() must equal root strategy height"
+                );
+                assert!(
+                    res.pv.len() <= cert.root_height(),
+                    "{name}: solver PV ({}) cannot exceed σ-longest height ({}) if following σ",
+                    res.pv.len(),
+                    cert.root_height()
+                );
+                if let Some(exp_len) = exact_plies {
+                    assert_eq!(
+                        res.pv.len(),
+                        exp_len,
+                        "{name} (simple={simple_mate}, threads={threads}): solver PV length mismatch"
+                    );
+                    assert_eq!(
+                        cert.pv.len(),
+                        exp_len,
+                        "{name} (simple={simple_mate}, threads={threads}): cert PV length mismatch"
+                    );
+                }
+                if name == "611ply_kotobuki" {
+                    assert!(
+                        cert.pv.len() >= 611,
+                        "Kotobuki σ-longest PV must be >= 611 plies, got {}",
+                        cert.pv.len()
+                    );
+                }
+                queries.push((
+                    format!("{name}[simple={simple_mate},t={threads}]"),
+                    cert.encode_lean_line(&root),
+                    true,
+                    Some((cert.pv.len(), cert.nodes.len())),
+                ));
+            }
+        }
+    }
+
+    // Negative soundness tests on `futile_rook_2p` (`"7lk/9/7S1/6R2/9/9/9/9/K8 b 2p 1"`):
+    // Under the unique rook-check strategy `6dR -> 1dR`, White can either:
+    // - drop `P*1b` (1-ply recapture checkmate -> 3-ply playout, suboptimal defender resistance), or
+    // - drop `P*1c`, `1dRx1c`, `P*1b`, `1cRx1b` (5-ply playout, true σ-longest resistance).
+    // Even though `[6dR->1dR, P*1b, 1dRx1b]` is a 100% legal checkmating sequence (ending in 0 evasions),
+    // Lean's `--verify-futsuu-cert` MUST reject it both when `or_height = 5` and when `or_height` is
+    // falsified to `3` (or inflated to `7`).
+    {
+        let root = FmrsPos::from_sfen("7lk/9/7S1/6R2/9/9/9/9/K8 b 2p 1").unwrap();
+        let mut solver = Solver::new(SearchConfig {
+            hash_mb: 16,
+            threads: 1,
+            ..Default::default()
+        });
+        let res = solver.solve(&root);
+        let cert = build_sigma_longest_cert(&mut solver, &root, &res.pv).unwrap();
+        assert_eq!(cert.root_height(), 5);
+
+        // Locate the `Mate1` edge (`P*1b`) on `cert.nodes[0]` and promote it to an explicit `SigmaOrNode`
+        // so that the 3-ply playout `[check_0, P*1b, m1]` walks explicit nodes end-to-end.
+        let (short_ev, short_m1) = cert.nodes[0]
+            .edges
+            .iter()
+            .find_map(|&(ev, targ)| match targ {
+                SigmaEdgeTarget::Mate1(m1) => Some((ev, m1)),
+                SigmaEdgeTarget::Node(_) | SigmaEdgeTarget::Dom(_) => None,
+            })
+            .expect("futile_rook_2p root must have a 1-ply Mate1 evasion (P*1b)");
+        let short_pv = vec![cert.nodes[0].check_move, short_ev, short_m1];
+
+        // Verify `short_pv` really is a legal 3-ply checkmating sequence!
+        let end_short = root
+            .move_forward(short_pv[0])
+            .move_forward(short_pv[1])
+            .move_forward(short_pv[2]);
+        let mut rem_evs = Vec::new();
+        end_short.generate_evasion_simple_fast(&mut rem_evs);
+        assert!(rem_evs.is_empty(), "short_pv must end in checkmate");
+
+        let mut expanded_nodes = cert.nodes.clone();
+        let new_idx = expanded_nodes.len();
+        for edge in &mut expanded_nodes[0].edges {
+            if edge.0 == short_ev {
+                edge.1 = SigmaEdgeTarget::Node(new_idx);
+            }
+        }
+        expanded_nodes.push(SigmaOrNode {
+            parent_idx: 0,
+            parent_ev: short_ev,
+            relax_hands: None,
+            check_move: short_m1,
+            or_height: 1,
+            edges: Vec::new(),
+        });
+
+        // First sanity-check: with the true 5-ply `cert.pv`, `expanded_nodes` IS still 100% valid!
+        queries.push((
+            "futile_rook_2p_expanded_valid".to_string(),
+            encode_sigma_cert_line_with_pv(&root, &expanded_nodes, &cert.pv),
+            true,
+            Some((5, expanded_nodes.len())),
+        ));
+
+        // Negative 1: true strategy (`or_height = 5`) + suboptimal-defender 3-ply `short_pv` -> REJECT!
+        queries.push((
+            "neg_suboptimal_defender_pv_height5".to_string(),
+            encode_sigma_cert_line_with_pv(&root, &expanded_nodes, &short_pv),
+            false,
+            None,
+        ));
+
+        // Negative 2: falsified root `or_height = 3` + 3-ply `short_pv` -> REJECT (P*1c child has height 3 > 1)!
+        let mut falsified_low = expanded_nodes.clone();
+        falsified_low[0].or_height = 3;
+        queries.push((
+            "neg_falsified_low_height3".to_string(),
+            encode_sigma_cert_line_with_pv(&root, &falsified_low, &short_pv),
+            false,
+            None,
+        ));
+
+        // Negative 3: inflated root `or_height = 7` -> REJECT (no child attains height 5)!
+        let mut falsified_high = expanded_nodes;
+        falsified_high[0].or_height = 7;
+        queries.push((
+            "neg_inflated_height7".to_string(),
+            encode_sigma_cert_line_with_pv(&root, &falsified_high, &cert.pv),
+            false,
+            None,
+        ));
+    }
+
+    let Some(lean_exe) = find_lean_exe() else {
+        eprintln!(
+            "Skipping Lean --verify-futsuu-cert subprocess check because lean/.lake/build/bin/fmrs does not exist"
+        );
+        return;
+    };
+
+    let mut child = Command::new(&lean_exe)
+        .arg("--verify-futsuu-cert")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to spawn Lean --verify-futsuu-cert");
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        for (_, line, _, _) in &queries {
+            writeln!(stdin, "{line}").unwrap();
+        }
+    }
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "Lean --verify-futsuu-cert process crashed:\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout_s = String::from_utf8(out.stdout).unwrap();
+    let out_lines: Vec<&str> = stdout_s.lines().collect();
+    assert_eq!(
+        out_lines.len(),
+        queries.len(),
+        "Lean --verify-futsuu-cert output line count mismatch"
+    );
+
+    for (idx, (&resp, (label, _, exp_ok, exp_meta))) in
+        out_lines.iter().zip(queries.iter()).enumerate()
+    {
+        if *exp_ok {
+            let (exp_len, exp_nodes) = exp_meta.unwrap();
+            assert_eq!(
+                resp,
+                format!("OK len={exp_len} nodes={exp_nodes}"),
+                "Lean rejected valid σ-longest certificate #{idx} ({label}): {resp}"
+            );
+        } else {
+            assert!(
+                resp.starts_with("ERR:"),
+                "Lean unexpectedly accepted invalid certificate #{idx} ({label}): {resp}"
             );
         }
     }

@@ -245,6 +245,24 @@ private partial def processFutsuuPvLines (stdin : IO.FS.Stream) (stdout : IO.FS.
           stdout.putStrLn (" ".intercalate outToks)
   processFutsuuPvLines stdin stdout (idx + 1)
 
+private def parseMKeyCsv (s : String) : Option MKey :=
+  let parts := s.splitOn ","
+  if parts.length == 7 then
+    let ns := parts.map String.toNat!
+    some (parseMKeyFromAt ns 0)
+  else none
+
+private def parseRelaxHands (tok : String) : Option (Option (MKey × MKey)) :=
+  if tok == "-" then
+    some none
+  else
+    match tok.splitOn ":" with
+    | ["R", bhStr, whStr] =>
+        match parseMKeyCsv bhStr, parseMKeyCsv whStr with
+        | some bh, some wh => some (some (bh, wh))
+        | _, _ => none
+    | _ => none
+
 private def parseCertEdge (tok : String) : Option (Movement × Proofs.CertEdgeTarget) :=
   match tok.splitOn "@" with
   | [evStr, targStr] =>
@@ -254,6 +272,9 @@ private def parseCertEdge (tok : String) : Option (Movement × Proofs.CertEdgeTa
           if targStr.startsWith "N:" then
             let idxStr := (targStr.drop 2).toString
             some (evMv, .node idxStr.toNat!)
+          else if targStr.startsWith "D:" then
+            let idxStr := (targStr.drop 2).toString
+            some (evMv, .dom idxStr.toNat!)
           else if targStr.startsWith "C:" then
             let mvStr := (targStr.drop 2).toString
             match parseCoreMove mvStr with
@@ -283,27 +304,29 @@ private partial def parseCertNodesLoop
   if rem == 0 then
     some (acc.reverse, cursor)
   else
-    if cursor + 5 > toks.size then none
+    if cursor + 6 > toks.size then none
     else
       let parentIdx := (toks.getD cursor "0").toNat!
       let parentEvOpt := parseCoreMove (toks.getD (cursor + 1) "")
-      let checkMvOpt := parseCoreMove (toks.getD (cursor + 2) "")
-      let orHeight := (toks.getD (cursor + 3) "0").toNat!
-      let numEdges := (toks.getD (cursor + 4) "0").toNat!
-      match parentEvOpt, checkMvOpt with
-      | some parentEv, some checkMv =>
-          match parseCertEdgesLoop toks (cursor + 5) numEdges [] with
+      let relaxOpt := parseRelaxHands (toks.getD (cursor + 2) "")
+      let checkMvOpt := parseCoreMove (toks.getD (cursor + 3) "")
+      let orHeight := (toks.getD (cursor + 4) "0").toNat!
+      let numEdges := (toks.getD (cursor + 5) "0").toNat!
+      match parentEvOpt, relaxOpt, checkMvOpt with
+      | some parentEv, some relaxHands, some checkMv =>
+          match parseCertEdgesLoop toks (cursor + 6) numEdges [] with
           | none => none
           | some (edges, nextCursor) =>
               let spec : Proofs.CertOrSpec := {
                 parentIdx := parentIdx
                 parentEv := parentEv
+                relaxHands := relaxHands
                 checkMove := checkMv
                 orHeight := orHeight
                 edges := edges
               }
               parseCertNodesLoop toks nextCursor (rem - 1) (spec :: acc)
-      | _, _ => none
+      | _, _, _ => none
 
 private partial def processFutsuuCertLines (stdin : IO.FS.Stream) (stdout : IO.FS.Stream) (idx : Nat) : IO Unit := do
   let line ← stdin.getLine
@@ -364,6 +387,7 @@ private partial def processFutsuuCertLines (stdin : IO.FS.Stream) (stdout : IO.F
         stdout.putStrLn s!"OK len={pv.length} nodes={cert.length}"
       else
         stdout.putStrLn s!"ERR:CERT_INVALID line={idx}"
+  stdout.flush
   processFutsuuCertLines stdin stdout (idx + 1)
 
 def main (args : List String) : IO Unit := do
