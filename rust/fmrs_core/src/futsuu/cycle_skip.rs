@@ -560,7 +560,7 @@ impl CycleTracker {
                 continue;
             }
             let l = (cur_ply - anc.ply) as usize;
-            if l < MIN_CYCLE_LEN || l > MAX_CYCLE_LEN || (l & 1) != 0 {
+            if !(MIN_CYCLE_LEN..=MAX_CYCLE_LEN).contains(&l) || (l & 1) != 0 {
                 continue;
             }
             let start_mv = anc.mv_idx as usize;
@@ -822,11 +822,13 @@ impl CycleTracker {
                             break;
                         }
                     }
-                    if moved && tracked != s_from && pos.board_at(tracked) != 0 {
-                        if (0..nd).any(|k| diff_sqs[k] == tracked) {
-                            found = Some((s_from, tracked));
-                            break;
-                        }
+                    if moved
+                        && tracked != s_from
+                        && pos.board_at(tracked) != 0
+                        && (0..nd).any(|k| diff_sqs[k] == tracked)
+                    {
+                        found = Some((s_from, tracked));
+                        break;
                     }
                 }
 
@@ -1048,10 +1050,10 @@ pub fn rollout_corridor<P: PositionBackend>(
                                 for m in it.all_moves() {
                                     if m.is_board_move() && m.dest() == dsq {
                                         let mk = sim.board_at(m.prev_pos as usize);
-                                        if mk != GOU {
-                                            if alt.is_none() || (orig_k != 0 && mk == orig_k) {
-                                                alt = Some(m);
-                                            }
+                                        if mk != GOU
+                                            && (alt.is_none() || (orig_k != 0 && mk == orig_k))
+                                        {
+                                            alt = Some(m);
                                         }
                                     }
                                 }

@@ -122,8 +122,8 @@ fn resolve_ni_mask(packed: u128) -> Option<(u128, u16)> {
             req_absent = (req_absent & !REQ_NO_W_ROOK) | REQ_AT_MOST_1_W_ROOK;
         }
         if (captured_req & NI_LANCE_COLS_MASK) != 0 {
-            req_absent = (req_absent & !(captured_req & NI_LANCE_COLS_MASK))
-                | REQ_AT_MOST_1_W_LANCE_PER_COL;
+            req_absent =
+                (req_absent & !(captured_req & NI_LANCE_COLS_MASK)) | REQ_AT_MOST_1_W_LANCE_PER_COL;
         }
     }
     if (req_absent & node_pm) != 0 {
@@ -402,7 +402,11 @@ pub struct NiStats {
 #[inline(always)]
 fn ring_tag8(ring_hash: u64) -> u8 {
     let t = (ring_hash >> 32) as u8;
-    if t == 0 { 1 } else { t }
+    if t == 0 {
+        1
+    } else {
+        t
+    }
 }
 
 #[inline(always)]
@@ -675,6 +679,7 @@ impl NiCache {
     }
 
     /// Stage-2 query given a non-zero `matches` bitmask from `probe_tag`.
+    #[allow(clippy::too_many_arguments)]
     #[inline(always)]
     pub fn lookup_with_matches(
         &mut self,
@@ -1256,8 +1261,10 @@ impl SharedNiCache {
                             );
                         }
                         if new_sh != h_sh || new_work != h_work {
-                            r.packed
-                                .store(pack_rest_meta(ring_hi, new_sh, new_work), Ordering::Relaxed);
+                            r.packed.store(
+                                pack_rest_meta(ring_hi, new_sh, new_work),
+                                Ordering::Relaxed,
+                            );
                         }
                         seq_ref.store(s.wrapping_add(2), Ordering::Release);
                         return;
@@ -1484,12 +1491,7 @@ unsafe fn match_win_bucket16_avx2(
     let qw = _mm256_set1_epi64x(q_white as i64);
 
     #[inline(always)]
-    unsafe fn check4(
-        win_b: &SharedNiBucketWin,
-        base: usize,
-        qb: __m256i,
-        qw: __m256i,
-    ) -> u32 {
+    unsafe fn check4(win_b: &SharedNiBucketWin, base: usize, qb: __m256i, qw: __m256i) -> u32 {
         let m = _mm256_set_epi64x(
             win_b.mask[base + 3].load(Ordering::Relaxed) as i64,
             win_b.mask[base + 2].load(Ordering::Relaxed) as i64,
@@ -1757,7 +1759,10 @@ mod tests {
         let cases: &[(&str, bool)] = &[
             ("3sks3/9/4S4/9/9/B8/9/9/9 b S2rb4g4n4l18p 1", true),
             ("4k4/9/PPPPPPPPP/9/9/9/9/9/9 b B4L2rb4g4s4n9p 1", true),
-            ("n+B1sS4/1R1g5/1Ls6/2k6/2n6/3L5/R8/9/9 b B2P3gs2n2l16p 1", true),
+            (
+                "n+B1sS4/1R1g5/1Ls6/2k6/2n6/3L5/R8/9/9 b B2P3gs2n2l16p 1",
+                true,
+            ),
             ("4k4/9/4G4/9/9/9/9/9/9 b P2r2b3g4s4n4l17p 1", false),
             ("3sks3/9/4S4/9/9/B8/9/9/9 b 2rb4g4s4n4l18p 1", false),
             ("4k4/9/4P4/9/9/9/9/9/9 b 2r2b4g4s4n4l17p 1", false),
@@ -1842,7 +1847,7 @@ mod tests {
 
     #[test]
     fn test_white_slider_present_mask_1000_random_positions() {
-        use crate::futsuu::types::{GKA, GKY, GRY, GUM, GHI};
+        use crate::futsuu::types::{GHI, GKA, GKY, GRY, GUM};
 
         // Deterministic xorshift64 PRNG across 1,200 random boards covering every piece kind/color
         let mut rng = 0xdead_beef_cafe_babe_u64;
@@ -1854,8 +1859,8 @@ mod tests {
         };
 
         let piece_tokens = [
-            "P", "L", "N", "S", "G", "B", "R", "+P", "+L", "+N", "+S", "+B", "+R",
-            "p", "l", "n", "s", "g", "b", "r", "+p", "+l", "+n", "+s", "+b", "+r",
+            "P", "L", "N", "S", "G", "B", "R", "+P", "+L", "+N", "+S", "+B", "+R", "p", "l", "n",
+            "s", "g", "b", "r", "+p", "+l", "+n", "+s", "+b", "+r",
         ];
 
         for trial in 0..1200usize {
@@ -2039,7 +2044,9 @@ mod tests {
         q_gold.white |= 1u128 << 70;
         q_gold.k0 |= 1u128 << 70;
         q_gold.k2 |= 1u128 << 70;
-        assert!(ni.lookup(rhash, &q_gold, MKey::EMPTY, MKey::EMPTY, 20).is_some());
+        assert!(ni
+            .lookup(rhash, &q_gold, MKey::EMPTY, MKey::EMPTY, 20)
+            .is_some());
         assert!(shared
             .lookup_hit(rhash, &q_gold, MKey::EMPTY, MKey::EMPTY, 20, false)
             .is_some());
@@ -2050,7 +2057,9 @@ mod tests {
         q_bish.white |= 1u128 << 80;
         q_bish.k1 |= 1u128 << 80;
         q_bish.k2 |= 1u128 << 80;
-        assert!(ni.lookup(rhash, &q_bish, MKey::EMPTY, MKey::EMPTY, 20).is_none());
+        assert!(ni
+            .lookup(rhash, &q_bish, MKey::EMPTY, MKey::EMPTY, 20)
+            .is_none());
         assert!(shared
             .lookup_hit(rhash, &q_bish, MKey::EMPTY, MKey::EMPTY, 20, false)
             .is_none());
@@ -2058,7 +2067,9 @@ mod tests {
         // (b) White ProBishop (Horse) at sq 80
         let mut q_horse = q_bish;
         q_horse.prom |= 1u128 << 80;
-        assert!(ni.lookup(rhash, &q_horse, MKey::EMPTY, MKey::EMPTY, 20).is_none());
+        assert!(ni
+            .lookup(rhash, &q_horse, MKey::EMPTY, MKey::EMPTY, 20)
+            .is_none());
         assert!(shared
             .lookup_hit(rhash, &q_horse, MKey::EMPTY, MKey::EMPTY, 20, false)
             .is_none());
@@ -2066,7 +2077,9 @@ mod tests {
         // (c) White Rook at sq 80 (k0=1, k1=1, k2=1)
         let mut q_rook = q_bish;
         q_rook.k0 |= 1u128 << 80;
-        assert!(ni.lookup(rhash, &q_rook, MKey::EMPTY, MKey::EMPTY, 20).is_none());
+        assert!(ni
+            .lookup(rhash, &q_rook, MKey::EMPTY, MKey::EMPTY, 20)
+            .is_none());
         assert!(shared
             .lookup_hit(rhash, &q_rook, MKey::EMPTY, MKey::EMPTY, 20, false)
             .is_none());
@@ -2075,7 +2088,9 @@ mod tests {
         let mut q_lance4 = p_clean;
         q_lance4.white |= 1u128 << 44;
         q_lance4.k1 |= 1u128 << 44;
-        assert!(ni.lookup(rhash, &q_lance4, MKey::EMPTY, MKey::EMPTY, 20).is_none());
+        assert!(ni
+            .lookup(rhash, &q_lance4, MKey::EMPTY, MKey::EMPTY, 20)
+            .is_none());
         assert!(shared
             .lookup_hit(rhash, &q_lance4, MKey::EMPTY, MKey::EMPTY, 20, false)
             .is_none());
@@ -2084,7 +2099,9 @@ mod tests {
         let mut q_lance8 = p_clean;
         q_lance8.white |= 1u128 << 75;
         q_lance8.k1 |= 1u128 << 75;
-        assert!(ni.lookup(rhash, &q_lance8, MKey::EMPTY, MKey::EMPTY, 20).is_some());
+        assert!(ni
+            .lookup(rhash, &q_lance8, MKey::EMPTY, MKey::EMPTY, 20)
+            .is_some());
         assert!(shared
             .lookup_hit(rhash, &q_lance8, MKey::EMPTY, MKey::EMPTY, 20, false)
             .is_some());
@@ -2133,7 +2150,11 @@ mod tests {
             assert_eq!(r_on.mate, r_off.mate, "1T mismatch on {}", sfen);
             assert_eq!(r_par.mate, r_off.mate, "4T mismatch on {}", sfen);
             if r_off.mate == Some(true) {
-                assert_eq!(r_on.mate_steps, r_off.mate_steps, "steps mismatch on {}", sfen);
+                assert_eq!(
+                    r_on.mate_steps, r_off.mate_steps,
+                    "steps mismatch on {}",
+                    sfen
+                );
             }
         }
     }

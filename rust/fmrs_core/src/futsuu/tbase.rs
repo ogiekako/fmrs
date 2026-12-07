@@ -99,7 +99,6 @@ pub struct TBase {
     pub gc_num: u16,
     pub gc_max_level: u32,
     pub root_pn: u32,
-    pub preserve_even_tsumi: bool,
     hs_depth: u8,
     table: Vec<u32>,
     used_buckets: Vec<u32>,
@@ -127,7 +126,6 @@ impl TBase {
             gc_num: 0,
             gc_max_level: 0,
             root_pn: 1,
-            preserve_even_tsumi: false,
             hs_depth: 0,
             table: vec![NONE; sz_tbl],
             used_buckets: Vec::with_capacity(sz_elm.min(1 << 20)),
@@ -333,7 +331,6 @@ impl TBase {
         dp: i16,
         gc_level: u32,
         tsumi_delete_flag: bool,
-        preserve_even_tsumi: bool,
         n_tsumi: &mut usize,
         del_tsumi: &mut usize,
     ) -> bool {
@@ -341,8 +338,6 @@ impl TBase {
             *n_tsumi += 1;
             let del = if tsumi_delete_flag {
                 tdata.sh.is_multiple_of(2) || tdata.sh < 2
-            } else if preserve_even_tsumi {
-                false
             } else {
                 tdata.sh.is_multiple_of(2)
             };
@@ -407,7 +402,6 @@ impl TBase {
                                     node.dp,
                                     gc_level,
                                     tsumi_delete_flag,
-                                    self.preserve_even_tsumi,
                                     &mut n_tsumi,
                                     &mut del_tsumi,
                                 ) {
@@ -428,7 +422,6 @@ impl TBase {
                                 card.head_dp,
                                 gc_level,
                                 tsumi_delete_flag,
-                                self.preserve_even_tsumi,
                                 &mut n_tsumi,
                                 &mut del_tsumi,
                             );
@@ -775,11 +768,6 @@ impl TBase {
         force_sh: bool,
     ) {
         self.update_inner(ks, mv, tn, true, force_sh);
-    }
-
-    #[inline(always)]
-    pub fn make_tree_simple_update(&mut self, ks: &KeyState, mv: &mut MvItem, tn: Turn) {
-        self.update_inner(ks, mv, tn, true, true);
     }
 
     fn update_inner(

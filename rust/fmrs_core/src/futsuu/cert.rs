@@ -151,6 +151,9 @@ struct RawSolvedOr {
     edges: Vec<(Move, RawEdge, usize)>,
 }
 
+type ExactSigmaMemo = HashMap<FullPosKey, (Move, usize, Option<(Move, FmrsPos)>)>;
+type FinalizeOrderItem = (FullPosKey, usize, Move, Option<(MKey, MKey)>);
+
 struct CertBuilder<'a> {
     warm_solver: &'a mut Solver,
     aux_solver: Option<Solver>,
@@ -507,8 +510,11 @@ impl<'a> CertBuilder<'a> {
                             let q_hyp = q_real.with_hands(bh_h, wh_h);
                             let mut probe_item = item.clone();
                             let ks_hyp = q_hyp.key_state();
-                            self.warm_solver
-                                .lookup_warm_tbase(&ks_hyp, &mut probe_item, Turn::Sente);
+                            self.warm_solver.lookup_warm_tbase(
+                                &ks_hyp,
+                                &mut probe_item,
+                                Turn::Sente,
+                            );
                             if probe_item.tdata.pn == 0 && probe_item.tdata.dn != 0 {
                                 recap_hits.push((probe_item.tdata.sh, hm));
                             }
@@ -614,7 +620,7 @@ impl<'a> CertBuilder<'a> {
     }
 
     fn matches_pv_and_longest(&self, root: &FmrsPos, pv: &[Move], root_height: usize) -> bool {
-        if pv.len() != root_height || pv.is_empty() || pv.len() % 2 == 0 {
+        if pv.len() != root_height || pv.is_empty() || pv.len().is_multiple_of(2) {
             return false;
         }
         let mut cur_key = FullPosKey::of(root);
@@ -711,13 +717,13 @@ impl<'a> CertBuilder<'a> {
 
         // Pre-assign stable tie-break ranks `0 .. N` so `pick_induced_sigma_move` matches
         // Lean's `(orHeight, idx)` lexicographic tie-breaking.
-        let mut base_rank: HashMap<FullPosKey, usize> = HashMap::with_capacity(self.solved_or.len());
+        let mut base_rank: HashMap<FullPosKey, usize> =
+            HashMap::with_capacity(self.solved_or.len());
         for (rk, &k) in self.solved_or.keys().enumerate() {
             base_rank.insert(k, rk + 1_000_000);
         }
 
-        let mut exact_memo: HashMap<FullPosKey, (Move, usize, Option<(Move, FmrsPos)>)> =
-            HashMap::with_capacity(pv_hint.len() + 64);
+        let mut exact_memo: ExactSigmaMemo = HashMap::with_capacity(pv_hint.len() + 64);
         self.eval_exact_sigma_bnb(root, &hint_ev_at, &base_rank, 0, &mut exact_memo);
 
         let mut out_pv = Vec::new();
@@ -828,13 +834,27 @@ impl<'a> CertBuilder<'a> {
                     let ck = FullPosKey::of(&pc);
                     match raw_t {
                         RawEdge::Node(tk) => {
-                            self.tighten_node_height(&pc, tk, true_ch, &hint_ev_at, &base_rank, &mut exact_memo);
+                            self.tighten_node_height(
+                                &pc,
+                                tk,
+                                true_ch,
+                                &hint_ev_at,
+                                &base_rank,
+                                &mut exact_memo,
+                            );
                             let new_h = self.solved_or[&tk].or_height;
                             self.solved_or.get_mut(&pk).unwrap().edges[ei].2 = new_h;
                         }
                         RawEdge::Dom { .. } | RawEdge::Mate1 { .. } => {
                             // Materialize `pc` directly with tight `true_ch`!
-                            self.tighten_node_height(&pc, ck, true_ch, &hint_ev_at, &base_rank, &mut exact_memo);
+                            self.tighten_node_height(
+                                &pc,
+                                ck,
+                                true_ch,
+                                &hint_ev_at,
+                                &base_rank,
+                                &mut exact_memo,
+                            );
                             let new_h = self.solved_or[&ck].or_height;
                             self.solved_or.get_mut(&pk).unwrap().edges[ei] =
                                 (em, RawEdge::Node(ck), new_h);
@@ -857,7 +877,7 @@ impl<'a> CertBuilder<'a> {
         true_h: usize,
         hint_ev_at: &HashMap<FullPosKey, Move>,
         base_rank: &HashMap<FullPosKey, usize>,
-        exact_memo: &mut HashMap<FullPosKey, (Move, usize, Option<(Move, FmrsPos)>)>,
+        exact_memo: &mut ExactSigmaMemo,
     ) {
         if !self.solved_or.contains_key(&key) {
             let chk_mv = exact_memo[&key].0;
@@ -915,17 +935,20 @@ impl<'a> CertBuilder<'a> {
             let (em, raw_t, cur_ub) = self.solved_or[&key].edges[ei];
             if cur_ub > want_ch {
                 let pc = q.move_forward(em);
-                let c_true =
-                    self.eval_exact_sigma_bnb(&pc, hint_ev_at, base_rank, 0, exact_memo);
+                let c_true = self.eval_exact_sigma_bnb(&pc, hint_ev_at, base_rank, 0, exact_memo);
                 let ck = FullPosKey::of(&pc);
                 match raw_t {
                     RawEdge::Node(tk) => {
-                        self.tighten_node_height(&pc, tk, c_true, hint_ev_at, base_rank, exact_memo);
+                        self.tighten_node_height(
+                            &pc, tk, c_true, hint_ev_at, base_rank, exact_memo,
+                        );
                         let nh = self.solved_or[&tk].or_height;
                         self.solved_or.get_mut(&key).unwrap().edges[ei].2 = nh;
                     }
                     RawEdge::Dom { .. } | RawEdge::Mate1 { .. } => {
-                        self.tighten_node_height(&pc, ck, c_true, hint_ev_at, base_rank, exact_memo);
+                        self.tighten_node_height(
+                            &pc, ck, c_true, hint_ev_at, base_rank, exact_memo,
+                        );
                         let nh = self.solved_or[&ck].or_height;
                         self.solved_or.get_mut(&key).unwrap().edges[ei] =
                             (em, RawEdge::Node(ck), nh);
@@ -984,7 +1007,7 @@ impl<'a> CertBuilder<'a> {
         hint_ev_at: &HashMap<FullPosKey, Move>,
         base_rank: &HashMap<FullPosKey, usize>,
         cutoff_h: usize,
-        memo: &mut HashMap<FullPosKey, (Move, usize, Option<(Move, FmrsPos)>)>,
+        memo: &mut ExactSigmaMemo,
     ) -> usize {
         let key = FullPosKey::of(pos);
         if let Some((_, h, _)) = memo.get(&key) {
@@ -1015,7 +1038,7 @@ impl<'a> CertBuilder<'a> {
         }
         // Sort descending by `(is_hint_first_if_close, ub_c)` — specifically descending `(ub_c, is_pref)`
         // so the tightest upper bound / main PV line sets `best_ch` immediately!
-        cands.sort_unstable_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)));
+        cands.sort_unstable_by_key(|a| std::cmp::Reverse((a.0, a.1)));
 
         let mut best_ch = cutoff_h.saturating_sub(2);
         let mut best: Option<(usize, Move, FmrsPos)> = None;
@@ -1039,7 +1062,12 @@ impl<'a> CertBuilder<'a> {
         h
     }
 
-    fn finalize(mut self, root: &FmrsPos, pv_hint: &[Move], root_height: usize) -> SigmaLongestCert {
+    fn finalize(
+        mut self,
+        root: &FmrsPos,
+        pv_hint: &[Move],
+        root_height: usize,
+    ) -> SigmaLongestCert {
         self.promote_conflicting_mate1_leaves();
 
         let pv = if self.matches_pv_and_longest(root, pv_hint, root_height) {
@@ -1053,8 +1081,7 @@ impl<'a> CertBuilder<'a> {
         let root_key = FullPosKey::of(root);
         let dummy_mv = Move::normal(0, 0);
         let mut idx_map: HashMap<FullPosKey, usize> = HashMap::with_capacity(self.solved_or.len());
-        let mut order: Vec<(FullPosKey, usize, Move, Option<(MKey, MKey)>)> =
-            Vec::with_capacity(self.solved_or.len());
+        let mut order: Vec<FinalizeOrderItem> = Vec::with_capacity(self.solved_or.len());
         let mut queue: VecDeque<FullPosKey> = VecDeque::new();
 
         // Seed `pv`'s explicit OR chain `[0, 1, ..., m]` FIRST so `pv` nodes always receive the

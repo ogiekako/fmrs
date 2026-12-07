@@ -3,27 +3,30 @@
 このファイルは、AIエージェント（LLM）がこのリポジトリ（fmrs）を理解し、開発や修正を支援するためのコンテキストとガイドラインを提供するものです。
 
 ## 1. プロジェクト概要
-**プロジェクト名**: fmrs (Shogi Helpmate Solver)
-**目的**: 将棋の「協力詰（ばか詰）」専用の高速なソルバー。
-**特徴**: 
-- ブラウザ上（WebAssembly経由）で完全に動作するためサーバサイドが存在しない。
-- 非常に長手数の問題（例：寿限無 19447手）を数秒で解くパフォーマンスを誇る。
+**プロジェクト名**: fmrs (Shogi Helpmate & Ordinary Tsume Solver)
+**目的**: 将棋の「協力詰（ばか詰）」および「普通詰将棋（`futsuu`）」の高速ソルバーと、そのコア探索・証明書検査に対する Lean 4 形式検証スイート。
+**特徴**:
+- ブラウザ上（WebAssembly経由）で動作し、サーバサイドを必要としない。
+- 協力詰では非常に長手数の問題（例：寿限無 19447手）を数秒で解く。
 - コマンドラインツールとしても利用可能。
 - **一本道詰将棋の自動生成**（`one_way_mate`）機能の開発が進行中。
+- **普通詰将棋ソルバー**（`fmrs_core::futsuu`）は単一スレッド／並列 df-pn 探索（証明駒・反証駒優越、`NiCache`、周期スキップ）および Lean 4 で検証可能な攻方戦略証明書（`build_sigma_longest_cert`）を備える。
 
 ## 2. ディレクトリ構成と技術スタック
-このプロジェクトは大きく分けて、フロントエンド（React/TS）とコアロジック（Rust/Wasm）から構成されています。
+このプロジェクトは、コアロジック（Rust/Wasm）、形式検証（Lean 4）、フロントエンド（React/TS）から構成されています。
 
 - **`rust/`**: Rustのワークスペースディレクトリ。
-  - **`rust/fmrs_core/`**: 協力詰ソルバーのコアロジック（局面表現、SFENのエンコード/デコード、合法手生成、探索アルゴリズムなど）。
-  - **`rust/src/`**: CLIツールとしてのエントリポイントやコマンド定義（`main.rs`, `command/`など）。特に `command/one_way_mate/` には一本道詰将棋の自動生成アルゴリズム（ビームサーチ等）が実装されている。
+  - **`rust/fmrs_core/`**: 局面表現、SFENエンコード/デコード、合法手生成、協力詰探索（`search/`, `solve/`）、および普通詰将棋ソルバー（`futsuu/`）。
+  - **`rust/src/`**: CLIツールとしてのエントリポイントやコマンド定義（`main.rs`, `command/`など）。`command/one_way_mate/` には一本道詰将棋の自動生成アルゴリズム、`bin/futsuu_bench.rs` には普通詰将棋ベンチマーク実行器がある。
   - **`rust/wasm/`**: ブラウザ上で実行するためのWebAssemblyバインディング (`wasm-bindgen`を利用)。
+- **`lean/`**: Lean 4 形式検証スイート（王手生成・王手逃れ生成・`futsuu` 探索核の健全性証明および `verifySigmaLongestCertB` 証明書検証器）。詳細は `lean/README.md` を参照。
 - **`app/`**: Webフロントエンドのコード（TypeScript + React）。
   - `app/src/`: Reactコンポーネント群、Wasmとのインターフェース、状態管理。
   - Webpack（`@wasm-tool/wasm-pack-plugin`）を使用してWasmビルドとフロントエンドビルドを統合している。
 
 ## 3. ドメイン知識・用語
-- **協力詰（ばか詰 / Helpmate）**: 攻め方と玉方が協力して玉を詰める将棋のルール。通常の詰将棋とは探索の前提条件（王手義務や最善手の概念）が異なる点に注意。
+- **協力詰（ばか詰 / Helpmate）**: 攻め方と玉方が協力して玉を詰める将棋のルール（`search/`, `solve/`, `command/one_way_mate/`）。AND/OR ミニマックス構造を持たないため、BFS / 経路数 DP が適用される。
+- **普通詰将棋（`futsuu`）**: 攻め方が最短詰みを目指し、玉方が全合法応手で抵抗する敵対的ゲーム（`rust/fmrs_core/src/futsuu/`）。AND/OR df-pn 探索と持駒優越・証明木抽出を用いる。形式仕様では「無駄合」という概念を置かず全合法応手を考慮する（内部の `futile_drop` 枝刈りは Lean で健全性を証明済みで、出力手順や手数から合駒を除外しない）。
 - **一本道詰将棋 (One-way mate)**: 変化や紛れがなく、解（手順）がただ一つに定まる協力詰問題。本リポジトリではビームサーチを用いた自動生成手法の研究・実装（`one_way_mate` コマンド）が行われている。**注意: この自動生成においては「初形の美しさ」や「作品としての不自然さのなさ」といった審美的な要素は一切考慮しておらず、ひたすら「長手数であること（ステップ数の最大化）」のみを目標としています。**
 - **SFEN**: 将棋の盤面を文字列で表現する記法。初期局面のパースなどに使われる。
 - **Zobrist Hashing / Bitboard**: `fmrs_core` 内での高速な盤面管理や局面の同一性判定に用いられているデータ構造。
@@ -33,9 +36,15 @@
 
 ### Rust (コアロジック・CLI・Wasm)
 - ワーキングディレクトリ: `rust/`
-- ビルド・実行: `cargo run -r solve standard <sfen>`
+- ビルド・実行（協力詰）: `cargo run -r solve standard <sfen>`
+- ベンチマーク実行（普通詰将棋）: `cargo run -r --bin futsuu_bench -- --sfen "<sfen>"`
 - テスト: `cargo t` (= `cargo test --all`、ロジック修正時は必須)
 - 静的解析・フォーマット: `cargo clippy`, `cargo fmt`
+
+### Lean 4 (形式検証)
+- ワーキングディレクトリ: `lean/`
+- ビルド・検証: `lake build`（またはリポジトリルートから `lake --dir lean build`）
+- Rust との AST 同期・E2E 証明書検証: `rust/` で `cargo test --release -p fmrs_core --test transpile_black_kernel --test futsuu_lean_e2e`
 
 ### Webフロントエンド
 - ワーキングディレクトリ: プロジェクトルート (または `app/` に依存)

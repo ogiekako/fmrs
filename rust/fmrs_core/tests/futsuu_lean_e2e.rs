@@ -525,7 +525,7 @@ fn test_futsuu_pv_no_duplicate_positions_rust_and_lean() {
         "spliced PV must contain zero duplicate full positions"
     );
 
-    // 2. Solve diverse Mate suite across (simple_mate in [false, true], threads in [1, 4]),
+    // 2. Solve diverse Mate suite across `threads in [1, 4]`,
     //    including 37-ply classic and 611-ply Kotobuki, and verify full-position Nodup + Lean E2E certification!
     let mate_suite = [
         ("3ply_classic", "3sks3/9/4S4/9/9/B8/9/9/9 b S2rb4g4n4l18p 1"),
@@ -558,68 +558,64 @@ fn test_futsuu_pv_no_duplicate_positions_rust_and_lean() {
             .collect(),
     ));
 
-    for simple_mate in [false, true] {
-        for threads in [1usize, 4usize] {
-            let mut solver = Solver::new(SearchConfig {
-                hash_mb: 64,
-                threads,
-                simple_mate,
-                use_ml_ordering: true,
-                use_ni_cache: true,
-                use_cycle_skip: true,
-                time_limit_secs: Some(10.0),
-                ..Default::default()
-            });
-            for (name, sfen) in mate_suite {
-                // Skip 611-ply Kotobuki under `simple_mate = true` on 4T only if redundant, actually Kotobuki solves in <0.5s!
-                let root = FmrsPos::from_sfen(sfen).expect(name);
-                let res = solver.solve(&root);
-                assert_eq!(
-                    res.mate,
-                    Some(true),
-                    "{name} (simple={simple_mate}, threads={threads}) must be mate"
-                );
-                assert!(
-                    !res.pv.is_empty() && res.pv.len() % 2 == 1,
-                    "{name}: PV must be non-empty and odd-length"
-                );
-                assert!(
-                    pv_has_no_duplicate_positions(&root, &res.pv),
-                    "{name} (simple={simple_mate}, threads={threads}): output PV contained duplicate full position!"
-                );
+    for threads in [1usize, 4usize] {
+        let mut solver = Solver::new(SearchConfig {
+            hash_mb: 64,
+            threads,
+            use_ml_ordering: true,
+            use_ni_cache: true,
+            use_cycle_skip: true,
+            time_limit_secs: Some(10.0),
+            ..Default::default()
+        });
+        for (name, sfen) in mate_suite {
+            let root = FmrsPos::from_sfen(sfen).expect(name);
+            let res = solver.solve(&root);
+            assert_eq!(
+                res.mate,
+                Some(true),
+                "{name} (threads={threads}) must be mate"
+            );
+            assert!(
+                !res.pv.is_empty() && res.pv.len() % 2 == 1,
+                "{name}: PV must be non-empty and odd-length"
+            );
+            assert!(
+                pv_has_no_duplicate_positions(&root, &res.pv),
+                "{name} (threads={threads}): output PV contained duplicate full position!"
+            );
 
-                // Also cross-check SFEN string uniqueness across all `pv.len() + 1` visited states!
-                let mut sfen_seen = HashSet::with_capacity(res.pv.len() + 1);
-                let mut cur = root.clone();
-                let init_sfen = fmrs_core::sfen::encode_position(cur.pos_aux());
-                assert!(sfen_seen.insert((
-                    init_sfen,
+            // Also cross-check SFEN string uniqueness across all `pv.len() + 1` visited states!
+            let mut sfen_seen = HashSet::with_capacity(res.pv.len() + 1);
+            let mut cur = root.clone();
+            let init_sfen = fmrs_core::sfen::encode_position(cur.pos_aux());
+            assert!(sfen_seen.insert((
+                init_sfen,
+                cur.mkey(Turn::Sente),
+                cur.mkey(Turn::Gote),
+                cur.turn()
+            )));
+            for (ply, &mv) in res.pv.iter().enumerate() {
+                cur = cur.move_forward(mv);
+                let key = (
+                    fmrs_core::sfen::encode_position(cur.pos_aux()),
                     cur.mkey(Turn::Sente),
                     cur.mkey(Turn::Gote),
-                    cur.turn()
-                )));
-                for (ply, &mv) in res.pv.iter().enumerate() {
-                    cur = cur.move_forward(mv);
-                    let key = (
-                        fmrs_core::sfen::encode_position(cur.pos_aux()),
-                        cur.mkey(Turn::Sente),
-                        cur.mkey(Turn::Gote),
-                        cur.turn(),
-                    );
-                    assert!(
-                        sfen_seen.insert(key),
-                        "{name} (simple={simple_mate}, threads={threads}): duplicate full state at ply {}",
-                        ply + 1
-                    );
-                }
-
-                let expected_moves: Vec<String> = res
-                    .pv
-                    .iter()
-                    .map(|&m| format_core_movement(move_to_movement(m)))
-                    .collect();
-                lean_lines.push((encode_pv_verify_line(&root, &res.pv), expected_moves));
+                    cur.turn(),
+                );
+                assert!(
+                    sfen_seen.insert(key),
+                    "{name} (threads={threads}): duplicate full state at ply {}",
+                    ply + 1
+                );
             }
+
+            let expected_moves: Vec<String> = res
+                .pv
+                .iter()
+                .map(|&m| format_core_movement(move_to_movement(m)))
+                .collect();
+            lean_lines.push((encode_pv_verify_line(&root, &res.pv), expected_moves));
         }
     }
 
@@ -686,16 +682,8 @@ fn test_futsuu_sigma_longest_certificate_rust_and_lean_e2e() {
             "7nl/7k1/6p2/6S1p/9/9/9/9/9 b GS2r2b3g2s3n3l16p 1",
             Some(5),
         ),
-        (
-            "futile_rook_1p",
-            "7lk/9/7S1/6R2/9/9/9/9/K8 b p 1",
-            Some(3),
-        ),
-        (
-            "futile_rook_2p",
-            "7lk/9/7S1/6R2/9/9/9/9/K8 b 2p 1",
-            Some(5),
-        ),
+        ("futile_rook_1p", "7lk/9/7S1/6R2/9/9/9/9/K8 b p 1", Some(3)),
+        ("futile_rook_2p", "7lk/9/7S1/6R2/9/9/9/9/K8 b 2p 1", Some(5)),
         (
             "11ply_lances",
             "4k4/9/PPPPPPPPP/9/9/9/9/9/9 b B4L2rb4g4s4n9p 1",
@@ -714,72 +702,66 @@ fn test_futsuu_sigma_longest_certificate_rust_and_lean_e2e() {
     ];
 
     // (label, wire_line, expected_ok, expected_len_and_nodes)
-    let mut queries: Vec<(String, String, bool, Option<(usize, usize)>)> = Vec::new();
+    type CertQuery = (String, String, bool, Option<(usize, usize)>);
+    let mut queries: Vec<CertQuery> = Vec::new();
 
-    for simple_mate in [false, true] {
-        for threads in [1usize, 4usize] {
-            let mut solver = Solver::new(SearchConfig {
-                hash_mb: 64,
-                threads,
-                simple_mate,
-                use_ml_ordering: true,
-                use_ni_cache: true,
-                use_cycle_skip: true,
-                time_limit_secs: Some(15.0),
-                ..Default::default()
+    for threads in [1usize, 4usize] {
+        let mut solver = Solver::new(SearchConfig {
+            hash_mb: 64,
+            threads,
+            use_ml_ordering: true,
+            use_ni_cache: true,
+            use_cycle_skip: true,
+            time_limit_secs: Some(15.0),
+            ..Default::default()
+        });
+        for &(name, sfen, exact_plies) in cert_suite {
+            let root = FmrsPos::from_sfen(sfen).expect(name);
+            let res = solver.solve(&root);
+            assert_eq!(
+                res.mate,
+                Some(true),
+                "{name} (threads={threads}) must be mate"
+            );
+            let cert = build_sigma_longest_cert(&mut solver, &root, &res.pv).unwrap_or_else(|| {
+                panic!("failed to build sigma-longest cert for {name} (threads={threads})")
             });
-            for &(name, sfen, exact_plies) in cert_suite {
-                // Run 611-ply Kotobuki once per thread count (`simple_mate = false`) to keep test fast.
-                if name == "611ply_kotobuki" && simple_mate {
-                    continue;
-                }
-                let root = FmrsPos::from_sfen(sfen).expect(name);
-                let res = solver.solve(&root);
+            assert_eq!(
+                cert.pv.len(),
+                cert.root_height(),
+                "{name}: cert.pv.len() must equal root strategy height"
+            );
+            assert!(
+                res.pv.len() <= cert.root_height(),
+                "{name}: solver PV ({}) cannot exceed σ-longest height ({}) if following σ",
+                res.pv.len(),
+                cert.root_height()
+            );
+            if let Some(exp_len) = exact_plies {
                 assert_eq!(
-                    res.mate,
-                    Some(true),
-                    "{name} (simple={simple_mate}, threads={threads}) must be mate"
-                );
-                let cert = build_sigma_longest_cert(&mut solver, &root, &res.pv).unwrap_or_else(
-                    || panic!("failed to build sigma-longest cert for {name} (simple={simple_mate}, threads={threads})"),
+                    res.pv.len(),
+                    exp_len,
+                    "{name} (threads={threads}): solver PV length mismatch"
                 );
                 assert_eq!(
                     cert.pv.len(),
-                    cert.root_height(),
-                    "{name}: cert.pv.len() must equal root strategy height"
+                    exp_len,
+                    "{name} (threads={threads}): cert PV length mismatch"
                 );
-                assert!(
-                    res.pv.len() <= cert.root_height(),
-                    "{name}: solver PV ({}) cannot exceed σ-longest height ({}) if following σ",
-                    res.pv.len(),
-                    cert.root_height()
-                );
-                if let Some(exp_len) = exact_plies {
-                    assert_eq!(
-                        res.pv.len(),
-                        exp_len,
-                        "{name} (simple={simple_mate}, threads={threads}): solver PV length mismatch"
-                    );
-                    assert_eq!(
-                        cert.pv.len(),
-                        exp_len,
-                        "{name} (simple={simple_mate}, threads={threads}): cert PV length mismatch"
-                    );
-                }
-                if name == "611ply_kotobuki" {
-                    assert!(
-                        cert.pv.len() >= 611,
-                        "Kotobuki σ-longest PV must be >= 611 plies, got {}",
-                        cert.pv.len()
-                    );
-                }
-                queries.push((
-                    format!("{name}[simple={simple_mate},t={threads}]"),
-                    cert.encode_lean_line(&root),
-                    true,
-                    Some((cert.pv.len(), cert.nodes.len())),
-                ));
             }
+            if name == "611ply_kotobuki" {
+                assert!(
+                    cert.pv.len() >= 611,
+                    "Kotobuki σ-longest PV must be >= 611 plies, got {}",
+                    cert.pv.len()
+                );
+            }
+            queries.push((
+                format!("{name}[t={threads}]"),
+                cert.encode_lean_line(&root),
+                true,
+                Some((cert.pv.len(), cert.nodes.len())),
+            ));
         }
     }
 

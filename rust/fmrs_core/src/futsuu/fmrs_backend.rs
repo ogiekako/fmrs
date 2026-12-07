@@ -929,7 +929,7 @@ impl FmrsPos {
         let atk = Attacker::single(dest_sq, kind);
         if crate::futsuu::futsuu_kernel::is_checkmate_pos(&test_pos, atk) {
             Some(OnePlyMate {
-                mv: Move::drop(ktype, SQ_FROM_FMRS[dest_sq.index()] as u8),
+                mv: Move::drop(ktype, SQ_FROM_FMRS[dest_sq.index()]),
                 src_koma: 0,
                 cap_koma: 0,
                 final_atk_koma: kind_color_to_koma(Color::BLACK, kind),

@@ -1,5 +1,4 @@
 #![allow(clippy::needless_range_loop, clippy::module_inception)]
-#[macro_use]
 extern crate lazy_static;
 
 pub mod codegen;

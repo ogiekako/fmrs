@@ -36,6 +36,9 @@ const LOCAL_TT_MASK: usize = LOCAL_TT_SIZE - 1;
 const SOLVED_WORDS: usize = 4096;
 const SOLVED_BIT_MASK: usize = (SOLVED_WORDS * 64) - 1;
 
+type HsLookupOpt = Option<(i8, Option<(MKey, TData, bool)>)>;
+type CollectedCards = (u16, SmallVec<[(Option<u16>, CardSnap); 8]>);
+
 #[inline(always)]
 fn norm_zkey(zkey: u64) -> u64 {
     zkey | u64::from(zkey == 0)
@@ -1319,7 +1322,7 @@ impl ShardSlot {
     }
 
     #[inline(always)]
-    fn hs_lookup_opt(&self, ks: &KeyState, tn: Turn) -> Option<(i8, Option<(MKey, TData, bool)>)> {
+    fn hs_lookup_opt(&self, ks: &KeyState, tn: Turn) -> HsLookupOpt {
         let zkey = norm_zkey(ks.zkey);
         let zloc = match self.find_zloc_opt(zkey)? {
             Some(l) => l,
@@ -1535,7 +1538,7 @@ impl ShardSlot {
     }
 
     /// Collect all `MCard`s of a `ZLoc` (with their pool slot index if in `mpool`), rebuild after edits.
-    fn collect_cards(&self, zloc: ZLoc) -> (u16, SmallVec<[(Option<u16>, CardSnap); 8]>) {
+    fn collect_cards(&self, zloc: ZLoc) -> CollectedCards {
         let ze = self.zentry(zloc);
         let (head, next_zf, mut mc) = self.load_inline_card(ze);
         let mut cards = SmallVec::<[(Option<u16>, CardSnap); 8]>::new();
@@ -1976,12 +1979,14 @@ impl ShardSlot {
             next_mc = nxt;
         }
 
-        for found in [super_tsumi, infer_fudumi, equal_tsumi, equal_fudumi] {
-            if let Some(mc) = found {
-                mv.tdata = mc.head_tdata;
-                mv.mkey = mc.mkey;
-                return;
-            }
+        if let Some(mc) = [super_tsumi, infer_fudumi, equal_tsumi, equal_fudumi]
+            .into_iter()
+            .flatten()
+            .next()
+        {
+            mv.tdata = mc.head_tdata;
+            mv.mkey = mc.mkey;
+            return;
         }
 
         mv.tdata.pn = mv.tdata.pn.max(dom_pn);
@@ -2888,7 +2893,7 @@ impl LocalTerminalEntry {
 
 #[inline(always)]
 pub(crate) fn local_tt_idx(zkey: u64, mkey: MKey) -> usize {
-    let h = zkey ^ (zkey >> 23) ^ (mkey.0 as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let h = zkey ^ (zkey >> 23) ^ mkey.0.wrapping_mul(0x9e37_79b9_7f4a_7c15);
     (h as usize) & LOCAL_TT_MASK
 }
 
@@ -2896,12 +2901,6 @@ pub(crate) fn local_tt_idx(zkey: u64, mkey: MKey) -> usize {
 pub struct SharedTBase {
     shards: Box<[ShardSlot]>,
     bank_bases: [ReadOnlyBucketPtr; MAX_BANKS],
-    #[allow(dead_code)]
-    buckets_base: ReadOnlyBucketPtr,
-    #[allow(dead_code)]
-    buckets_shift: u32,
-    #[allow(dead_code)]
-    shard_mask: u64,
     n_shards: usize,
     shard_idx_mask: usize,
     shard_gc_gens: Box<[AtomicU16]>,
@@ -3016,7 +3015,6 @@ impl SharedTBase {
         let zover_cap_u16 = zover_cap as u16;
         let mpool_cap_u16 = mpool_cap as u16;
         let tpool_cap_u16 = tpool_cap as u16;
-        let shard_mask = (init_buckets_len as u64) - 1;
         let max_bank_u8 = max_bank as u8;
 
         let mut vec = Vec::with_capacity(n_shards);
@@ -3050,9 +3048,6 @@ impl SharedTBase {
         Self {
             shards: vec.into_boxed_slice(),
             bank_bases,
-            buckets_base: ReadOnlyBucketPtr(buckets_base_ptr),
-            buckets_shift: init_shift,
-            shard_mask,
             n_shards,
             shard_idx_mask,
             shard_gc_gens: gens,
@@ -3441,11 +3436,6 @@ impl SharedTBase {
         self.update_inner(ks, mv, tn, true, force_sh, |_, _| false);
     }
 
-    #[inline]
-    pub fn make_tree_simple_update(&self, ks: &KeyState, mv: &mut MvItem, tn: Turn) {
-        self.update_inner(ks, mv, tn, true, true, |_, _| false);
-    }
-
     fn update_inner(
         &self,
         ks: &KeyState,
@@ -3619,7 +3609,7 @@ mod tests {
     #[test]
     fn test_zeroed_arena_2mb_align_and_chains() {
         let tb = SharedTBase::new(16);
-        assert_eq!((tb.buckets_base.0 as usize) % HUGEPAGE_ALIGN, 0);
+        assert_eq!((tb.bank_bases[0].0 as usize) % HUGEPAGE_ALIGN, 0);
         assert_eq!(std::mem::size_of::<ShardSlot>(), 192);
 
         // Untouched all-zero buckets (including zkey == 0 -> norm_zkey == 1) must cleanly miss.
@@ -3640,11 +3630,13 @@ mod tests {
 
         // Force zover collisions (same shard_idx + same bucket index), mpool chains, and tpool chains.
         let base_zkey = 0x1234_5678_0000_0005u64;
+        let shard_mask = tb.shards[tb.shard_idx(base_zkey)].cur_mask();
+        let buckets_shift = shard_mask.trailing_ones();
         for c in 0..4u64 {
             // Shifting by (buckets_shift) while keeping bits 32..63 fixed collides in same shard + bucket!
-            let zkey = base_zkey + (c << (tb.buckets_shift + 1));
+            let zkey = base_zkey + (c << (buckets_shift + 1));
             assert_eq!(tb.shard_idx(zkey), tb.shard_idx(base_zkey));
-            assert_eq!(zkey & tb.shard_mask, base_zkey & tb.shard_mask);
+            assert_eq!(zkey & shard_mask, base_zkey & shard_mask);
             for p in 0..3u8 {
                 let mk = MKey::new(p, 0, 0, 0, 0, 0, 0);
                 for dp in [2u16, 4, 6, 8] {

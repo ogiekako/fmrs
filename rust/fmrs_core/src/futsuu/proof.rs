@@ -274,7 +274,7 @@ pub fn sort_or(list: &mut [MvItem]) {
     } else if len <= 24 {
         small_insertion_sort(list);
     } else {
-        list.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
+        list.sort_by_key(|a| a.sort_key);
     }
 }
 
@@ -325,7 +325,7 @@ pub fn sort_and(list: &mut [MvItem]) {
     } else if len <= 24 {
         small_insertion_sort(list);
     } else {
-        list.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
+        list.sort_by_key(|a| a.sort_key);
     }
 }
 
@@ -357,7 +357,7 @@ pub fn sort_or_mt(list: &mut [MvItem]) {
     } else if len <= 24 {
         small_insertion_sort(list);
     } else {
-        list.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
+        list.sort_by_key(|a| a.sort_key);
     }
 }
 
@@ -377,7 +377,7 @@ pub fn sort_or_pv(list: &mut [MvItem]) {
     } else if len <= 24 {
         small_insertion_sort(list);
     } else {
-        list.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
+        list.sort_by_key(|a| a.sort_key);
     }
 }
 
@@ -408,7 +408,7 @@ pub fn sort_and_mt(list: &mut [MvItem]) {
     } else if len <= 24 {
         small_insertion_sort(list);
     } else {
-        list.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
+        list.sort_by_key(|a| a.sort_key);
     }
 }
 
@@ -446,174 +446,6 @@ pub fn proof_koma<P: PositionBackend>(pos: &P) -> MKey {
         pos.mkey(attacker),
         pos.mkey(defender),
     )
-}
-
-/// Simplified OR sort key for `simple_mate` mode (omits `hinc` / `nouse2`; prefers `equal_tsumi` over `super_tsumi`, `sh` up to 8191).
-#[inline(always)]
-pub fn or_sort_key_simple(a: &MvItem) -> u128 {
-    let pn = u128::from(a.tdata.pn.min(INFINATE));
-    let dn_raw = a.tdata.dn.min(INFINATE);
-    let dn = if a.tdata.pn > 0 && a.tdata.pn < INFINATE {
-        u128::from(INFINATE - dn_raw)
-    } else {
-        u128::from(dn_raw)
-    };
-    let not_imm = u64::from(!(a.tdata.pn == 0 && a.tdata.sh == 0));
-    let cu = u64::from(a.cu());
-    let is_super = u64::from(a.inc());
-    let sh = u64::from(a.tdata.sh.min(0x1fff));
-    let pr = u64::from(a.pr());
-    let inv_cap = u64::from(31 - (a.cap_koma & 31));
-    let amv = a.head_move();
-    let is_board = amv.is_board_move();
-    let not_board = u64::from(!is_board);
-    let not_prom = u64::from(!amv.is_promote());
-    let inv_drop = if amv.is_drop() {
-        u64::from(7 - (amv.hand_ktype() & 7))
-    } else {
-        0
-    };
-    let length = u64::from(a.length.min(7));
-    let tie13 = if a.ml_tie != 0 {
-        (u64::from(a.ml_tie) << 5) | (inv_cap & 0x1f)
-    } else {
-        (inv_cap << 8) | (not_board << 7) | (not_prom << 6) | (inv_drop << 3) | length
-    };
-    let low = (not_imm << 33) | (cu << 32) | (sh << 19) | (is_super << 18) | (pr << 17) | tie13;
-    (pn << 64) | (dn << 36) | u128::from(low)
-}
-
-/// Simplified AND sort key for `simple_mate` mode (omits `inc`, `nouse2`; orders `pn == 0` by max `sh` up to 8191).
-#[inline(always)]
-pub fn and_sort_key_simple(a: &MvItem) -> u128 {
-    let dn = u128::from(a.tdata.dn.min(INFINATE));
-    let pn = u128::from(a.tdata.pn.min(INFINATE));
-    let sh_clamped = a.tdata.sh.min(0x1fff);
-    let sh_ord = u64::from(if a.tdata.pn == 0 {
-        0x1fff - sh_clamped
-    } else {
-        sh_clamped
-    });
-    let amv = a.head_move();
-    let is_board = amv.is_board_move();
-    let not_board = u64::from(!is_board);
-    let inv_cap = u64::from(31 - (a.cap_koma & 31));
-    let src_ord = if is_board {
-        u64::from(a.src_koma & 31)
-    } else {
-        0
-    };
-    let not_prom = u64::from(!amv.is_promote());
-    let drop_ord = if amv.is_drop() {
-        u64::from(amv.hand_ktype() & 7)
-    } else {
-        0
-    };
-    let tie15 = if a.tdata.pn != 0 && a.ml_tie != 0 {
-        (not_board << 14) | (u64::from(a.ml_tie.min(127)) << 7) | (inv_cap << 2) | not_prom
-    } else {
-        (not_board << 14) | (inv_cap << 9) | (src_ord << 4) | (not_prom << 3) | drop_ord
-    };
-    let low = (sh_ord << 18) | tie15;
-    let is_rep = u128::from(a.is_rep());
-    let inv_rep = u128::from(u16::MAX - a.rep_plus1);
-    (dn << 80) | (is_rep << 78) | (inv_rep << 60) | (pn << 36) | u128::from(low)
-}
-
-#[inline]
-pub fn sort_or_simple(list: &mut [MvItem]) {
-    let len = list.len();
-    if len <= 1 {
-        return;
-    }
-    for item in list.iter_mut() {
-        item.sort_key = or_sort_key_simple(item);
-    }
-    if len == 2 {
-        if list[0].sort_key > list[1].sort_key {
-            list.swap(0, 1);
-        }
-    } else if len <= 24 {
-        small_insertion_sort(list);
-    } else {
-        list.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
-    }
-}
-
-#[inline]
-pub fn reorder_first_or_simple(list: &mut [MvItem]) {
-    if list.len() <= 1 {
-        return;
-    }
-    let key = or_sort_key_simple(&list[0]);
-    list[0].sort_key = key;
-    shift_head_to(list, key);
-}
-
-#[inline]
-pub fn sort_and_simple(list: &mut [MvItem]) {
-    let len = list.len();
-    if len <= 1 {
-        return;
-    }
-    for item in list.iter_mut() {
-        item.sort_key = and_sort_key_simple(item);
-    }
-    if len == 2 {
-        if list[0].sort_key > list[1].sort_key {
-            list.swap(0, 1);
-        }
-    } else if len <= 24 {
-        small_insertion_sort(list);
-    } else {
-        list.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
-    }
-}
-
-#[inline]
-pub fn reorder_first_and_simple(list: &mut [MvItem]) {
-    if list.len() <= 1 {
-        return;
-    }
-    let key = and_sort_key_simple(&list[0]);
-    list[0].sort_key = key;
-    shift_head_to(list, key);
-}
-
-/// Minimal proof-hand propagation at an OR node for `simple_mate` mode (omits `hinc`, `inc`, `nouse`).
-#[inline]
-pub fn proof_koma_or_simple(mvlist: &mut MvItem, best_child: &MvItem) {
-    let mv = best_child.head_move();
-    let is_drop = mv.is_drop();
-    let drop_kind = if is_drop {
-        ktype_to_kind(mv.hand_ktype())
-    } else {
-        Kind::King
-    };
-    let has_cap = !is_drop && best_child.cap_koma != 0;
-    let cap_kind = if has_cap {
-        koma_to_kind(best_child.cap_koma)
-    } else {
-        Kind::King
-    };
-    mvlist.mkey = proof_koma_or_mkey(best_child.mkey, is_drop, drop_kind, has_cap, cap_kind);
-}
-
-/// Minimal proof-hand propagation at an AND node for `simple_mate` mode (omits `hinc`, `inc`, `nouse`).
-#[inline]
-pub fn proof_koma_and_simple<P: PositionBackend>(
-    pos: &P,
-    mvlist: &mut MvItem,
-    children: &[MvItem],
-) {
-    debug_assert!(children.iter().all(|c| !c.has_tail()));
-    let mut mkey = MKey::EMPTY;
-    for child in children {
-        mkey = proof_koma_and_step(mkey, child.mkey);
-    }
-    let self_mkey = pos.mkey(pos.turn());
-    let enemy_mkey = pos.mkey(pos.turn().flip());
-    mvlist.mkey = proof_koma_and_finalize(mkey, enemy_mkey, self_mkey);
 }
 
 /// Propagate proof pieces upward at an OR node (`proof_koma_or`).
@@ -1098,6 +930,217 @@ pub fn splice_pv_duplicate_positions<P: PositionBackend>(root: &P, pv: Vec<Move>
 
     debug_assert!(pv_has_no_duplicate_positions(root, &out_moves));
     out_moves
+}
+
+/// Exact bounded minimax (`攻方最短・受方最長`) solver for trailing futile-interposition leaves
+/// during PV extraction, quantifying over ALL legal defender evasions (`generate_evasion_simple_fast`)
+/// with zero `無駄合` pruning.
+pub(crate) fn solve_trailing_futile_or<P: PositionBackend>(
+    root: &P,
+    seen_or: &HashMap<(u64, MKey), usize>,
+    root_tn: Turn,
+) -> Option<Vec<Move>> {
+    const MAX_PLY: u16 = 19;
+    const NODE_BUDGET: u32 = 32_768;
+
+    type MemoKey = (u64, MKey, MKey, Turn);
+    struct TrailingSearch<'a> {
+        seen_or: &'a HashMap<(u64, MKey), usize>,
+        root_tn: Turn,
+        def_tn: Turn,
+        nodes: u32,
+        aborted: bool,
+        path: HashSet<(u64, MKey)>,
+        /// Exact solved `(height, best_move)` for positions proven within the current budget.
+        solved: HashMap<MemoKey, (u16, Move)>,
+        /// Largest `rem` at which this position was proven unsolvable within `rem` plies.
+        failed_rem: HashMap<MemoKey, u16>,
+    }
+
+    impl<'a> TrailingSearch<'a> {
+        fn solve_or<P: PositionBackend>(&mut self, pos: &P, rem: u16) -> Option<u16> {
+            if self.aborted || rem == 0 {
+                return None;
+            }
+            let or_key = (pos.zkey(), pos.mkey(self.root_tn));
+            if self.seen_or.contains_key(&or_key) || self.path.contains(&or_key) {
+                return None;
+            }
+            let mk = (
+                pos.zkey(),
+                pos.mkey(self.root_tn),
+                pos.mkey(self.def_tn),
+                pos.turn(),
+            );
+            if let Some(&(h, _)) = self.solved.get(&mk) {
+                return (h <= rem).then_some(h);
+            }
+            if self.failed_rem.get(&mk).is_some_and(|&fr| fr >= rem) {
+                return None;
+            }
+            self.nodes += 1;
+            if self.nodes > NODE_BUDGET {
+                self.aborted = true;
+                return None;
+            }
+
+            if let Some(m1) = pos.find_1ply_mate_simple() {
+                self.solved.insert(mk, (1, m1.mv));
+                return Some(1);
+            }
+            if rem <= 1 {
+                self.failed_rem.insert(mk, rem);
+                return None;
+            }
+
+            let mut checks = Vec::with_capacity(32);
+            pos.generate_check_fast(&mut checks);
+            if checks.is_empty() {
+                self.failed_rem.insert(mk, MAX_PLY);
+                return None;
+            }
+            self.path.insert(or_key);
+            let mut best: Option<(u16, Move)> = None;
+            let mut cur_limit = rem;
+            for item in &checks {
+                let mv = item.head_move();
+                let child = pos.move_forward(mv);
+                if let Some(ch) = self.solve_and(&child, cur_limit - 1) {
+                    let h = ch + 1;
+                    if best.is_none_or(|b| h < b.0) {
+                        best = Some((h, mv));
+                        if h <= 3 {
+                            break;
+                        }
+                        cur_limit = h - 2;
+                    }
+                }
+                if self.aborted {
+                    break;
+                }
+            }
+            self.path.remove(&or_key);
+
+            if let Some((h, mv)) = best {
+                if !self.aborted {
+                    self.solved.insert(mk, (h, mv));
+                }
+                Some(h)
+            } else {
+                if !self.aborted {
+                    let prev = self.failed_rem.get(&mk).copied().unwrap_or(0);
+                    if rem > prev {
+                        self.failed_rem.insert(mk, rem);
+                    }
+                }
+                None
+            }
+        }
+
+        fn solve_and<P: PositionBackend>(&mut self, pos: &P, rem: u16) -> Option<u16> {
+            if self.aborted {
+                return None;
+            }
+            let mk = (
+                pos.zkey(),
+                pos.mkey(self.root_tn),
+                pos.mkey(self.def_tn),
+                pos.turn(),
+            );
+            if let Some(&(h, _)) = self.solved.get(&mk) {
+                return (h <= rem).then_some(h);
+            }
+            if self.failed_rem.get(&mk).is_some_and(|&fr| fr >= rem) {
+                return None;
+            }
+            self.nodes += 1;
+            if self.nodes > NODE_BUDGET {
+                self.aborted = true;
+                return None;
+            }
+
+            let mut evs = Vec::with_capacity(16);
+            pos.generate_evasion_simple_fast(&mut evs);
+            if evs.is_empty() {
+                self.solved.insert(mk, (0, Move::default()));
+                return Some(0);
+            }
+            if rem < 2 {
+                self.failed_rem.insert(mk, rem);
+                return None;
+            }
+
+            let mut max_h = 0u16;
+            let mut best_ev = Move::default();
+            for item in &evs {
+                for ev in item.all_moves() {
+                    let child = pos.move_forward(ev);
+                    let Some(ch) = self.solve_or(&child, rem - 1) else {
+                        if !self.aborted {
+                            let prev = self.failed_rem.get(&mk).copied().unwrap_or(0);
+                            if rem > prev {
+                                self.failed_rem.insert(mk, rem);
+                            }
+                        }
+                        return None;
+                    };
+                    let h = ch + 1;
+                    if h > max_h {
+                        max_h = h;
+                        best_ev = ev;
+                    }
+                }
+            }
+            if !self.aborted {
+                self.solved.insert(mk, (max_h, best_ev));
+            }
+            Some(max_h)
+        }
+    }
+
+    let mut ctx = TrailingSearch {
+        seen_or,
+        root_tn,
+        def_tn: root_tn.flip(),
+        nodes: 0,
+        aborted: false,
+        path: HashSet::new(),
+        solved: HashMap::new(),
+        failed_rem: HashMap::new(),
+    };
+
+    let mut found_h = None;
+    for limit in (1..=MAX_PLY).step_by(2) {
+        if let Some(h) = ctx.solve_or(root, limit) {
+            found_h = Some(h);
+            break;
+        }
+        if ctx.aborted {
+            break;
+        }
+    }
+    let target_h = found_h?;
+
+    let mut pv = Vec::with_capacity(target_h as usize);
+    let mut cur = root.clone();
+    for _ in 0..target_h {
+        let mk = (
+            cur.zkey(),
+            cur.mkey(root_tn),
+            cur.mkey(root_tn.flip()),
+            cur.turn(),
+        );
+        let &(_, mv) = ctx.solved.get(&mk)?;
+        pv.push(mv);
+        cur = cur.move_forward(mv);
+    }
+    let mut rem_ev = Vec::with_capacity(8);
+    cur.generate_evasion_simple_fast(&mut rem_ev);
+    if rem_ev.is_empty() && !pv.is_empty() && !pv.len().is_multiple_of(2) {
+        Some(pv)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]

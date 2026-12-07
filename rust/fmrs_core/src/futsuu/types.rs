@@ -846,7 +846,7 @@ pub struct SearchConfig {
     pub time_limit_secs: Option<f64>,
     /// Optional node limit
     pub node_limit: Option<u64>,
-    /// Enable fast bitboard 1-ply mate detection at frontier OR nodes (default: false)
+    /// Enable fast bitboard 1-ply mate detection at frontier OR nodes (default: true)
     pub use_1ply_mate: bool,
     /// Enable learned L1 lookup-table move ordering & `dn` Focus-Lock on supported backends (default: true)
     pub use_ml_ordering: bool,
@@ -854,10 +854,6 @@ pub struct SearchConfig {
     pub eps_pn_shift: u8,
     /// Optional 1+epsilon shift `k` (`+ (dn >> k)`) at AND nodes (`0` = backend default)
     pub eps_dn_shift: u8,
-    /// Simplified mate mode: skips futile-interposition (無駄合) filtering and
-    /// unused-piece / non-uniqueness (駒余り・非限定) checks, finding any attacker mate
-    /// while maximizing defender evasion length (攻方任意・受方最長).
-    pub simple_mate: bool,
     /// Number of worker threads (`1` = single-threaded default; `0` = auto-detect all available
     /// CPU threads; `N >= 2` = parallel shared-TBase df-pn search with `N` threads).
     pub threads: usize,
@@ -893,7 +889,6 @@ impl Default for SearchConfig {
             use_ml_ordering: true,
             eps_pn_shift: 0,
             eps_dn_shift: 0,
-            simple_mate: false,
             threads: 1,
             use_ni_cache: true,
             use_cycle_skip: true,
