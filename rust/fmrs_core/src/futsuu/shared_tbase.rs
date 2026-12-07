@@ -2563,7 +2563,7 @@ impl ShardSlot {
                 .max((new_len * 7) / 4)
                 .max(64) as u32
         } else {
-            ((new_len * 7) / 4).max(64) as u32
+            ((new_len * 3) / 4).max(64) as u32
         };
         self.buckets_ptr.store(new_ptr, Ordering::Relaxed);
         self.mask.store(new_mask, Ordering::Relaxed);
@@ -2586,8 +2586,14 @@ impl ShardSlot {
             };
             self.buckets_ptr.store(init_ptr, Ordering::Relaxed);
             self.mask.store((init_len as u64) - 1, Ordering::Relaxed);
-            self.sz_elm
-                .store(((init_len * 7) / 4).max(64) as u32, Ordering::Relaxed);
+            let reset_sz_elm = if meta.max_bank == 0 {
+                (init_len + ((self.zover_cap as usize) * 3) / 4 + ((self.mpool_cap as usize) / 2))
+                    .max((init_len * 7) / 4)
+                    .max(64) as u32
+            } else {
+                ((init_len * 3) / 4).max(64) as u32
+            };
+            self.sz_elm.store(reset_sz_elm, Ordering::Relaxed);
             meta.bank_level = 0;
         }
         meta.prot_buckets.clear();
@@ -2947,7 +2953,13 @@ impl SharedTBase {
         let zover_cap = ((pool_scale * 3) / 4).clamp(32, 65496) | 3;
         let mpool_cap = ((pool_scale * 3) / 4).clamp(32, 65496) | 3;
         let tpool_cap = ((pool_scale * 2) / 3).clamp(32, 65496) | 7;
-        let init_sz_elm = ((init_buckets_len * 7) / 4).max(64) as u32;
+        let init_sz_elm = if max_bank == 0 {
+            (init_buckets_len + ((zover_cap * 3) / 4) + (mpool_cap / 2))
+                .max((init_buckets_len * 7) / 4)
+                .max(64) as u32
+        } else {
+            ((init_buckets_len * 3) / 4).max(64) as u32
+        };
 
         // Lay out contiguous doubling bucket banks (`Bank 0 ..= max_bank`) in the `MADV_HUGEPAGE`
         // prefix, and keep `zover` / `mpool` / `tpool` in the `MADV_NOHUGEPAGE` 4 KiB demand-paged

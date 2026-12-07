@@ -230,24 +230,60 @@ struct DagEdgeSet {
 /// switching BOTH merging children at the branch root from `SUM` to `MAX` (`MvItem::dag_max`).
 const LOCAL_HINT_SIZE: usize = 65536;
 const LOCAL_HINT_MASK: usize = LOCAL_HINT_SIZE - 1;
+/// 64 KiB (524,288-bit) L2-resident 2-hash Bloom filter guarding large DRAM tables in `SharedDagTable`.
+const DAG_BLOOM_WORDS: usize = 8192;
+const DAG_BLOOM_BITS: usize = DAG_BLOOM_WORDS * 64;
+const DAG_BLOOM_MASK: usize = DAG_BLOOM_BITS - 1;
+
+#[inline(always)]
+fn bloom_test2(bloom: &[AtomicU64], h: u64) -> bool {
+    let b1 = ((h >> 19) as usize) & DAG_BLOOM_MASK;
+    if (unsafe { bloom.get_unchecked(b1 >> 6) }.load(Ordering::Relaxed) & (1u64 << (b1 & 63))) == 0
+    {
+        return false;
+    }
+    let b2 = ((h >> 38) as usize) & DAG_BLOOM_MASK;
+    (unsafe { bloom.get_unchecked(b2 >> 6) }.load(Ordering::Relaxed) & (1u64 << (b2 & 63))) != 0
+}
+
+#[inline(always)]
+fn bloom_set2(bloom: &[AtomicU64], h: u64) {
+    let b1 = ((h >> 19) as usize) & DAG_BLOOM_MASK;
+    let w1 = unsafe { bloom.get_unchecked(b1 >> 6) };
+    let m1 = 1u64 << (b1 & 63);
+    if (w1.load(Ordering::Relaxed) & m1) == 0 {
+        w1.fetch_or(m1, Ordering::Relaxed);
+    }
+    let b2 = ((h >> 38) as usize) & DAG_BLOOM_MASK;
+    let w2 = unsafe { bloom.get_unchecked(b2 >> 6) };
+    let m2 = 1u64 << (b2 & 63);
+    if (w2.load(Ordering::Relaxed) & m2) == 0 {
+        w2.fetch_or(m2, Ordering::Relaxed);
+    }
+}
 
 struct SharedDagTable {
     parents: Box<[ParentSet]>,
     parent_mask: usize,
+    has_parents: AtomicBool,
     edges: Box<[DagEdgeSet]>,
     edge_mask: usize,
+    edge_bloom: Box<[AtomicU64]>,
+    has_edges: AtomicBool,
     reps: Box<[RepSet]>,
     rep_mask: usize,
+    has_reps: AtomicBool,
     local_hints: Box<[AtomicU64]>,
     epoch_salt: AtomicU64,
 }
 
 impl SharedDagTable {
     fn new(hash_mb: usize) -> Self {
-        let (parent_sets, edge_sets, rep_sets) = if hash_mb >= 4096 {
-            (2_097_152usize, 1_048_576usize, 4_194_304usize)
-        } else if hash_mb >= 256 {
-            (131_072usize, 65_536usize, 131_072usize)
+        // Keep `SharedDagTable` compact enough to stay L3-resident across all 48T so
+        // per-child `lookup_rep` / `lookup_bloom` / `lookup_parent` traffic does not
+        // saturate DRAM bandwidth or evict hot `SharedTBase` spine nodes from L3.
+        let (parent_sets, edge_sets, rep_sets) = if hash_mb >= 256 {
+            (65_536usize, 65_536usize, 262_144usize)
         } else {
             (16_384usize, 8_192usize, 16_384usize)
         };
@@ -255,10 +291,14 @@ impl SharedDagTable {
             // SAFETY: AtomicU64 is #[repr(transparent)] over u64; all-zero has `key == 0` (empty).
             parents: unsafe { alloc_zeroed_slice::<ParentSet>(parent_sets) },
             parent_mask: parent_sets - 1,
+            has_parents: AtomicBool::new(false),
             edges: unsafe { alloc_zeroed_slice::<DagEdgeSet>(edge_sets) },
             edge_mask: edge_sets - 1,
+            edge_bloom: unsafe { alloc_zeroed_slice::<AtomicU64>(DAG_BLOOM_WORDS) },
+            has_edges: AtomicBool::new(false),
             reps: unsafe { alloc_zeroed_slice::<RepSet>(rep_sets) },
             rep_mask: rep_sets - 1,
+            has_reps: AtomicBool::new(false),
             local_hints: unsafe { alloc_zeroed_slice::<AtomicU64>(LOCAL_HINT_SIZE) },
             epoch_salt: AtomicU64::new(0x517c_c1b7_2722_0a95),
         }
@@ -266,9 +306,17 @@ impl SharedDagTable {
 
     #[inline]
     fn clear(&self) {
-        // O(1) epoch bump invalidates all prior keys without faulting or scanning 128 MiB!
+        // O(1) epoch bump invalidates all prior keys without faulting or scanning 128 MiB;
+        // reset only touched 64 KiB edge Bloom filter.
         self.epoch_salt
             .fetch_add(0x9e37_79b9_7f4a_7c15, Ordering::Relaxed);
+        self.has_parents.store(false, Ordering::Relaxed);
+        if self.has_edges.swap(false, Ordering::Relaxed) {
+            for w in self.edge_bloom.iter() {
+                w.store(0, Ordering::Relaxed);
+            }
+        }
+        self.has_reps.store(false, Ordering::Relaxed);
     }
 
     #[inline(always)]
@@ -291,6 +339,9 @@ impl SharedDagTable {
     ) {
         let salt = self.salt();
         let key = dag_state_hash(child_zkey, child_mkey, child_is_and, salt);
+        if !self.has_parents.load(Ordering::Relaxed) {
+            self.has_parents.store(true, Ordering::Relaxed);
+        }
         let p_mk_and =
             (parent_mkey.0 & 0x7fff_ffff_ffff_ffff) | if parent_is_and { 1u64 << 63 } else { 0 };
         let pndn = (pn as u64) | ((dn as u64) << 32);
@@ -335,6 +386,9 @@ impl SharedDagTable {
         is_and: bool,
         salt: u64,
     ) -> Option<(u64, MKey, bool, u32, u32)> {
+        if !self.has_parents.load(Ordering::Relaxed) {
+            return None;
+        }
         let key = dag_state_hash(zkey, mkey, is_and, salt);
         let set = unsafe {
             self.parents
@@ -357,7 +411,13 @@ impl SharedDagTable {
 
     #[inline(always)]
     fn lookup_bloom(&self, zkey: u64, mkey: MKey, is_and: bool) -> u64 {
+        if !self.has_edges.load(Ordering::Relaxed) {
+            return 0;
+        }
         let key = dag_state_hash(zkey, mkey, is_and, self.salt());
+        if !bloom_test2(&self.edge_bloom, key) {
+            return 0;
+        }
         let s = unsafe { self.edges.get_unchecked((key as usize) & self.edge_mask) };
         if s.ways[0].key.load(Ordering::Relaxed) == key {
             return s.ways[0].bloom.load(Ordering::Relaxed);
@@ -371,6 +431,10 @@ impl SharedDagTable {
     #[inline]
     fn mark_pair(&self, zkey: u64, mkey: MKey, is_and: bool, child_z_a: u64, child_z_b: u64) {
         let key = dag_state_hash(zkey, mkey, is_and, self.salt());
+        bloom_set2(&self.edge_bloom, key);
+        if !self.has_edges.load(Ordering::Relaxed) {
+            self.has_edges.store(true, Ordering::Relaxed);
+        }
         let mask = dag_child_mask(child_z_a) | dag_child_mask(child_z_b);
         let s = unsafe { self.edges.get_unchecked((key as usize) & self.edge_mask) };
         for w in &s.ways {
@@ -420,7 +484,28 @@ impl SharedDagTable {
     }
 
     #[inline(always)]
+    fn prefetch_rep(&self, path_key: u64) {
+        #[cfg(target_arch = "x86_64")]
+        if self.has_reps.load(Ordering::Relaxed) {
+            let (_, idx) = self.rep_tag_and_idx(path_key);
+            unsafe {
+                core::arch::x86_64::_mm_prefetch(
+                    self.reps.as_ptr().add(idx) as *const i8,
+                    core::arch::x86_64::_MM_HINT_T0,
+                );
+            }
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            let _ = path_key;
+        }
+    }
+
+    #[inline(always)]
     fn lookup_rep(&self, path_key: u64) -> Option<u16> {
+        if !self.has_reps.load(Ordering::Relaxed) {
+            return None;
+        }
         let (tag47, idx) = self.rep_tag_and_idx(path_key);
         let set = unsafe { self.reps.get_unchecked(idx) };
         let w0 = set.ways[0].load(Ordering::Relaxed);
@@ -446,6 +531,9 @@ impl SharedDagTable {
             return;
         }
         let (tag47, idx) = self.rep_tag_and_idx(path_key);
+        if !self.has_reps.load(Ordering::Relaxed) {
+            self.has_reps.store(true, Ordering::Relaxed);
+        }
         let shallow_bit = u64::from(depth < 160) << 16;
         let word = (tag47 << 17) | shallow_bit | (rep_plus1 as u64);
         let set = unsafe { self.reps.get_unchecked(idx) };
@@ -1140,10 +1228,11 @@ impl<'a, H> WorkerCtx<'a, H> {
         };
         let is_cycle_scout = P::SUPPORTS_NI
             && use_ni
+            && shared.config.use_cycle_skip
             && !in_make_tree
             && warmup_cap.is_none()
-            && ((shared.num_workers >= 16 && (tid == 11 || tid == 27 || tid == 43))
-                || (shared.config.use_cycle_skip && tid == scout_tid0));
+            && (tid == scout_tid0
+                || (shared.num_workers >= 16 && (tid == 11 || tid == 27 || tid == 43)));
         if is_cycle_scout && raw.cycle_tracker.is_none() {
             raw.cycle_tracker = Some(Box::new(CycleTracker::new()));
         }
@@ -2954,11 +3043,26 @@ impl<'a, H> WorkerCtx<'a, H> {
         let enemy_ou = pos.enemy_ou();
 
         let n = list.len();
+        let depth = self.path.len();
+        let use_rep_pf = self.allow_rep_disproof
+            && !self.in_make_tree
+            && !self.in_cycle_probe
+            && (pos.count() as usize == depth);
         let mut ks0 = pos.key_forward_item(&list[0]);
         self.shared.tbase.prefetch(ks0.zkey);
+        if use_rep_pf {
+            self.shared
+                .dag
+                .prefetch_rep(advance_path_key(self.path_key, list[0].head_move(), depth));
+        }
         let mut ks1 = if n > 1 {
             let k = pos.key_forward_item(&list[1]);
             self.shared.tbase.prefetch(k.zkey);
+            if use_rep_pf {
+                self.shared
+                    .dag
+                    .prefetch_rep(advance_path_key(self.path_key, list[1].head_move(), depth));
+            }
             k
         } else {
             ks0
@@ -2966,6 +3070,11 @@ impl<'a, H> WorkerCtx<'a, H> {
         let mut ks2 = if n > 2 {
             let k = pos.key_forward_item(&list[2]);
             self.shared.tbase.prefetch(k.zkey);
+            if use_rep_pf {
+                self.shared
+                    .dag
+                    .prefetch_rep(advance_path_key(self.path_key, list[2].head_move(), depth));
+            }
             k
         } else {
             ks1
@@ -2982,6 +3091,13 @@ impl<'a, H> WorkerCtx<'a, H> {
             if i + 3 < n {
                 let ks3 = pos.key_forward_item(&list[i + 3]);
                 self.shared.tbase.prefetch(ks3.zkey);
+                if use_rep_pf {
+                    self.shared.dag.prefetch_rep(advance_path_key(
+                        self.path_key,
+                        list[i + 3].head_move(),
+                        depth,
+                    ));
+                }
                 ks0 = ks1;
                 ks1 = ks2;
                 ks2 = ks3;
@@ -3077,11 +3193,13 @@ impl<'a, H> WorkerCtx<'a, H> {
 
         let is_multi = self.warmup_cap.is_none();
         let mut expanded_any = false;
-        let mut corridor_mv = if self.tid > 0 && !self.in_cycle_probe && !self.in_make_tree {
+        let follow_corridor = self.is_cycle_scout || (self.tid & 3) == 3;
+        let mut corridor_mv = if follow_corridor && !self.in_cycle_probe && !self.in_make_tree {
             self.shared.corridor.lookup(ks.zkey, ks.mkey_for(tn))
         } else {
             None
         };
+        let mut corridor_boosts: u8 = 0;
         let mut prev_dag_bloom: u64 = 0;
         let mut next_nomate_check: u32 = 512;
 
@@ -3270,7 +3388,8 @@ impl<'a, H> WorkerCtx<'a, H> {
                             ct.stats.corridor_invalidated += 1;
                         }
                         corridor_mv = None;
-                    } else if list[0].tdata.pn > 0
+                    } else if corridor_boosts < 8
+                        && list[0].tdata.pn > 0
                         && list[cidx].tdata.pn < th_tdata.pn
                         && list[cidx].tdata.pn <= list[0].tdata.pn.saturating_mul(2)
                     {
@@ -3280,6 +3399,7 @@ impl<'a, H> WorkerCtx<'a, H> {
                         }
                         if list[0].head_move() == cmv {
                             on_corridor_boost = true;
+                            corridor_boosts += 1;
                             if let Some(ct) = self.cycle_tracker.as_mut() {
                                 ct.stats.corridor_hits += 1;
                             }
@@ -3605,7 +3725,7 @@ impl<'a, H> WorkerCtx<'a, H> {
                 }
             }
 
-            if is_multi && sub_nodes >= 24 && list.len() > 1 {
+            if is_multi && sub_nodes >= 64 && list.len() > 1 {
                 for (j, sib) in list.iter_mut().enumerate() {
                     if j != best_idx && sib.tdata.pn != 0 && sib.tdata.dn != 0 {
                         let cks = pos.key_forward_item(sib);
@@ -3692,14 +3812,31 @@ impl<'a, H> WorkerCtx<'a, H> {
         let mut i = 0;
         let mut all_fresh = !ryuma_flag;
         let mut best_fudumi: Option<(u128, usize)> = None;
-        if list.len() > 1 {
-            let cks0 = pos.key_forward_item(&list[0]);
-            self.shared.tbase.prefetch(cks0.zkey);
+        let depth = self.path.len();
+        let use_rep_pf = self.allow_rep_disproof
+            && !self.in_make_tree
+            && !self.in_cycle_probe
+            && (pos.count() as usize == depth);
+        for p in 0..list.len().min(3) {
+            let cks = pos.key_forward_item(&list[p]);
+            self.shared.tbase.prefetch(cks.zkey);
+            if use_rep_pf {
+                self.shared
+                    .dag
+                    .prefetch_rep(advance_path_key(self.path_key, list[p].head_move(), depth));
+            }
         }
         while i < list.len() {
-            if i + 1 < list.len() {
-                let cks_next = pos.key_forward_item(&list[i + 1]);
+            if i + 3 < list.len() {
+                let cks_next = pos.key_forward_item(&list[i + 3]);
                 self.shared.tbase.prefetch(cks_next.zkey);
+                if use_rep_pf {
+                    self.shared.dag.prefetch_rep(advance_path_key(
+                        self.path_key,
+                        list[i + 3].head_move(),
+                        depth,
+                    ));
+                }
             }
             let child_ks = pos.key_forward_item(&list[i]);
             if self.in_make_tree {
@@ -4245,7 +4382,7 @@ impl<'a, H> WorkerCtx<'a, H> {
                 prev_dag_bloom = 0;
             }
 
-            if is_multi && sub_nodes >= 24 && list.len() > 1 {
+            if is_multi && sub_nodes >= 64 && list.len() > 1 {
                 let mut j = 0usize;
                 while j < list.len() {
                     if (j < best_idx || j > best_idx + n_inserted)
