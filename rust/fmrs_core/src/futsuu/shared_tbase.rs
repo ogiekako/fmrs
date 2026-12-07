@@ -62,7 +62,7 @@ fn same_dn_regime(target_dp: i16, src_dp: i16) -> bool {
 fn valid_dom_pn(target_dp: i16, src_dp: i16, pn: u32) -> bool {
     pn < INFINATE - 2
         && src_dp >= 0
-        && src_dp <= target_dp.saturating_add(64)
+        && src_dp <= target_dp
         && src_dp < 1850
         && same_pn_regime(target_dp, src_dp)
 }
@@ -2064,7 +2064,9 @@ impl ShardSlot {
         let mut hit_head = false;
         if card.head_dp == target_dp {
             hit_head = true;
-        } else if new_td.pn > card.head_tdata.pn {
+        } else if valid_dom_pn(card.head_dp, target_dp, new_td.pn)
+            && new_td.pn > card.head_tdata.pn
+        {
             card.head_tdata.pn = new_td.pn;
         }
 
@@ -2081,7 +2083,7 @@ impl ShardSlot {
             if ndp == target_dp {
                 same_tl = tl;
             } else {
-                if new_td.pn > ntd.pn {
+                if valid_dom_pn(ndp, target_dp, new_td.pn) && new_td.pn > ntd.pn {
                     ntd.pn = new_td.pn;
                     ts.w0.store(pack_w2(ntd, ndp, false), Ordering::Relaxed);
                 }
