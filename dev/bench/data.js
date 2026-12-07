@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796666598384,
+  "lastUpdate": 1796666601820,
   "repoUrl": "https://github.com/ogiekako/fmrs",
   "entries": {
     "Rust Benchmark": [
@@ -59149,6 +59149,96 @@ window.BENCHMARK_DATA = {
             "name": "bench_backward_search",
             "value": 8199,
             "range": "± 5",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "committer": {
+            "email": "ogiekako@gmail.com",
+            "name": "Keigo Oka",
+            "username": "ogiekako"
+          },
+          "distinct": true,
+          "id": "ccc62e5be8c974128eae1614f594c241f82dab84",
+          "message": "futsuu・Lean検証周りのクリーンアップ（simple_mate・調査用API削除、clippy警告解消、ドキュメント更新）",
+          "timestamp": "2026-12-08T02:59:09+09:00",
+          "tree_id": "f5829e57d2e24531b3de8233a4a6cb2b039621a0",
+          "url": "https://github.com/ogiekako/fmrs/commit/ccc62e5be8c974128eae1614f594c241f82dab84"
+        },
+        "date": 1796666600779,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "black_advance",
+            "value": 98,
+            "range": "± 6",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "white_advance",
+            "value": 222,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "canonical_digest_for_smoke",
+            "value": 32,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_solve97",
+            "value": 330868,
+            "range": "± 284",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "near_mate",
+            "value": 5417483,
+            "range": "± 26565",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_jugemu",
+            "value": 6498,
+            "range": "± 10",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_1965",
+            "value": 837,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_1461",
+            "value": 3961,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_1461_parallel",
+            "value": 2066,
+            "range": "± 16",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_2571",
+            "value": 1849,
+            "range": "± 9",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "bench_backward_search",
+            "value": 8252,
+            "range": "± 9",
             "unit": "ns/iter"
           }
         ]
