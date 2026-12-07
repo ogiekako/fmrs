@@ -20,8 +20,9 @@ use crate::futsuu::parallel::ParallelEngine;
 use crate::futsuu::proof::{
     disproof_koma, disproof_koma_and, disproof_koma_or, proof_koma, proof_koma_and,
     proof_koma_and_simple, proof_koma_or, proof_koma_or_simple, reorder_first_and,
-    reorder_first_and_simple, reorder_first_or, reorder_first_or_simple, sort_and, sort_and_simple,
-    sort_or, sort_or_simple,
+    reorder_first_and_mt, reorder_first_and_simple, reorder_first_or, reorder_first_or_mt,
+    reorder_first_or_simple, sort_and, sort_and_mt, sort_and_simple, sort_or, sort_or_mt,
+    sort_or_pv, sort_or_simple,
 };
 use crate::futsuu::tbase::TBase;
 use crate::futsuu::types::{
@@ -742,6 +743,8 @@ pub struct Solver {
     suspend: bool,
     error: bool,
     redundant: bool,
+    mt_force_sh: bool,
+    in_pv_extract: bool,
     symmetry: bool,
     max_thpn: u32,
     add_thpn: u32,
@@ -801,6 +804,8 @@ impl Solver {
             suspend: false,
             error: false,
             redundant: false,
+            mt_force_sh: false,
+            in_pv_extract: false,
             symmetry: false,
             max_thpn: 0,
             add_thpn: 0,
@@ -856,6 +861,18 @@ impl Solver {
     pub fn dump_frontier<P: PositionBackend>(&self, root: &P, max_plies: usize) -> Vec<String> {
         if let Some(par) = &self.parallel {
             return par.dump_frontier(root, max_plies);
+        }
+        Vec::new()
+    }
+
+    pub fn dump_pv_evasions<P: PositionBackend>(
+        &self,
+        root: &P,
+        pv: &[Move],
+        max_ply: usize,
+    ) -> Vec<String> {
+        if let Some(par) = &self.parallel {
+            return par.dump_pv_evasions(root, pv, max_ply);
         }
         Vec::new()
     }
@@ -1103,6 +1120,10 @@ impl Solver {
 
         if mvlist.tdata.pn == 0 && !self.suspend && !self.error {
             let mt_start = Instant::now();
+            let saved_nl = self.config.node_limit;
+            let saved_tl = self.config.time_limit_secs;
+            self.config.node_limit = Some(self.nodes.saturating_add(150_000_000));
+            self.config.time_limit_secs = None;
             if self.config.simple_mate {
                 self.tbase.clear_protect();
                 self.mt_stack.clear();
@@ -1122,18 +1143,19 @@ impl Solver {
                     lv -= 1;
                 }
             }
+            self.config.node_limit = saved_nl;
+            self.config.time_limit_secs = saved_tl;
             self.last_make_tree_secs = mt_start.elapsed().as_secs_f64();
         }
 
         let elapsed_secs = self.start.elapsed().as_secs_f64();
-        let mate =
-            if mvlist.tdata.pn == 0 && !self.error && (!self.config.simple_mate || !self.suspend) {
-                Some(true)
-            } else if mvlist.tdata.dn == 0 && !self.error {
-                Some(false)
-            } else {
-                None
-            };
+        let mut mate = if mvlist.tdata.pn == 0 && !self.error && !self.suspend {
+            Some(true)
+        } else if mvlist.tdata.dn == 0 && !self.error {
+            Some(false)
+        } else {
+            None
+        };
 
         let pv = if mate == Some(true) {
             if self.config.simple_mate {
@@ -1160,12 +1182,31 @@ impl Solver {
                     root,
                     self.extract_pv(root),
                 );
-                if !p.is_empty() && p.len() % 2 == 1 {
-                    let (_, rem_eff, eff_unused) = analyze_tsume_pv(root, &p);
-                    mvlist.tdata.sh = rem_eff[0];
-                    self.redundant = eff_unused > 0;
+                if p.is_empty() || p.len() % 2 == 1 {
+                    if p.is_empty() {
+                        mate = None;
+                        Vec::new()
+                    } else {
+                        let mut end_pos = root.clone();
+                        for &mv in &p {
+                            end_pos = end_pos.move_forward(mv);
+                        }
+                        let mut rem_ev = Vec::with_capacity(8);
+                        end_pos.generate_evasion_simple_fast(&mut rem_ev);
+                        if !rem_ev.is_empty() {
+                            mate = None;
+                            Vec::new()
+                        } else {
+                            let (_, _, eff_unused) = analyze_tsume_pv(root, &p);
+                            mvlist.tdata.sh = p.len() as u16;
+                            self.redundant = eff_unused > 0;
+                            p
+                        }
+                    }
+                } else {
+                    mate = None;
+                    Vec::new()
                 }
-                p
             }
         } else {
             self.simple_dag.clear();
@@ -1273,16 +1314,19 @@ impl Solver {
         mvlist: &mut MvItem,
         heuristic: &mut H,
     ) {
-        for _ in 0..self.config.n_make_tree {
+        for pass in 0..self.config.n_make_tree {
             if self.error || self.suspend {
                 break;
             }
+            self.mt_force_sh = pass == 0;
             self.tbase.clear_protect();
             if !mvlist.inc() {
                 self.make_tree_or(root, mvlist, heuristic);
-            } else {
+            }
+            if mvlist.inc() {
                 self.redundant = true;
             }
+            self.mt_force_sh = false;
         }
     }
 
@@ -3844,7 +3888,7 @@ impl Solver {
         if min_proven_sh < th_probe_sh {
             th_probe_sh = min_proven_sh;
         }
-        if min_proven_sh > 0 && !to_probe.is_empty() && !self.suspend {
+        if !self.in_pv_extract && min_proven_sh > 0 && !to_probe.is_empty() && !self.suspend {
             let thdata = TData {
                 pn: th_probe_pn,
                 dn: INFINATE - 1,
@@ -3870,7 +3914,7 @@ impl Solver {
             }
         }
 
-        sort_or(list);
+        sort_or_mt(list);
 
         while list[0].tdata.pn != 0 && !self.suspend {
             if list[0].tdata.pn >= INFINATE - 1 {
@@ -3889,7 +3933,7 @@ impl Solver {
             };
             let child_pos = pos.move_forward(list[0].head_move());
             self.bn_search_and::<P, H, false>(&child_pos, thdata, &mut list[0], heuristic);
-            reorder_first_or(list);
+            reorder_first_or_mt(list);
         }
 
         if self.tbase.gc_num > 0 && mvlist.tdata.sh < list[0].tdata.sh && !list[0].inc() {
@@ -3901,7 +3945,7 @@ impl Solver {
                 let child_pos = pos.move_forward(item.head_move());
                 self.bns_plus_and(&child_pos, item, ptsh, heuristic);
             }
-            sort_or(list);
+            sort_or_mt(list);
         }
 
         if list[0].cu() {
@@ -3911,8 +3955,14 @@ impl Solver {
         while !list[0].inc() && !list[0].pr() && !self.suspend && !self.error {
             let child_pos = pos.move_forward(list[0].head_move());
             self.make_tree_and(&child_pos, &mut list[0], heuristic);
+            if self.suspend || self.error {
+                return;
+            }
             list[0].set_pr(true);
-            reorder_first_or(list);
+            reorder_first_or_mt(list);
+            if list[0].cu() {
+                return;
+            }
         }
 
         mvlist.tdata.pn = list[0].tdata.pn;
@@ -3925,7 +3975,8 @@ impl Solver {
             disproof_koma_or(pos, mvlist, list);
         }
         let ks = pos.key_state();
-        self.tbase.make_tree_update(&ks, mvlist, tn);
+        self.tbase
+            .make_tree_update_pass(&ks, mvlist, tn, self.mt_force_sh);
     }
 
     #[inline]
@@ -3957,7 +4008,8 @@ impl Solver {
         if list.is_empty() {
             Self::tsumi_proof(pos, mvlist, proof_flag);
             let ks = pos.key_state();
-            self.tbase.make_tree_update(&ks, mvlist, tn);
+            self.tbase
+                .make_tree_update_pass(&ks, mvlist, tn, self.mt_force_sh);
             return;
         }
 
@@ -3972,7 +4024,7 @@ impl Solver {
             i += 1;
         }
 
-        sort_and(list);
+        sort_and_mt(list);
 
         let thdata = TData {
             pn: INFINATE - 1,
@@ -3986,7 +4038,7 @@ impl Solver {
                 self.error = true;
                 return;
             }
-            reorder_first_and(list);
+            reorder_first_and_mt(list);
         }
 
         let ks = pos.key_state();
@@ -3995,16 +4047,19 @@ impl Solver {
             if !item.inc() && !item.cu() && !item.pr() && !self.suspend && !self.error {
                 let child_pos = pos.move_forward(item.head_move());
                 self.make_tree_or(&child_pos, item, heuristic);
-                item.set_pr(true);
+                if !self.suspend && !self.error {
+                    item.set_pr(true);
+                }
             }
         }
-        sort_and(list);
+        sort_and_mt(list);
         self.tbase.clear_current(current);
 
         if invalid_flag && list[0].tdata.pn == 0 && list[0].inc() {
             Self::tsumi_proof(pos, mvlist, proof_flag);
             let ks = pos.key_state();
-            self.tbase.make_tree_update(&ks, mvlist, tn);
+            self.tbase
+                .make_tree_update_pass(&ks, mvlist, tn, self.mt_force_sh);
             return;
         }
 
@@ -4029,7 +4084,8 @@ impl Solver {
             }
         }
         let ks = pos.key_state();
-        self.tbase.make_tree_update(&ks, mvlist, tn);
+        self.tbase
+            .make_tree_update_pass(&ks, mvlist, tn, self.mt_force_sh);
     }
 
     #[inline]
@@ -4202,7 +4258,8 @@ impl Solver {
         if list.is_empty() {
             Self::tsumi_proof(pos, mvlist, proof_flag);
             let ks = pos.key_state();
-            self.tbase.make_tree_update(&ks, mvlist, tn);
+            self.tbase
+                .make_tree_update_pass(&ks, mvlist, tn, self.mt_force_sh);
             return;
         }
 
@@ -4280,26 +4337,71 @@ impl Solver {
 
     /// Reconstruct principal variation from the transposition table (like `tsearchpv_update`).
     fn extract_pv<P: PositionBackend>(&mut self, root: &P) -> Vec<Move> {
+        let mut expanded_or: HashSet<(u64, MKey)> = HashSet::new();
+        for &ghi_node_cap in &[65_536u64, 524_288] {
+            let pv = self.extract_pv_inner(root, ghi_node_cap, &mut expanded_or);
+            if !pv.is_empty() && pv.len() % 2 == 1 {
+                let mut end_pos = root.clone();
+                for &mv in &pv {
+                    end_pos = end_pos.move_forward(mv);
+                }
+                if end_pos.generate_evasion_simple(&mut self.tbase).is_empty() {
+                    return pv;
+                }
+            }
+        }
+        let saved_nl = self.config.node_limit.take();
+        let saved_tl = self.config.time_limit_secs.take();
+        let recovered = self.extract_pv_simple(root);
+        self.config.node_limit = saved_nl;
+        self.config.time_limit_secs = saved_tl;
+        if !recovered.is_empty() && recovered.len() % 2 == 1 {
+            return recovered;
+        }
+        Vec::new()
+    }
+
+    fn extract_pv_inner<P: PositionBackend>(
+        &mut self,
+        root: &P,
+        ghi_max_node_cap: u64,
+        expanded_or: &mut HashSet<(u64, MKey)>,
+    ) -> Vec<Move> {
         let mut pv = Vec::new();
-        let mut seen = HashSet::new();
-        let mut seen_and = HashSet::new();
-        let mut forbidden: HashSet<((u64, MKey), Move)> = HashSet::new();
+        let mut seen: std::collections::HashMap<(u64, MKey), usize> =
+            std::collections::HashMap::new();
+        let mut seen_and: std::collections::HashMap<(u64, MKey), usize> =
+            std::collections::HashMap::new();
+        let mut forbidden: Vec<(usize, usize, (u64, MKey), Move)> = Vec::new();
+        let mut dead_or: std::collections::HashMap<(u64, MKey), usize> =
+            std::collections::HashMap::new();
         let mut or_hist: Vec<(P, usize, (u64, MKey), (u64, MKey), Move)> = Vec::new();
+        let mut and_hist: Vec<(P, usize, (u64, MKey, MKey), Move, u16)> = Vec::new();
+        let mut penalized_ev: std::collections::HashMap<((u64, MKey, MKey), Move), u16> =
+            std::collections::HashMap::new();
+        let mut and_rewinds: usize = 0;
+        let mut best_valid_pv: Vec<Move> = Vec::new();
+        let pv_start_nodes = self.nodes;
         let mut backtracks: usize = 0;
         let mut pos = root.clone();
         let root_tn = root.turn();
+        let def_tn = root_tn.flip();
 
-        while pv.len() < (TSUME_MAX_DEPTH as usize) {
+        while pv.len() < (SIMPLE_MAX_DEPTH as usize) {
             let ply = pv.len();
             let key = (pos.zkey(), pos.mkey(root_tn));
             if ply % 2 == 0 {
-                if seen.contains(&key) {
-                    if backtracks < 2048 {
+                if let Some(&anc_ply) = seen.get(&key).or_else(|| dead_or.get(&key)) {
+                    if backtracks < 65536 {
                         if let Some((p_pos, p_len, p_or, p_and, bad_mv)) = or_hist.pop() {
                             backtracks += 1;
                             seen.remove(&p_or);
                             seen_and.remove(&p_and);
-                            forbidden.insert((p_or, bad_mv));
+                            and_hist.retain(|x| x.1 < p_len);
+                            let c_dep = anc_ply.min(p_len);
+                            forbidden.retain(|&(f_ply, _, _, _)| f_ply <= p_len);
+                            forbidden.push((p_len, c_dep, p_or, bad_mv));
+                            dead_or.retain(|_, dep| *dep <= p_len);
                             pv.truncate(p_len);
                             pos = p_pos;
                             continue;
@@ -4310,12 +4412,16 @@ impl Solver {
                 // OR node
                 let mut list = pos.generate_check(&mut self.tbase);
                 if list.is_empty() {
-                    if backtracks < 2048 {
+                    dead_or.insert(key, 0);
+                    if backtracks < 65536 {
                         if let Some((p_pos, p_len, p_or, p_and, bad_mv)) = or_hist.pop() {
                             backtracks += 1;
                             seen.remove(&p_or);
                             seen_and.remove(&p_and);
-                            forbidden.insert((p_or, bad_mv));
+                            and_hist.retain(|x| x.1 < p_len);
+                            forbidden.retain(|&(f_ply, _, _, _)| f_ply <= p_len);
+                            forbidden.push((p_len, 0, p_or, bad_mv));
+                            dead_or.retain(|_, dep| *dep <= p_len);
                             pv.truncate(p_len);
                             pos = p_pos;
                             continue;
@@ -4323,25 +4429,41 @@ impl Solver {
                     }
                     break;
                 }
+                let mut had_any_proven_child = false;
+                let mut node_conflict: usize = 0;
                 for item in &mut list {
                     let child_ks = pos.key_forward_item(item);
                     self.tbase.make_tree_lookup(&child_ks, item, root_tn);
-                    if seen_and.contains(&(child_ks.zkey, child_ks.mkey_for(root_tn)))
-                        || forbidden.contains(&(key, item.head_move()))
+                    if item.tdata.pn == 0 {
+                        had_any_proven_child = true;
+                    }
+                    if let Some(&(_, c_dep, _, _)) = forbidden
+                        .iter()
+                        .find(|&&(_, _, fk, fm)| fk == key && fm == item.head_move())
                     {
+                        node_conflict = node_conflict.max(c_dep);
+                        item.set_cu(true);
+                        item.tdata.pn = INFINATE;
+                    } else if let Some(&and_dep) =
+                        seen_and.get(&(child_ks.zkey, child_ks.mkey_for(root_tn)))
+                    {
+                        node_conflict = node_conflict.max(and_dep);
                         item.set_cu(true);
                     }
                 }
-                sort_or(&mut list);
+                sort_or_pv(&mut list);
                 if list[0].tdata.pn != 0 || list[0].cu() {
                     let mut mate_mv = pos.find_1ply_mate().map(|m1| m1.mv);
                     if mate_mv.is_none() {
                         for item in &list {
-                            if forbidden.contains(&(key, item.head_move())) {
+                            if forbidden
+                                .iter()
+                                .any(|&(_, _, fk, fm)| fk == key && fm == item.head_move())
+                            {
                                 continue;
                             }
                             let child = pos.move_forward(item.head_move());
-                            let (ev, _, _) = child.generate_evasion(&mut self.tbase);
+                            let ev = child.generate_evasion_simple(&mut self.tbase);
                             if ev.is_empty() {
                                 mate_mv = Some(item.head_move());
                                 break;
@@ -4349,17 +4471,35 @@ impl Solver {
                         }
                     }
                     if let Some(mv) = mate_mv {
-                        pv.push(mv);
-                        pos = pos.move_forward(mv);
-                        break;
+                        let next_pos = pos.move_forward(mv);
+                        let and_key = (next_pos.zkey(), next_pos.mkey(root_tn));
+                        if !seen_and.contains_key(&and_key) {
+                            seen.insert(key, ply);
+                            seen_and.insert(and_key, ply + 1);
+                            or_hist.push((pos, ply, key, and_key, mv));
+                            pv.push(mv);
+                            pos = next_pos;
+                            continue;
+                        }
                     }
-                    if !list.iter().any(|it| it.tdata.pn == 0) {
+                    let ghi_here = ghi_max_node_cap > 0;
+                    if !had_any_proven_child || ghi_here {
                         let mut dummy_h = DefaultHeuristic;
                         let saved_nl = self.config.node_limit.take();
                         let saved_tl = self.config.time_limit_secs.take();
                         let saved_susp = self.suspend;
                         self.suspend = false;
-                        'probe_or: for cap_pn in [4u32, 16, 64, 256, 1024, INFINATE - 1] {
+                        'probe_or: for &(cap_pn, node_cap) in &[
+                            (4u32, 1_024u64),
+                            (16, 4_096),
+                            (64, 16_384),
+                            (256, 65_536),
+                            (2048, 250_000),
+                            (INFINATE - 1, 524_288),
+                        ] {
+                            if ghi_here && had_any_proven_child && node_cap > ghi_max_node_cap {
+                                break;
+                            }
                             let th = TData {
                                 pn: cap_pn,
                                 dn: INFINATE - 1,
@@ -4372,7 +4512,7 @@ impl Solver {
                                     && item.tdata.pn < cap_pn
                                 {
                                     let child = pos.move_forward(item.head_move());
-                                    self.config.node_limit = Some(self.nodes + 250_000);
+                                    self.config.node_limit = Some(self.nodes + node_cap);
                                     self.bn_search_and::<P, DefaultHeuristic, false>(
                                         &child,
                                         th,
@@ -4381,6 +4521,23 @@ impl Solver {
                                     );
                                     self.suspend = false;
                                     if item.tdata.pn == 0 {
+                                        if ghi_here && !item.inc() && !item.pr() {
+                                            let saved_err = self.error;
+                                            let saved_force = self.mt_force_sh;
+                                            let saved_in_pv = self.in_pv_extract;
+                                            self.error = false;
+                                            self.mt_force_sh = true;
+                                            self.in_pv_extract = true;
+                                            self.config.node_limit = Some(self.nodes + 500_000);
+                                            self.make_tree_and(&child, item, &mut dummy_h);
+                                            if !self.suspend && !self.error {
+                                                item.set_pr(true);
+                                            }
+                                            self.suspend = false;
+                                            self.in_pv_extract = saved_in_pv;
+                                            self.mt_force_sh = saved_force;
+                                            self.error = saved_err;
+                                        }
                                         break 'probe_or;
                                     }
                                 }
@@ -4389,41 +4546,164 @@ impl Solver {
                         self.config.node_limit = saved_nl;
                         self.config.time_limit_secs = saved_tl;
                         self.suspend = saved_susp;
-                        sort_or(&mut list);
+                        sort_or_pv(&mut list);
                     }
-                    if backtracks < 2048 {
-                        if let Some((p_pos, p_len, p_or, p_and, bad_mv)) = or_hist.pop() {
-                            backtracks += 1;
-                            seen.remove(&p_or);
-                            seen_and.remove(&p_and);
-                            forbidden.insert((p_or, bad_mv));
-                            pv.truncate(p_len);
-                            pos = p_pos;
+                    if list[0].tdata.pn != 0 || list[0].cu() {
+                        dead_or.insert(key, node_conflict);
+                        if backtracks < 65536 {
+                            if let Some((p_pos, p_len, p_or, p_and, bad_mv)) = or_hist.pop() {
+                                backtracks += 1;
+                                seen.remove(&p_or);
+                                seen_and.remove(&p_and);
+                                and_hist.retain(|x| x.1 < p_len);
+                                let c_dep = node_conflict.min(p_len);
+                                forbidden.retain(|&(f_ply, _, _, _)| f_ply <= p_len);
+                                forbidden.push((p_len, c_dep, p_or, bad_mv));
+                                dead_or.retain(|_, dep| *dep <= p_len);
+                                pv.truncate(p_len);
+                                pos = p_pos;
+                                continue;
+                            }
+                        }
+                        break;
+                    }
+                }
+                let mv = list[0].head_move();
+                let next_pos = pos.move_forward(mv);
+                let and_key = (next_pos.zkey(), next_pos.mkey(root_tn));
+                seen.insert(key, ply);
+                seen_and.insert(and_key, ply + 1);
+                or_hist.push((pos, ply, key, and_key, mv));
+                pv.push(mv);
+                pos = next_pos;
+            } else {
+                // AND node: prefer non-futile evasions when any exist so defender does not play
+                // self-sabotaging interpositions that hand attacker a shortcut piece; fall back to
+                // all legal evasions when only futile interpositions remain so PV always reaches checkmate.
+                let (mut list, _, _) = pos.generate_evasion(&mut self.tbase);
+                let mut is_trailing_futile = false;
+                if list.is_empty() {
+                    list = pos.generate_evasion_simple(&mut self.tbase);
+                    is_trailing_futile = !list.is_empty();
+                } else if !pos.mkey(def_tn).is_empty() {
+                    let all_short = list.iter().all(|it| {
+                        it.all_moves().into_iter().all(|emv| {
+                            let mut tmp = MvItem::single_with_hints(emv, it.src_koma, it.cap_koma);
+                            let cks = pos.key_forward_item(&tmp);
+                            self.tbase.make_tree_lookup(&cks, &mut tmp, root_tn);
+                            tmp.tdata.sh <= 2 && tmp.tdata.dn != 0
+                        })
+                    });
+                    if all_short {
+                        list = pos.generate_evasion_simple(&mut self.tbase);
+                        is_trailing_futile = !list.is_empty();
+                    }
+                }
+                if is_trailing_futile {
+                    let mut si = 0;
+                    while si < list.len() {
+                        if let Some(t) = list[si].take_tail() {
+                            list.insert(si + 1, split_tail_item(&pos, t));
+                        }
+                        si += 1;
+                    }
+                    let mut dummy_h = DefaultHeuristic;
+                    let saved_nl = self.config.node_limit.take();
+                    let saved_tl = self.config.time_limit_secs.take();
+                    let saved_susp = self.suspend;
+                    let saved_err = self.error;
+                    self.suspend = false;
+                    self.error = false;
+                    self.config.node_limit = Some(self.nodes + 1_000_000);
+                    self.mt_stack.clear();
+                    self.simple_dag.clear();
+                    let mut best_tail: Option<(Move, Vec<Move>)> = None;
+                    for item in &mut list {
+                        let ev_mv = item.head_move();
+                        let child = pos.move_forward(ev_mv);
+                        if seen.contains_key(&(child.zkey(), child.mkey(root_tn))) {
+                            continue;
+                        }
+                        self.make_tree_simple_or(&child, item, 0, &mut dummy_h);
+                        self.suspend = false;
+                        let sub_pv = self.extract_pv_from_simple_dag(&child, item.tdata.sh);
+                        if !sub_pv.is_empty() && sub_pv.len() % 2 == 1 {
+                            if best_tail.as_ref().is_none_or(|b| sub_pv.len() > b.1.len()) {
+                                best_tail = Some((ev_mv, sub_pv));
+                            }
+                        }
+                    }
+                    self.mt_stack.clear();
+                    self.simple_dag.clear();
+                    self.config.node_limit = saved_nl;
+                    self.config.time_limit_secs = saved_tl;
+                    self.suspend = saved_susp;
+                    self.error = saved_err;
+                    if let Some((ev_mv, sub_pv)) = best_tail {
+                        let mut end_p = pos.move_forward(ev_mv);
+                        let mut cyc = false;
+                        for (ti, &tmv) in sub_pv.iter().enumerate() {
+                            end_p = end_p.move_forward(tmv);
+                            if ti % 2 == 1
+                                && seen.contains_key(&(end_p.zkey(), end_p.mkey(root_tn)))
+                            {
+                                cyc = true;
+                                break;
+                            }
+                        }
+                        if !cyc && end_p.generate_evasion_simple(&mut self.tbase).is_empty() {
+                            pv.push(ev_mv);
+                            pv.extend_from_slice(&sub_pv);
+                            pos = end_p;
+                            list.clear();
+                            is_trailing_futile = false;
+                        }
+                    }
+                }
+                if list.is_empty() {
+                    if pv.len() > best_valid_pv.len() {
+                        best_valid_pv = pv.clone();
+                    }
+                    if and_rewinds < 256 {
+                        let cur_len = pv.len();
+                        let viol = and_hist
+                            .iter()
+                            .enumerate()
+                            .rev()
+                            .find(|&(_, &(_, a_ply, _, _, run_sh))| {
+                                ((cur_len - (a_ply + 1)) as u16) < run_sh
+                            })
+                            .map(|(idx, &(_, a_ply, a_key, a_mv, _))| (idx, a_ply, a_key, a_mv));
+                        if let Some((idx, a_ply, a_key, a_mv)) = viol {
+                            let actual_sh = (cur_len - (a_ply + 1)) as u16;
+                            and_rewinds += 1;
+                            penalized_ev
+                                .entry((a_key, a_mv))
+                                .and_modify(|v| *v = (*v).min(actual_sh))
+                                .or_insert(actual_sh);
+                            while or_hist.last().is_some_and(|x| x.1 > a_ply) {
+                                let (_, _, p_or, p_and, _) = or_hist.pop().unwrap();
+                                seen.remove(&p_or);
+                                seen_and.remove(&p_and);
+                            }
+                            let a_pos = and_hist[idx].0.clone();
+                            and_hist.truncate(idx);
+                            forbidden.retain(|&(f_ply, _, _, _)| f_ply < a_ply);
+                            dead_or.retain(|_, dep| *dep < a_ply);
+                            pv.truncate(a_ply);
+                            pos = a_pos;
                             continue;
                         }
                     }
                     break;
                 }
-                let mv = list[0].head_move();
-                let next_pos = pos.move_forward(mv);
-                let and_key = (next_pos.zkey(), next_pos.mkey(root_tn));
-                seen.insert(key);
-                seen_and.insert(and_key);
-                or_hist.push((pos, ply, key, and_key, mv));
-                pv.push(mv);
-                pos = next_pos;
-            } else {
-                // AND node
-                let (mut list, _, _) = pos.generate_evasion(&mut self.tbase);
-                if list.is_empty() {
-                    break;
-                }
+                let and_full_key = (pos.zkey(), pos.mkey(root_tn), pos.mkey(def_tn));
                 let mut i = 0;
-                let mut hits_cycle = false;
+                let mut cycle_dep: Option<usize> = None;
                 while i < list.len() {
                     let child_ks = pos.key_forward_item(&list[i]);
-                    if seen.contains(&(child_ks.zkey, child_ks.mkey_for(root_tn))) {
-                        hits_cycle = true;
+                    if let Some(&anc_ply) = seen.get(&(child_ks.zkey, child_ks.mkey_for(root_tn))) {
+                        cycle_dep = Some(anc_ply);
                         break;
                     }
                     self.tbase
@@ -4433,13 +4713,17 @@ impl Solver {
                     }
                     i += 1;
                 }
-                if hits_cycle {
-                    if backtracks < 2048 {
+                if let Some(anc_ply) = cycle_dep {
+                    if backtracks < 65536 {
                         if let Some((p_pos, p_len, p_or, p_and, bad_mv)) = or_hist.pop() {
                             backtracks += 1;
                             seen.remove(&p_or);
                             seen_and.remove(&p_and);
-                            forbidden.insert((p_or, bad_mv));
+                            and_hist.retain(|x| x.1 < p_len);
+                            let c_dep = anc_ply.min(p_len);
+                            forbidden.retain(|&(f_ply, _, _, _)| f_ply <= p_len);
+                            forbidden.push((p_len, c_dep, p_or, bad_mv));
+                            dead_or.retain(|_, dep| *dep <= p_len);
                             pv.truncate(p_len);
                             pos = p_pos;
                             continue;
@@ -4447,7 +4731,30 @@ impl Solver {
                     }
                     break;
                 }
-                if list.iter().any(|it| it.tdata.pn != 0) && !list.iter().any(|it| it.tdata.dn == 0)
+                if is_trailing_futile {
+                    let mut dummy_h = DefaultHeuristic;
+                    let saved_nl = self.config.node_limit.take();
+                    let saved_tl = self.config.time_limit_secs.take();
+                    let saved_susp = self.suspend;
+                    let saved_err = self.error;
+                    self.suspend = false;
+                    self.error = false;
+                    self.mt_stack.clear();
+                    self.simple_dag.clear();
+                    for item in &mut list {
+                        let child = pos.move_forward(item.head_move());
+                        self.config.node_limit = Some(self.nodes + 500_000);
+                        self.make_tree_simple_or(&child, item, 0, &mut dummy_h);
+                        self.suspend = false;
+                    }
+                    self.mt_stack.clear();
+                    self.simple_dag.clear();
+                    self.config.node_limit = saved_nl;
+                    self.config.time_limit_secs = saved_tl;
+                    self.suspend = saved_susp;
+                    self.error = saved_err;
+                } else if list.iter().any(|it| it.tdata.pn != 0)
+                    && !list.iter().any(|it| it.tdata.dn == 0)
                 {
                     let mut dummy_h = DefaultHeuristic;
                     let saved_nl = self.config.node_limit.take();
@@ -4460,7 +4767,7 @@ impl Solver {
                             let th = TData {
                                 pn: INFINATE - 1,
                                 dn: INFINATE - 1,
-                                sh: TSUME_MAX_DEPTH.saturating_sub(pos.count() + 1),
+                                sh: SIMPLE_MAX_DEPTH.saturating_sub(pos.count() + 1),
                             };
                             self.config.node_limit = Some(self.nodes + 500_000);
                             self.bn_search_or::<P, DefaultHeuristic, false>(
@@ -4479,14 +4786,69 @@ impl Solver {
                     self.config.time_limit_secs = saved_tl;
                     self.suspend = saved_susp;
                 }
-                sort_and(&mut list);
+                if !is_trailing_futile
+                    && !self.suspend
+                    && self.nodes.saturating_sub(pv_start_nodes) < 64_000_000
+                    && list.iter().all(|it| it.tdata.pn == 0)
+                    && list.iter().any(|it| {
+                        let cks = pos.key_forward_item(it);
+                        !it.inc() && !it.pr() && !expanded_or.contains(&(cks.zkey, cks.mkey_for(root_tn)))
+                    })
+                {
+                    let mut dummy_h = DefaultHeuristic;
+                    let saved_nl = self.config.node_limit.take();
+                    let saved_tl = self.config.time_limit_secs.take();
+                    let saved_err = self.error;
+                    let saved_force = self.mt_force_sh;
+                    let saved_in_pv = self.in_pv_extract;
+                    self.error = false;
+                    self.mt_force_sh = true;
+                    self.in_pv_extract = true;
+                    for item in &mut list {
+                        let cks = pos.key_forward_item(item);
+                        let ckey = (cks.zkey, cks.mkey_for(root_tn));
+                        if !item.inc() && !item.pr() && expanded_or.insert(ckey) {
+                            let child = pos.move_forward(item.head_move());
+                            self.config.node_limit = Some(self.nodes + 1_000_000);
+                            self.make_tree_or(&child, item, &mut dummy_h);
+                            if self.suspend {
+                                self.suspend = false;
+                                break;
+                            }
+                            if !self.error {
+                                item.set_pr(true);
+                            }
+                            self.error = false;
+                        }
+                    }
+                    self.config.node_limit = saved_nl;
+                    self.config.time_limit_secs = saved_tl;
+                    self.in_pv_extract = saved_in_pv;
+                    self.mt_force_sh = saved_force;
+                    self.error = saved_err;
+                }
+                for item in &mut list {
+                    if let Some(&cap_sh) = penalized_ev.get(&(and_full_key, item.head_move())) {
+                        if cap_sh < item.tdata.sh {
+                            item.tdata.sh = cap_sh;
+                        }
+                    }
+                }
+                if is_trailing_futile {
+                    sort_and_simple(&mut list);
+                } else {
+                    sort_and_mt(&mut list);
+                }
                 if list.iter().any(|it| it.tdata.pn != 0) {
-                    if backtracks < 2048 {
+                    if backtracks < 65536 {
                         if let Some((p_pos, p_len, p_or, p_and, bad_mv)) = or_hist.pop() {
                             backtracks += 1;
                             seen.remove(&p_or);
                             seen_and.remove(&p_and);
-                            forbidden.insert((p_or, bad_mv));
+                            and_hist.retain(|x| x.1 < p_len);
+                            forbidden.retain(|&(f_ply, _, _, _)| f_ply <= p_len);
+                            forbidden.push((p_len, 0, p_or, bad_mv));
+                            dead_or.retain(|_, dep| *dep <= p_len);
                             pv.truncate(p_len);
                             pos = p_pos;
                             continue;
@@ -4495,9 +4857,18 @@ impl Solver {
                     break;
                 }
                 let mv = list[0].head_move();
+                if list.len() >= 2 && !list[0].inc() && !list[1].inc() {
+                    and_hist.push((pos.clone(), ply, and_full_key, mv, list[1].tdata.sh));
+                }
                 pv.push(mv);
                 pos = pos.move_forward(mv);
             }
+        }
+
+        if (pv.is_empty() || pv.len() % 2 == 0 || pv.len() < best_valid_pv.len())
+            && !best_valid_pv.is_empty()
+        {
+            return best_valid_pv;
         }
 
         // Only after an odd-length PV is the defender to move; generating evasions for an
@@ -4522,19 +4893,6 @@ impl Solver {
             }
         }
 
-        if pv.is_empty()
-            || pv.len() % 2 == 0
-            || !pos.generate_evasion_simple(&mut self.tbase).is_empty()
-        {
-            let saved_nl = self.config.node_limit.take();
-            let saved_tl = self.config.time_limit_secs.take();
-            let recovered = self.extract_pv_simple(root);
-            self.config.node_limit = saved_nl;
-            self.config.time_limit_secs = saved_tl;
-            if !recovered.is_empty() && recovered.len() % 2 == 1 {
-                return recovered;
-            }
-        }
         pv
     }
 
@@ -5550,7 +5908,7 @@ impl Solver {
         let mut pv = Vec::new();
         let mut seen = HashSet::new();
         let mut seen_and = HashSet::new();
-        let mut forbidden: HashSet<((u64, MKey), Move)> = HashSet::new();
+        let mut forbidden: Vec<(usize, (u64, MKey), Move)> = Vec::new();
         let mut or_hist: Vec<(P, usize, (u64, MKey), (u64, MKey), Move)> = Vec::new();
         let mut backtracks: usize = 0;
         let mut pos = root.clone();
@@ -5567,7 +5925,8 @@ impl Solver {
                             backtracks += 1;
                             seen.remove(&p_or);
                             seen_and.remove(&p_and);
-                            forbidden.insert((p_or, bad_mv));
+                            forbidden.retain(|&(dep, _, _)| dep <= p_len);
+                            forbidden.push((p_len, p_or, bad_mv));
                             pv.truncate(p_len);
                             pos = p_pos;
                             continue;
@@ -5580,7 +5939,9 @@ impl Solver {
                     let child_ks = pos.key_forward_item(item);
                     self.tbase.make_tree_lookup(&child_ks, item, root_tn);
                     if seen_and.contains(&(child_ks.zkey, child_ks.mkey_for(root_tn)))
-                        || forbidden.contains(&(key, item.head_move()))
+                        || forbidden
+                            .iter()
+                            .any(|&(_, fk, fm)| fk == key && fm == item.head_move())
                     {
                         item.set_cu(true);
                     }
@@ -5635,7 +5996,8 @@ impl Solver {
                             backtracks += 1;
                             seen.remove(&p_or);
                             seen_and.remove(&p_and);
-                            forbidden.insert((p_or, bad_mv));
+                            forbidden.retain(|&(dep, _, _)| dep <= p_len);
+                            forbidden.push((p_len, p_or, bad_mv));
                             pv.truncate(p_len);
                             pos = p_pos;
                             continue;
@@ -5676,7 +6038,8 @@ impl Solver {
                             backtracks += 1;
                             seen.remove(&p_or);
                             seen_and.remove(&p_and);
-                            forbidden.insert((p_or, bad_mv));
+                            forbidden.retain(|&(dep, _, _)| dep <= p_len);
+                            forbidden.push((p_len, p_or, bad_mv));
                             pv.truncate(p_len);
                             pos = p_pos;
                             continue;
@@ -5711,7 +6074,8 @@ impl Solver {
                             backtracks += 1;
                             seen.remove(&p_or);
                             seen_and.remove(&p_and);
-                            forbidden.insert((p_or, bad_mv));
+                            forbidden.retain(|&(dep, _, _)| dep <= p_len);
+                            forbidden.push((p_len, p_or, bad_mv));
                             pv.truncate(p_len);
                             pos = p_pos;
                             continue;

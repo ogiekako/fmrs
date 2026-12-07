@@ -829,6 +829,60 @@ impl FmrsPos {
         false
     }
 
+    fn is_immediate_recapture_mate_square(&self, dest: usize) -> bool {
+        let dest_sq = sq_to_fmrs(dest);
+        let occ = self.pos.occupied_bb();
+
+        let black_bb = self.pos.color_bb(Color::BLACK);
+        let mut candidates = (king_power(dest_sq) & black_bb)
+            | (knight_power(Color::WHITE, dest_sq) & self.pos.bitboard(Color::BLACK, Kind::Knight));
+        candidates |= lance_reachable(occ, Color::WHITE, dest_sq)
+            & self.pos.bitboard(Color::BLACK, Kind::Lance);
+        candidates |= bishop_reachable(occ, dest_sq) & (self.pos.bishopish() & black_bb);
+        candidates |= rook_reachable(occ, dest_sq) & (self.pos.rookish() & black_bb);
+
+        for src_sq in candidates {
+            let src_kind = self.pos.must_get_kind(src_sq);
+            if src_kind == Kind::King || !power(Color::WHITE, dest_sq, src_kind).contains(src_sq) {
+                continue;
+            }
+            let can_prom = src_kind.promote().is_some() && (src_sq.row() < 3 || dest_sq.row() < 3);
+            let must_prom = match src_kind {
+                Kind::Pawn | Kind::Lance => dest_sq.row() == 0,
+                Kind::Knight => dest_sq.row() <= 1,
+                _ => false,
+            };
+            let try_proms: &[bool] = if must_prom {
+                &[true]
+            } else if can_prom {
+                &[true, false]
+            } else {
+                &[false]
+            };
+            for &promote in try_proms {
+                let mut test_pos = self.pos.clone();
+                test_pos.set_turn(Color::BLACK);
+                test_pos.do_move(&Movement::move_with_opt_hints(
+                    src_sq,
+                    Some(src_kind),
+                    dest_sq,
+                    promote,
+                    None,
+                ));
+                if self.black_ou != NO_SQ && attacker(&test_pos, Color::BLACK, true).is_some() {
+                    continue;
+                }
+                let Some(atk) = attacker(&test_pos, Color::WHITE, false) else {
+                    continue;
+                };
+                if crate::futsuu::futsuu_kernel::is_checkmate_pos(&test_pos, atk) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     #[inline]
     fn test_drop_1ply_mate(&self, dest_sq: Square, kind: Kind, ktype: u8) -> Option<OnePlyMate> {
         let test_pos = self.pos.after_black_drop_for_white(dest_sq, kind);
@@ -1483,8 +1537,19 @@ impl PositionBackend for FmrsPos {
                     let d = mv.dest();
                     if cur_dest != Some(d) {
                         cur_dest = Some(d);
-                        cur_futile =
-                            !self.self_effect_contains(d) && self.is_futile_drop_square(d, oracle);
+                        cur_futile = (!self.self_effect_contains(d)
+                            && self.is_futile_drop_square(d, oracle))
+                            || (DISTANCE[ou][atk_sq] == 2
+                                && inter_moves.is_empty()
+                                && !has_attack_on_masked(
+                                    &self.pos,
+                                    self.pos.turn(),
+                                    self.pos.color_bb(self.pos.turn()),
+                                    self.pos.occupied_bb(),
+                                    sq_to_fmrs(d),
+                                    true,
+                                )
+                                && self.is_immediate_recapture_mate_square(d));
                         if cur_futile {
                             invalid_drops = true;
                         }

@@ -21,8 +21,9 @@ use crate::futsuu::ni_cache::{
 use crate::futsuu::proof::{
     and_sort_key, disproof_koma, disproof_koma_and, disproof_koma_or, or_sort_key, proof_koma,
     proof_koma_and, proof_koma_and_simple, proof_koma_or, proof_koma_or_simple, reorder_first_and,
-    reorder_first_and_simple, reorder_first_or, reorder_first_or_simple, sort_and, sort_and_simple,
-    sort_or, sort_or_simple,
+    reorder_first_and_mt, reorder_first_and_simple, reorder_first_or, reorder_first_or_mt,
+    reorder_first_or_simple, sort_and, sort_and_mt, sort_and_simple, sort_or, sort_or_mt,
+    sort_or_pv, sort_or_simple,
 };
 use crate::futsuu::shared_tbase::{LocalTerminalEntry, SharedTBase, LOCAL_TT_SIZE};
 use crate::futsuu::solver::{
@@ -4543,9 +4544,12 @@ struct PostTreeBuilder<'a, H, F> {
     start: Instant,
     symmetry: bool,
     nodes: u64,
+    last_limit_check: u64,
     suspend: bool,
     error: bool,
     redundant: bool,
+    mt_force_sh: bool,
+    in_pv_extract: bool,
     skip_sh_capped_probes: bool,
     add_thpn: u32,
     mt_stack: &'a mut std::collections::HashMap<(u64, MKey), u16>,
@@ -4581,20 +4585,21 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                 return;
             }
         }
-        if let Some(secs) = self.config.time_limit_secs {
-            if (self.nodes & 4095) == 0 && self.start.elapsed().as_secs_f64() >= secs {
-                self.suspend = true;
-                return;
+        if self.nodes.saturating_sub(self.last_limit_check) >= 4096 {
+            self.last_limit_check = self.nodes;
+            if let Some(secs) = self.config.time_limit_secs {
+                if self.start.elapsed().as_secs_f64() >= secs {
+                    self.suspend = true;
+                    return;
+                }
             }
-        }
-        if (self.nodes & 4095) == 0 {
             if let Some(flag) = &self.external_abort {
                 if flag.load(Ordering::Relaxed) {
                     self.suspend = true;
                     return;
                 }
             }
-            if (self.nodes & 65535) == 0 {
+            if (self.nodes & 65535) < 4096 {
                 if let Some(cb) = &self.progress_cb {
                     cb(self.nodes);
                 }
@@ -5133,7 +5138,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                                         }
                                         ei += 1;
                                     }
-                                    sort_and(&mut ev_list);
+                                    sort_and_mt(&mut ev_list);
 
                                     let ev_th = TData {
                                         pn: INFINATE - 1,
@@ -5152,7 +5157,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                                         {
                                             break;
                                         }
-                                        reorder_first_and(&mut ev_list);
+                                        reorder_first_and_mt(&mut ev_list);
                                     }
 
                                     for ev_item in ev_list.iter().rev() {
@@ -5246,16 +5251,19 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
             if self.error || self.suspend {
                 break;
             }
+            self.mt_force_sh = pass == 0;
             self.skip_sh_capped_probes = warmed && pass == 0 && !self.tbase.any_gc();
             self.tbase.clear_protect();
             if !mvlist.inc() {
                 let mut list = self.acquire_list();
                 self.make_tree_or_inner(root, mvlist, &mut list);
                 self.release_list(list);
-            } else {
+            }
+            if mvlist.inc() {
                 self.redundant = true;
             }
             self.skip_sh_capped_probes = false;
+            self.mt_force_sh = false;
         }
     }
 
@@ -5312,7 +5320,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
         if min_proven_sh < th_probe_sh {
             th_probe_sh = min_proven_sh;
         }
-        if min_proven_sh > 0 && !to_probe.is_empty() && !self.suspend {
+        if !self.in_pv_extract && min_proven_sh > 0 && !to_probe.is_empty() && !self.suspend {
             let thdata = TData {
                 pn: th_probe_pn,
                 dn: INFINATE - 1,
@@ -5348,7 +5356,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
             }
         }
 
-        sort_or(list);
+        sort_or_mt(list);
 
         if list[0].tdata.pn != 0 && !self.suspend && list[0].tdata.pn < INFINATE - 1 {
             let mut or_item = MvItem::empty_root();
@@ -5362,7 +5370,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                 let child_ks = pos.key_forward_item(item);
                 self.tbase.make_tree_lookup(&child_ks, item, tn);
             }
-            sort_or(list);
+            sort_or_mt(list);
         }
 
         while list[0].tdata.pn != 0 && !self.suspend {
@@ -5385,7 +5393,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
             if self.suspend {
                 return;
             }
-            reorder_first_or(list);
+            reorder_first_or_mt(list);
         }
         if self.suspend {
             return;
@@ -5405,10 +5413,11 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
             if self.suspend {
                 return;
             }
-            sort_or(list);
+            sort_or_mt(list);
         }
 
         if list[0].cu() {
+            mvlist.set_cu(true);
             return;
         }
 
@@ -5421,7 +5430,11 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                 return;
             }
             list[0].set_pr(true);
-            reorder_first_or(list);
+            reorder_first_or_mt(list);
+            if list[0].cu() {
+                mvlist.set_cu(true);
+                return;
+            }
         }
         if self.suspend || self.error {
             return;
@@ -5437,7 +5450,8 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
             disproof_koma_or(pos, mvlist, list);
         }
         let ks = pos.key_state();
-        self.tbase.make_tree_update(&ks, mvlist, tn);
+        self.tbase
+            .make_tree_update_pass(&ks, mvlist, tn, self.mt_force_sh);
     }
 
     fn make_tree_and_inner<P: PositionBackend>(
@@ -5464,7 +5478,8 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
         if list.is_empty() {
             tsumi_proof(pos, mvlist, proof_flag);
             let ks = pos.key_state();
-            self.tbase.make_tree_update(&ks, mvlist, tn);
+            self.tbase
+                .make_tree_update_pass(&ks, mvlist, tn, self.mt_force_sh);
             return;
         }
 
@@ -5484,7 +5499,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
             i += 1;
         }
 
-        sort_and(list);
+        sort_and_mt(list);
 
         let thdata = TData {
             pn: INFINATE - 1,
@@ -5501,7 +5516,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                 self.error = true;
                 return;
             }
-            reorder_first_and(list);
+            reorder_first_and_mt(list);
         }
         if self.suspend {
             return;
@@ -5520,7 +5535,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                 }
             }
         }
-        sort_and(list);
+        sort_and_mt(list);
         self.tbase.clear_current_token(current);
         if self.suspend || self.error {
             return;
@@ -5529,7 +5544,8 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
         if invalid_flag && list[0].tdata.pn == 0 && list[0].inc() {
             tsumi_proof(pos, mvlist, proof_flag);
             let ks = pos.key_state();
-            self.tbase.make_tree_update(&ks, mvlist, tn);
+            self.tbase
+                .make_tree_update_pass(&ks, mvlist, tn, self.mt_force_sh);
             return;
         }
 
@@ -5554,7 +5570,8 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
             }
         }
         let ks = pos.key_state();
-        self.tbase.make_tree_update(&ks, mvlist, tn);
+        self.tbase
+            .make_tree_update_pass(&ks, mvlist, tn, self.mt_force_sh);
     }
 
     fn bns_plus_or_inner<P: PositionBackend>(
@@ -5711,7 +5728,8 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
         if list.is_empty() {
             tsumi_proof(pos, mvlist, proof_flag);
             let ks = pos.key_state();
-            self.tbase.make_tree_update(&ks, mvlist, tn);
+            self.tbase
+                .make_tree_update_pass(&ks, mvlist, tn, self.mt_force_sh);
             return;
         }
 
@@ -6793,26 +6811,83 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
         H: SearchHeuristic<P> + Clone + Send + Sync,
         F: Fn(usize) -> H + Sync,
     {
+        let mut expanded_or: HashSet<(u64, MKey)> = HashSet::new();
+        for &ghi_node_cap in &[65_536u64, 524_288] {
+            if self.config.node_limit.is_some_and(|nl| self.nodes >= nl) && ghi_node_cap > 0 {
+                break;
+            }
+            let pv = self.extract_pv_inner(root, ghi_node_cap, &mut expanded_or);
+            if !pv.is_empty() && pv.len() % 2 == 1 {
+                let mut end_pos = root.clone();
+                for &mv in &pv {
+                    end_pos = end_pos.move_forward(mv);
+                }
+                let mut rem = Vec::with_capacity(8);
+                end_pos.generate_evasion_simple_fast(&mut rem);
+                if rem.is_empty() {
+                    return pv;
+                }
+            }
+        }
+        if !self.config.node_limit.is_some_and(|nl| self.nodes >= nl) {
+            let saved_susp = self.suspend;
+            self.suspend = false;
+            let recovered = self.extract_pv_simple(root);
+            if !self.config.node_limit.is_some_and(|nl| self.nodes >= nl) {
+                self.suspend = saved_susp;
+            }
+            if !recovered.is_empty() && recovered.len() % 2 == 1 {
+                return recovered;
+            }
+        }
+        Vec::new()
+    }
+
+    fn extract_pv_inner<P: PositionBackend>(
+        &mut self,
+        root: &P,
+        ghi_max_node_cap: u64,
+        expanded_or: &mut HashSet<(u64, MKey)>,
+    ) -> Vec<Move>
+    where
+        H: SearchHeuristic<P> + Clone + Send + Sync,
+        F: Fn(usize) -> H + Sync,
+    {
         let mut pv = Vec::new();
-        let mut seen = HashSet::new();
-        let mut seen_and = HashSet::new();
-        let mut forbidden: HashSet<((u64, MKey), Move)> = HashSet::new();
+        let mut seen: std::collections::HashMap<(u64, MKey), usize> =
+            std::collections::HashMap::new();
+        let mut seen_and: std::collections::HashMap<(u64, MKey), usize> =
+            std::collections::HashMap::new();
+        let mut forbidden: Vec<(usize, usize, (u64, MKey), Move)> = Vec::new();
+        let mut dead_or: std::collections::HashMap<(u64, MKey), usize> =
+            std::collections::HashMap::new();
         let mut or_hist: Vec<(P, usize, (u64, MKey), (u64, MKey), Move)> = Vec::new();
+        let mut and_hist: Vec<(P, usize, (u64, MKey, MKey), Move, u16)> = Vec::new();
+        let mut penalized_ev: std::collections::HashMap<((u64, MKey, MKey), Move), u16> =
+            std::collections::HashMap::new();
+        let mut and_rewinds: usize = 0;
+        let mut best_valid_pv: Vec<Move> = Vec::new();
+        let pv_start_nodes = self.nodes;
         let mut backtracks: usize = 0;
         let mut pos = root.clone();
         let root_tn = root.turn();
+        let def_tn = root_tn.flip();
 
-        while pv.len() < (TSUME_MAX_DEPTH as usize) {
+        while pv.len() < (SIMPLE_MAX_DEPTH as usize) {
             let ply = pv.len();
             let key = (pos.zkey(), pos.mkey(root_tn));
             if ply % 2 == 0 {
-                if seen.contains(&key) {
-                    if backtracks < 2048 {
+                if let Some(&anc_ply) = seen.get(&key).or_else(|| dead_or.get(&key)) {
+                    if backtracks < 65536 {
                         if let Some((p_pos, p_len, p_or, p_and, bad_mv)) = or_hist.pop() {
                             backtracks += 1;
                             seen.remove(&p_or);
                             seen_and.remove(&p_and);
-                            forbidden.insert((p_or, bad_mv));
+                            and_hist.retain(|x| x.1 < p_len);
+                            let c_dep = anc_ply.min(p_len);
+                            forbidden.retain(|&(f_ply, _, _, _)| f_ply <= p_len);
+                            forbidden.push((p_len, c_dep, p_or, bad_mv));
+                            dead_or.retain(|_, dep| *dep <= p_len);
                             pv.truncate(p_len);
                             pos = p_pos;
                             continue;
@@ -6823,12 +6898,16 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                 let mut list = Vec::with_capacity(32);
                 pos.generate_check_fast(&mut list);
                 if list.is_empty() {
-                    if backtracks < 2048 {
+                    dead_or.insert(key, 0);
+                    if backtracks < 65536 {
                         if let Some((p_pos, p_len, p_or, p_and, bad_mv)) = or_hist.pop() {
                             backtracks += 1;
                             seen.remove(&p_or);
                             seen_and.remove(&p_and);
-                            forbidden.insert((p_or, bad_mv));
+                            and_hist.retain(|x| x.1 < p_len);
+                            forbidden.retain(|&(f_ply, _, _, _)| f_ply <= p_len);
+                            forbidden.push((p_len, 0, p_or, bad_mv));
+                            dead_or.retain(|_, dep| *dep <= p_len);
                             pv.truncate(p_len);
                             pos = p_pos;
                             continue;
@@ -6836,22 +6915,38 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                     }
                     break;
                 }
+                let mut has_any_proven_child = false;
+                let mut node_conflict: usize = 0;
                 for item in &mut list {
                     let child_ks = pos.key_forward_item(item);
                     self.tbase.make_tree_lookup(&child_ks, item, root_tn);
-                    if seen_and.contains(&(child_ks.zkey, child_ks.mkey_for(root_tn)))
-                        || forbidden.contains(&(key, item.head_move()))
+                    if item.tdata.pn == 0 {
+                        has_any_proven_child = true;
+                    }
+                    if let Some(&(_, c_dep, _, _)) = forbidden
+                        .iter()
+                        .find(|&&(_, _, fk, fm)| fk == key && fm == item.head_move())
                     {
+                        node_conflict = node_conflict.max(c_dep);
+                        item.set_cu(true);
+                        item.tdata.pn = INFINATE;
+                    } else if let Some(&and_dep) =
+                        seen_and.get(&(child_ks.zkey, child_ks.mkey_for(root_tn)))
+                    {
+                        node_conflict = node_conflict.max(and_dep);
                         item.set_cu(true);
                     }
                 }
-                sort_or(&mut list);
+                sort_or_pv(&mut list);
                 if list[0].tdata.pn != 0 || list[0].cu() {
                     let mut mate_mv = pos.find_1ply_mate().map(|m1| m1.mv);
                     if mate_mv.is_none() {
                         let mut ev = Vec::with_capacity(8);
                         for item in &list {
-                            if forbidden.contains(&(key, item.head_move())) {
+                            if forbidden
+                                .iter()
+                                .any(|&(_, _, fk, fm)| fk == key && fm == item.head_move())
+                            {
                                 continue;
                             }
                             let child = pos.move_forward(item.head_move());
@@ -6864,18 +6959,34 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                         }
                     }
                     if let Some(mv) = mate_mv {
-                        pv.push(mv);
-                        pos = pos.move_forward(mv);
-                        break;
+                        let next_pos = pos.move_forward(mv);
+                        let and_key = (next_pos.zkey(), next_pos.mkey(root_tn));
+                        if !seen_and.contains_key(&and_key) {
+                            seen.insert(key, ply);
+                            seen_and.insert(and_key, ply + 1);
+                            or_hist.push((pos, ply, key, and_key, mv));
+                            pv.push(mv);
+                            pos = next_pos;
+                            continue;
+                        }
                     }
-                    // Only probe children when TBase has NO proven child at all (e.g. closed via
-                    // SharedNiCache). If a proven child existed and was merely forbidden/cycled,
-                    // backtrack immediately without wasting millions of nodes on disproven checks.
-                    let has_any_proven_child = list.iter().any(|it| it.tdata.pn == 0);
-                    if !has_any_proven_child {
+                    let ghi_here = ghi_max_node_cap > 0;
+                    if (!has_any_proven_child || ghi_here)
+                        && !self.config.node_limit.is_some_and(|nl| self.nodes >= nl)
+                    {
                         let saved_susp = self.suspend;
                         self.suspend = false;
-                        'probe_or: for cap_pn in [4u32, 16, 64, 256, 1024, INFINATE - 1] {
+                        'probe_or: for &(cap_pn, node_cap) in &[
+                            (4u32, 1_024u64),
+                            (16, 4_096),
+                            (64, 16_384),
+                            (256, 65_536),
+                            (2048, 262_144),
+                            (INFINATE - 1, 524_288),
+                        ] {
+                            if ghi_here && has_any_proven_child && node_cap > ghi_max_node_cap {
+                                break;
+                            }
                             let th = TData {
                                 pn: cap_pn,
                                 dn: INFINATE - 1,
@@ -6888,23 +6999,56 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                                     && item.tdata.pn < cap_pn
                                 {
                                     let child = pos.move_forward(item.head_move());
-                                    self.probe_and::<P, false>(&child, th, item);
-                                    if item.tdata.pn == 0 || self.suspend {
+                                    if ghi_here && has_any_proven_child {
+                                        self.probe_and_bounded::<P, false>(
+                                            &child, th, item, node_cap,
+                                        );
+                                    } else {
+                                        self.probe_and::<P, false>(&child, th, item);
+                                    }
+                                    if item.tdata.pn == 0 {
+                                        if ghi_here && !item.inc() && !item.pr() {
+                                            let saved_err = self.error;
+                                            let saved_force = self.mt_force_sh;
+                                            let saved_in_pv = self.in_pv_extract;
+                                            self.error = false;
+                                            self.mt_force_sh = true;
+                                            self.in_pv_extract = true;
+                                            let mut sub = self.acquire_list();
+                                            self.make_tree_and_inner(&child, item, &mut sub);
+                                            self.release_list(sub);
+                                            if !self.suspend && !self.error {
+                                                item.set_pr(true);
+                                            }
+                                            self.in_pv_extract = saved_in_pv;
+                                            self.mt_force_sh = saved_force;
+                                            self.error = saved_err;
+                                        }
+                                        break 'probe_or;
+                                    }
+                                    if self.suspend {
                                         break 'probe_or;
                                     }
                                 }
                             }
                         }
-                        self.suspend = saved_susp;
-                        sort_or(&mut list);
+                        if !self.config.node_limit.is_some_and(|nl| self.nodes >= nl) {
+                            self.suspend = saved_susp;
+                        }
+                        sort_or_pv(&mut list);
                     }
                     if list[0].tdata.pn != 0 || list[0].cu() {
-                        if backtracks < 2048 {
+                        dead_or.insert(key, node_conflict);
+                        if backtracks < 65536 {
                             if let Some((p_pos, p_len, p_or, p_and, bad_mv)) = or_hist.pop() {
                                 backtracks += 1;
                                 seen.remove(&p_or);
                                 seen_and.remove(&p_and);
-                                forbidden.insert((p_or, bad_mv));
+                                and_hist.retain(|x| x.1 < p_len);
+                                let c_dep = node_conflict.min(p_len);
+                                forbidden.retain(|&(f_ply, _, _, _)| f_ply <= p_len);
+                                forbidden.push((p_len, c_dep, p_or, bad_mv));
+                                dead_or.retain(|_, dep| *dep <= p_len);
                                 pv.truncate(p_len);
                                 pos = p_pos;
                                 continue;
@@ -6916,31 +7060,147 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                 let mv = list[0].head_move();
                 let next_pos = pos.move_forward(mv);
                 let and_key = (next_pos.zkey(), next_pos.mkey(root_tn));
-                seen.insert(key);
-                seen_and.insert(and_key);
+                seen.insert(key, ply);
+                seen_and.insert(and_key, ply + 1);
                 or_hist.push((pos, ply, key, and_key, mv));
                 pv.push(mv);
                 pos = next_pos;
             } else {
                 let mut list = Vec::with_capacity(16);
-                let mut oracle = WorkerOracle {
-                    tbase: self.tbase,
-                    local_tt: self.probe_raw.as_mut().map(|r| &mut *r.local_tt),
-                    hs_depth: 0,
-                };
-                let _ = pos.generate_evasion_with(&mut oracle, &mut list);
+                {
+                    let mut oracle = WorkerOracle {
+                        tbase: self.tbase,
+                        local_tt: self.probe_raw.as_mut().map(|r| &mut *r.local_tt),
+                        hs_depth: 0,
+                    };
+                    pos.generate_evasion_with(&mut oracle, &mut list);
+                }
+                let mut is_trailing_futile = false;
                 if list.is_empty() {
+                    pos.generate_evasion_simple_fast(&mut list);
+                    is_trailing_futile = !list.is_empty();
+                } else if !pos.mkey(def_tn).is_empty() {
+                    let all_short = list.iter().all(|it| {
+                        it.all_moves().into_iter().all(|emv| {
+                            let mut tmp = MvItem::single_with_hints(emv, it.src_koma, it.cap_koma);
+                            let cks = pos.key_forward_item(&tmp);
+                            self.tbase.make_tree_lookup(&cks, &mut tmp, root_tn);
+                            tmp.tdata.sh <= 2 && tmp.tdata.dn != 0
+                        })
+                    });
+                    if all_short {
+                        list.clear();
+                        pos.generate_evasion_simple_fast(&mut list);
+                        is_trailing_futile = !list.is_empty();
+                    }
+                }
+                if is_trailing_futile {
+                    let mut si = 0;
+                    while si < list.len() {
+                        if let Some(t) = list[si].take_tail() {
+                            list.insert(si + 1, split_tail_item(&pos, t));
+                        }
+                        si += 1;
+                    }
+                    let saved_susp = self.suspend;
+                    let saved_err = self.error;
+                    self.suspend = false;
+                    self.error = false;
+                    self.mt_stack.clear();
+                    self.simple_dag.clear();
+                    let mut best_tail: Option<(Move, Vec<Move>)> = None;
+                    for item in &mut list {
+                        let ev_mv = item.head_move();
+                        let child = pos.move_forward(ev_mv);
+                        if seen.contains_key(&(child.zkey(), child.mkey(root_tn))) {
+                            continue;
+                        }
+                        let mut sub = self.acquire_list();
+                        self.make_tree_simple_or_inner(&child, item, &mut sub, 0);
+                        self.release_list(sub);
+                        let sub_pv = self.extract_pv_from_simple_dag(&child, item.tdata.sh);
+                        if !sub_pv.is_empty() && sub_pv.len() % 2 == 1 {
+                            if best_tail.as_ref().is_none_or(|b| sub_pv.len() > b.1.len()) {
+                                best_tail = Some((ev_mv, sub_pv));
+                            }
+                        }
+                    }
+                    self.mt_stack.clear();
+                    self.simple_dag.clear();
+                    self.suspend = saved_susp;
+                    self.error = saved_err;
+                    if let Some((ev_mv, sub_pv)) = best_tail {
+                        let mut end_p = pos.move_forward(ev_mv);
+                        let mut cyc = false;
+                        for (ti, &tmv) in sub_pv.iter().enumerate() {
+                            end_p = end_p.move_forward(tmv);
+                            if ti % 2 == 1
+                                && seen.contains_key(&(end_p.zkey(), end_p.mkey(root_tn)))
+                            {
+                                cyc = true;
+                                break;
+                            }
+                        }
+                        let mut rem_after = Vec::with_capacity(4);
+                        if !cyc {
+                            end_p.generate_evasion_simple_fast(&mut rem_after);
+                        }
+                        if !cyc && rem_after.is_empty() {
+                            pv.push(ev_mv);
+                            pv.extend_from_slice(&sub_pv);
+                            pos = end_p;
+                            list.clear();
+                            is_trailing_futile = false;
+                        }
+                    }
+                }
+                if list.is_empty() {
+                    if pv.len() > best_valid_pv.len() {
+                        best_valid_pv = pv.clone();
+                    }
+                    if and_rewinds < 256 {
+                        let cur_len = pv.len();
+                        let viol = and_hist
+                            .iter()
+                            .enumerate()
+                            .rev()
+                            .find(|&(_, &(_, a_ply, _, _, run_sh))| {
+                                ((cur_len - (a_ply + 1)) as u16) < run_sh
+                            })
+                            .map(|(idx, &(_, a_ply, a_key, a_mv, _))| (idx, a_ply, a_key, a_mv));
+                        if let Some((idx, a_ply, a_key, a_mv)) = viol {
+                            let actual_sh = (cur_len - (a_ply + 1)) as u16;
+                            and_rewinds += 1;
+                            penalized_ev
+                                .entry((a_key, a_mv))
+                                .and_modify(|v| *v = (*v).min(actual_sh))
+                                .or_insert(actual_sh);
+                            while or_hist.last().is_some_and(|x| x.1 > a_ply) {
+                                let (_, _, p_or, p_and, _) = or_hist.pop().unwrap();
+                                seen.remove(&p_or);
+                                seen_and.remove(&p_and);
+                            }
+                            let a_pos = and_hist[idx].0.clone();
+                            and_hist.truncate(idx);
+                            forbidden.retain(|&(f_ply, _, _, _)| f_ply < a_ply);
+                            dead_or.retain(|_, dep| *dep < a_ply);
+                            pv.truncate(a_ply);
+                            pos = a_pos;
+                            continue;
+                        }
+                    }
                     break;
                 }
+                let and_full_key = (pos.zkey(), pos.mkey(root_tn), pos.mkey(def_tn));
                 // If any legal defender evasion returns to an already-visited OR position
                 // on the current path, the preceding attacker check allows a perpetual-check
                 // loop, so treat that check as invalid on this path and backtrack.
                 let mut i = 0;
-                let mut hits_cycle = false;
+                let mut cycle_dep: Option<usize> = None;
                 while i < list.len() {
                     let child_ks = pos.key_forward_item(&list[i]);
-                    if seen.contains(&(child_ks.zkey, child_ks.mkey_for(root_tn))) {
-                        hits_cycle = true;
+                    if let Some(&anc_ply) = seen.get(&(child_ks.zkey, child_ks.mkey_for(root_tn))) {
+                        cycle_dep = Some(anc_ply);
                         break;
                     }
                     self.tbase
@@ -6950,13 +7210,17 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                     }
                     i += 1;
                 }
-                if hits_cycle {
-                    if backtracks < 2048 {
+                if let Some(anc_ply) = cycle_dep {
+                    if backtracks < 65536 {
                         if let Some((p_pos, p_len, p_or, p_and, bad_mv)) = or_hist.pop() {
                             backtracks += 1;
                             seen.remove(&p_or);
                             seen_and.remove(&p_and);
-                            forbidden.insert((p_or, bad_mv));
+                            and_hist.retain(|x| x.1 < p_len);
+                            let c_dep = anc_ply.min(p_len);
+                            forbidden.retain(|&(f_ply, _, _, _)| f_ply <= p_len);
+                            forbidden.push((p_len, c_dep, p_or, bad_mv));
+                            dead_or.retain(|_, dep| *dep <= p_len);
                             pv.truncate(p_len);
                             pos = p_pos;
                             continue;
@@ -6964,7 +7228,26 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                     }
                     break;
                 }
-                if list.iter().any(|it| it.tdata.pn != 0) && !list.iter().any(|it| it.tdata.dn == 0)
+                if is_trailing_futile {
+                    let saved_susp = self.suspend;
+                    let saved_err = self.error;
+                    self.suspend = false;
+                    self.error = false;
+                    self.mt_stack.clear();
+                    self.simple_dag.clear();
+                    for item in &mut list {
+                        let child = pos.move_forward(item.head_move());
+                        let mut sub = self.acquire_list();
+                        self.make_tree_simple_or_inner(&child, item, &mut sub, 0);
+                        self.release_list(sub);
+                    }
+                    self.mt_stack.clear();
+                    self.simple_dag.clear();
+                    self.suspend = saved_susp;
+                    self.error = saved_err;
+                } else if list.iter().any(|it| it.tdata.pn != 0)
+                    && !list.iter().any(|it| it.tdata.dn == 0)
+                    && !self.config.node_limit.is_some_and(|nl| self.nodes >= nl)
                 {
                     let saved_susp = self.suspend;
                     self.suspend = false;
@@ -6974,7 +7257,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                             let th = TData {
                                 pn: INFINATE - 1,
                                 dn: INFINATE - 1,
-                                sh: TSUME_MAX_DEPTH.saturating_sub(pos.count() + 1),
+                                sh: SIMPLE_MAX_DEPTH.saturating_sub(pos.count() + 1),
                             };
                             self.probe_or::<P, false>(&child, th, item);
                             if item.tdata.dn == 0 || self.suspend {
@@ -6982,16 +7265,69 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                             }
                         }
                     }
-                    self.suspend = saved_susp;
+                    if !self.config.node_limit.is_some_and(|nl| self.nodes >= nl) {
+                        self.suspend = saved_susp;
+                    }
                 }
-                sort_and(&mut list);
+                if !is_trailing_futile
+                    && !self.suspend
+                    && self.nodes.saturating_sub(pv_start_nodes) < 64_000_000
+                    && !self.config.node_limit.is_some_and(|nl| self.nodes >= nl)
+                    && list.iter().all(|it| it.tdata.pn == 0)
+                    && list.iter().any(|it| {
+                        let cks = pos.key_forward_item(it);
+                        !it.inc() && !it.pr() && !expanded_or.contains(&(cks.zkey, cks.mkey_for(root_tn)))
+                    })
+                {
+                    let saved_err = self.error;
+                    let saved_force = self.mt_force_sh;
+                    let saved_in_pv = self.in_pv_extract;
+                    self.error = false;
+                    self.mt_force_sh = true;
+                    self.in_pv_extract = true;
+                    for item in &mut list {
+                        let cks = pos.key_forward_item(item);
+                        let ckey = (cks.zkey, cks.mkey_for(root_tn));
+                        if !item.inc() && !item.pr() && expanded_or.insert(ckey) {
+                            let child = pos.move_forward(item.head_move());
+                            let mut sub = self.acquire_list();
+                            self.make_tree_or_inner(&child, item, &mut sub);
+                            self.release_list(sub);
+                            if self.suspend {
+                                break;
+                            }
+                            if !self.error {
+                                item.set_pr(true);
+                            }
+                            self.error = false;
+                        }
+                    }
+                    self.in_pv_extract = saved_in_pv;
+                    self.mt_force_sh = saved_force;
+                    self.error = saved_err;
+                }
+                for item in &mut list {
+                    if let Some(&cap_sh) = penalized_ev.get(&(and_full_key, item.head_move())) {
+                        if cap_sh < item.tdata.sh {
+                            item.tdata.sh = cap_sh;
+                        }
+                    }
+                }
+                if is_trailing_futile {
+                    sort_and_simple(&mut list);
+                } else {
+                    sort_and_mt(&mut list);
+                }
                 if list.iter().any(|it| it.tdata.pn != 0) {
-                    if backtracks < 2048 {
+                    if backtracks < 65536 {
                         if let Some((p_pos, p_len, p_or, p_and, bad_mv)) = or_hist.pop() {
                             backtracks += 1;
                             seen.remove(&p_or);
                             seen_and.remove(&p_and);
-                            forbidden.insert((p_or, bad_mv));
+                            and_hist.retain(|x| x.1 < p_len);
+                            forbidden.retain(|&(f_ply, _, _, _)| f_ply <= p_len);
+                            forbidden.push((p_len, 0, p_or, bad_mv));
+                            dead_or.retain(|_, dep| *dep <= p_len);
                             pv.truncate(p_len);
                             pos = p_pos;
                             continue;
@@ -7000,9 +7336,18 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                     break;
                 }
                 let mv = list[0].head_move();
+                if list.len() >= 2 && !list[0].inc() && !list[1].inc() {
+                    and_hist.push((pos.clone(), ply, and_full_key, mv, list[1].tdata.sh));
+                }
                 pv.push(mv);
                 pos = pos.move_forward(mv);
             }
+        }
+
+        if (pv.is_empty() || pv.len() % 2 == 0 || pv.len() < best_valid_pv.len())
+            && !best_valid_pv.is_empty()
+        {
+            return best_valid_pv;
         }
 
         let rem_ev = if !pv.is_empty() && pv.len() % 2 == 1 {
@@ -7020,27 +7365,20 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                 hs_depth: 0,
             };
             pos.generate_evasion_with(&mut oracle, &mut tsume_ev);
-            if tsume_ev.is_empty() {
+            if tsume_ev.is_empty() && !self.config.node_limit.is_some_and(|nl| self.nodes >= nl) {
                 let emv = rem_ev[0].head_move();
                 let next_or = pos.move_forward(emv);
                 let saved_susp = self.suspend;
                 self.suspend = false;
                 let tail = self.extract_pv_simple(&next_or);
-                self.suspend = saved_susp;
+                if !self.config.node_limit.is_some_and(|nl| self.nodes >= nl) {
+                    self.suspend = saved_susp;
+                }
                 if !tail.is_empty() && tail.len() % 2 == 1 {
                     pv.push(emv);
                     pv.extend(tail);
                     return pv;
                 }
-            }
-        }
-        if pv.is_empty() || pv.len() % 2 == 0 || !rem_ev.is_empty() {
-            let saved_susp = self.suspend;
-            self.suspend = false;
-            let recovered = self.extract_pv_simple(root);
-            self.suspend = saved_susp;
-            if !recovered.is_empty() && recovered.len() % 2 == 1 {
-                return recovered;
             }
         }
         pv
@@ -7054,7 +7392,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
         let mut pv = Vec::new();
         let mut seen = HashSet::new();
         let mut seen_and = HashSet::new();
-        let mut forbidden: HashSet<((u64, MKey), Move)> = HashSet::new();
+        let mut forbidden: Vec<(usize, (u64, MKey), Move)> = Vec::new();
         let mut or_hist: Vec<(P, usize, (u64, MKey), (u64, MKey), Move)> = Vec::new();
         let mut backtracks: usize = 0;
         let mut pos = root.clone();
@@ -7070,7 +7408,8 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                             backtracks += 1;
                             seen.remove(&p_or);
                             seen_and.remove(&p_and);
-                            forbidden.insert((p_or, bad_mv));
+                            forbidden.retain(|&(dep, _, _)| dep <= p_len);
+                            forbidden.push((p_len, p_or, bad_mv));
                             pv.truncate(p_len);
                             pos = p_pos;
                             continue;
@@ -7084,7 +7423,9 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                     let child_ks = pos.key_forward_item(item);
                     self.tbase.make_tree_lookup(&child_ks, item, root_tn);
                     if seen_and.contains(&(child_ks.zkey, child_ks.mkey_for(root_tn)))
-                        || forbidden.contains(&(key, item.head_move()))
+                        || forbidden
+                            .iter()
+                            .any(|&(_, fk, fm)| fk == key && fm == item.head_move())
                     {
                         item.set_cu(true);
                     }
@@ -7099,7 +7440,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                     .map(|it| it.head_move());
                 let chosen = if let Some(m) = pick {
                     Some(m)
-                } else {
+                } else if !self.suspend {
                     let mut found = None;
                     'probe: for cap_pn in [4u32, 16, 64, 256, 1024, INFINATE - 1] {
                         let th = TData {
@@ -7108,6 +7449,9 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                             sh: SIMPLE_MAX_DEPTH.saturating_sub(pos.count() + 1),
                         };
                         for item in &mut list {
+                            if self.suspend {
+                                break 'probe;
+                            }
                             if !item.cu()
                                 && item.tdata.pn != 0
                                 && item.tdata.dn != 0
@@ -7123,6 +7467,8 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                         }
                     }
                     found
+                } else {
+                    None
                 };
                 let Some(mv) = chosen else {
                     if backtracks < 2048 {
@@ -7130,7 +7476,8 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                             backtracks += 1;
                             seen.remove(&p_or);
                             seen_and.remove(&p_and);
-                            forbidden.insert((p_or, bad_mv));
+                            forbidden.retain(|&(dep, _, _)| dep <= p_len);
+                            forbidden.push((p_len, p_or, bad_mv));
                             pv.truncate(p_len);
                             pos = p_pos;
                             continue;
@@ -7172,7 +7519,8 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                             backtracks += 1;
                             seen.remove(&p_or);
                             seen_and.remove(&p_and);
-                            forbidden.insert((p_or, bad_mv));
+                            forbidden.retain(|&(dep, _, _)| dep <= p_len);
+                            forbidden.push((p_len, p_or, bad_mv));
                             pv.truncate(p_len);
                             pos = p_pos;
                             continue;
@@ -7181,6 +7529,9 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                     break;
                 }
                 for item in &mut list {
+                    if self.suspend {
+                        break;
+                    }
                     if item.tdata.pn != 0 {
                         let th = TData {
                             pn: INFINATE - 1,
@@ -7198,7 +7549,8 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                             backtracks += 1;
                             seen.remove(&p_or);
                             seen_and.remove(&p_and);
-                            forbidden.insert((p_or, bad_mv));
+                            forbidden.retain(|&(dep, _, _)| dep <= p_len);
+                            forbidden.push((p_len, p_or, bad_mv));
                             pv.truncate(p_len);
                             pos = p_pos;
                             continue;
@@ -7400,6 +7752,65 @@ impl ParallelEngine {
             path_key = advance_path_key(path_key, chosen, path.len());
             path.push(ks, tn, ply % 2 != 0, cks.zkey, list[0].tdata.pn, u32::MAX);
             cur = cur.move_forward(chosen);
+        }
+        out
+    }
+
+    pub fn dump_pv_evasions<P: PositionBackend>(
+        &self,
+        root: &P,
+        pv: &[Move],
+        max_ply: usize,
+    ) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut cur = root.clone();
+        let root_tn = root.turn();
+        for (ply, &mv) in pv.iter().enumerate().take(max_ply) {
+            if ply % 2 == 1 {
+                let mut list = Vec::new();
+                let mut oracle = WorkerOracle {
+                    tbase: &self.tbase,
+                    local_tt: None,
+                    hs_depth: 0,
+                };
+                cur.generate_evasion_with(&mut oracle, &mut list);
+                let mut i = 0;
+                while i < list.len() {
+                    let cks = cur.key_forward_item(&list[i]);
+                    self.tbase.make_tree_lookup(&cks, &mut list[i], root_tn);
+                    if let Some(tail) = list[i].take_tail() {
+                        list.insert(i + 1, split_tail_item(&cur, tail));
+                    }
+                    i += 1;
+                }
+                if list.len() >= 2 {
+                    sort_and_mt(&mut list);
+                    let parts: Vec<String> = list
+                        .iter()
+                        .map(|it| {
+                            let cks = cur.key_forward_item(it);
+                            let eq_mk = u8::from(it.mkey.0 == cks.mkey_for(root_tn).0);
+                            format!(
+                                "{}(pn={},sh={},inc={},hinc={},pr={},eq={})",
+                                it.head_move().to_sfen(),
+                                it.tdata.pn,
+                                it.tdata.sh,
+                                u8::from(it.inc()),
+                                u8::from(it.hinc()),
+                                u8::from(it.pr()),
+                                eq_mk
+                            )
+                        })
+                        .collect();
+                    out.push(format!(
+                        "AND ply {:3} (chosen {}): {}",
+                        ply,
+                        mv.to_sfen(),
+                        parts.join(" | ")
+                    ));
+                }
+            }
+            cur = cur.move_forward(mv);
         }
         out
     }
@@ -7657,10 +8068,20 @@ impl ParallelEngine {
         }
         let max_thpn = shared.max_thpn.load(Ordering::Relaxed);
 
+        let post_cfg = if mvlist.tdata.pn == 0 && !suspend {
+            let mut c = config.clone();
+            c.node_limit = Some(bn_nodes.saturating_add(150_000_000));
+            c.time_limit_secs = None;
+            Some(c)
+        } else {
+            None
+        };
+        let eff_post_cfg = post_cfg.as_ref().unwrap_or(config);
+
         self.mt_stack.clear();
         self.simple_dag.clear();
         let mut post = PostTreeBuilder {
-            config,
+            config: eff_post_cfg,
             tbase: &self.tbase,
             ni_cache: &self.ni_cache,
             inflight: &self.inflight,
@@ -7673,9 +8094,12 @@ impl ParallelEngine {
             start,
             symmetry,
             nodes: bn_nodes,
+            last_limit_check: bn_nodes,
             suspend,
             error: false,
             redundant: false,
+            mt_force_sh: false,
+            in_pv_extract: false,
             skip_sh_capped_probes: false,
             add_thpn: max_thpn,
             mt_stack: &mut self.mt_stack,
@@ -7715,7 +8139,7 @@ impl ParallelEngine {
         }
         suspend = post.suspend;
 
-        let mut mate = if mvlist.tdata.pn == 0 && !post.error && (!config.simple_mate || !suspend) {
+        let mut mate = if mvlist.tdata.pn == 0 && !post.error && !suspend {
             Some(true)
         } else if mvlist.tdata.dn == 0 && !post.error {
             Some(false)
@@ -7725,14 +8149,15 @@ impl ParallelEngine {
 
         let pv_cfg = if mate == Some(true) {
             let mut c = config.clone();
-            c.node_limit = Some(post.nodes.saturating_add(10_000_000));
+            c.node_limit = Some(post.nodes.saturating_add(150_000_000));
+            c.time_limit_secs = None;
             Some(c)
         } else {
             None
         };
         if let Some(ref c) = pv_cfg {
             post.config = c;
-            post.suspend = false;
+            post.suspend = suspend;
         }
 
         let pv = if mate == Some(true) {
@@ -7757,6 +8182,7 @@ impl ParallelEngine {
                 );
                 if p.is_empty() || p.len() % 2 == 0 {
                     mate = None;
+                    Vec::new()
                 } else {
                     let mut end_pos = root.clone();
                     for &mv in &p {
@@ -7766,16 +8192,13 @@ impl ParallelEngine {
                     end_pos.generate_evasion_simple_fast(&mut rem_ev);
                     if !rem_ev.is_empty() {
                         mate = None;
+                        Vec::new()
                     } else {
-                        let (_, rem_eff, eff_unused) = analyze_tsume_pv(root, &p);
-                        mvlist.tdata.sh = rem_eff[0];
+                        let (_, _, eff_unused) = analyze_tsume_pv(root, &p);
+                        mvlist.tdata.sh = p.len() as u16;
                         post.redundant = eff_unused > 0;
+                        p
                     }
-                }
-                if mate == Some(true) {
-                    p
-                } else {
-                    Vec::new()
                 }
             }
         } else {

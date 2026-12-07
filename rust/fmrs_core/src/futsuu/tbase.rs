@@ -767,6 +767,17 @@ impl TBase {
     }
 
     #[inline(always)]
+    pub fn make_tree_update_pass(
+        &mut self,
+        ks: &KeyState,
+        mv: &mut MvItem,
+        tn: Turn,
+        force_sh: bool,
+    ) {
+        self.update_inner(ks, mv, tn, true, force_sh);
+    }
+
+    #[inline(always)]
     pub fn make_tree_simple_update(&mut self, ks: &KeyState, mv: &mut MvItem, tn: Turn) {
         self.update_inner(ks, mv, tn, true, true);
     }
@@ -821,12 +832,14 @@ impl TBase {
             return;
         }
 
-        // Remove exact match of current position's mkey if present
+        // Remove exact match of current position's mkey unless `make_tree` hits a protected card
         let cur_mkey = ks.mkey_for(tn);
         let mut mc = self.zpool[zf as usize].mcard;
         let mut prev = NONE;
         while mc != NONE {
-            if self.mpool[mc as usize].mkey.0 == cur_mkey.0 {
+            let node = &self.mpool[mc as usize];
+            let keep_node = flag && node.head_tdata.pn == 0 && node.protect();
+            if node.mkey.0 == cur_mkey.0 && !keep_node {
                 let next = self.mpool[mc as usize].next;
                 if prev == NONE {
                     self.zpool[zf as usize].mcard = next;

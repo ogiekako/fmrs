@@ -40,8 +40,10 @@ fn main() {
     let mut custom_sfen: Option<String> = None;
     let mut use_cycle_skip: Option<bool> = None;
     let mut use_1ply_mate: Option<bool> = None;
+    let mut simple_mate: Option<bool> = None;
     let mut show_stats = false;
     let mut show_progress = false;
+    let mut show_pv = false;
     let mut trace_plies = 0usize;
 
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -76,11 +78,17 @@ fn main() {
             "--no-1ply" => {
                 use_1ply_mate = Some(false);
             }
+            "--simple" => {
+                simple_mate = Some(true);
+            }
             "--stats" => {
                 show_stats = true;
             }
             "--progress" => {
                 show_progress = true;
+            }
+            "--pv" => {
+                show_pv = true;
             }
             "--trace" => {
                 i += 1;
@@ -103,6 +111,9 @@ fn main() {
     }
     if let Some(m1) = use_1ply_mate {
         cfg.use_1ply_mate = m1;
+    }
+    if let Some(sm) = simple_mate {
+        cfg.simple_mate = sm;
     }
     let mut solver = Solver::new(cfg);
     if show_progress {
@@ -144,9 +155,13 @@ fn main() {
             );
         }
         if trace_plies > 0 {
-            for line in solver.dump_frontier(&root, trace_plies) {
+            for line in solver.dump_pv_evasions(&root, &res.pv, trace_plies) {
                 eprintln!("{}", line);
             }
+        }
+        if show_pv {
+            let pv_str: Vec<String> = res.pv.iter().map(|m| m.to_sfen()).collect();
+            eprintln!("redundant={} pv: {}", res.redundant, pv_str.join(" "));
         }
         println!(
             "custom               mate={:<11} steps={:<4} pv_len={:<4} nodes={:<10} bn_nodes={:<10} bn_secs={:.3}s mt_secs={:.3}s total={:.3}s",
@@ -166,9 +181,13 @@ fn main() {
         let root = FmrsPos::from_sfen(p.sfen).expect(p.name);
         let res = solver.solve(&root);
         if trace_plies > 0 {
-            for line in solver.dump_frontier(&root, trace_plies) {
+            for line in solver.dump_pv_evasions(&root, &res.pv, trace_plies) {
                 eprintln!("{}", line);
             }
+        }
+        if show_pv {
+            let pv_str: Vec<String> = res.pv.iter().map(|m| m.to_sfen()).collect();
+            eprintln!("redundant={} pv: {}", res.redundant, pv_str.join(" "));
         }
         println!(
             "{:<20} mate={:<11} steps={:<4} nodes={:<10} time={:.3}s",

@@ -106,6 +106,134 @@ pub fn and_sort_key(a: &MvItem) -> u128 {
     (dn << 80) | (is_rep << 78) | (inv_rep << 60) | (pn << 36) | u128::from(low)
 }
 
+/// OR sort key for `make_tree`: widens `sh` to 8191 while keeping `cu` below `sh`
+/// and `pr == false` before `pr == true` so `make_tree` expands ties and detects stack cycles.
+#[inline(always)]
+pub fn or_sort_key_mt(a: &MvItem) -> u128 {
+    let pn = u128::from(a.tdata.pn.min(INFINATE));
+    let dn_raw = a.tdata.dn.min(INFINATE);
+    let dn = if a.tdata.pn > 0 && a.tdata.pn < INFINATE {
+        u128::from(INFINATE - dn_raw)
+    } else {
+        u128::from(dn_raw)
+    };
+    let not_imm = u64::from(!(a.tdata.pn == 0 && a.tdata.sh == 0));
+    let not_inc = u64::from(!a.inc());
+    let sh = u64::from(a.tdata.sh.min(0x1fff));
+    let pr = u64::from(a.pr());
+    let cu = u64::from(a.cu());
+    let nouse2 = u64::from(a.nouse2.min(63));
+    let inv_cap = u64::from(31 - (a.cap_koma & 31));
+    let amv = a.head_move();
+    let is_board = amv.is_board_move();
+    let not_board = u64::from(!is_board);
+    let not_prom = u64::from(!amv.is_promote());
+    let inv_drop = if amv.is_drop() {
+        u64::from(7 - (amv.hand_ktype() & 7))
+    } else {
+        0
+    };
+    let length = u64::from(a.length.min(7));
+    let tie13 = if a.ml_tie != 0 {
+        (u64::from(a.ml_tie) << 5) | (inv_cap & 0x1f)
+    } else {
+        (inv_cap << 8) | (not_board << 7) | (not_prom << 6) | (inv_drop << 3) | length
+    };
+    let low = (not_imm << 35)
+        | (not_inc << 34)
+        | (sh << 21)
+        | (pr << 20)
+        | (cu << 19)
+        | (nouse2 << 13)
+        | (tie13 & 0x1fff);
+    (pn << 68) | (dn << 38) | u128::from(low)
+}
+
+/// OR sort key for `extract_pv` (post-`make_tree` PV reconstruction):
+/// places `!cu` at the top so `seen_and` cycle hits never eclipse valid proven alternatives,
+/// and `!pr` (`pr == true` first) so `extract_pv` follows the `make_tree` proof tree instead of
+/// jumping into unmaterialized `NiCache` / `CycleTracker` cards.
+#[inline(always)]
+pub fn or_sort_key_pv(a: &MvItem) -> u128 {
+    let pn = u128::from(a.tdata.pn.min(INFINATE));
+    let dn_raw = a.tdata.dn.min(INFINATE);
+    let dn = if a.tdata.pn > 0 && a.tdata.pn < INFINATE {
+        u128::from(INFINATE - dn_raw)
+    } else {
+        u128::from(dn_raw)
+    };
+    let cu = u64::from(a.cu());
+    let not_imm = u64::from(!(a.tdata.pn == 0 && a.tdata.sh == 0));
+    let not_pr = u64::from(!a.pr());
+    let not_inc = u64::from(!a.inc());
+    let sh = u64::from(a.tdata.sh.min(0x1fff));
+    let nouse2 = u64::from(a.nouse2.min(63));
+    let inv_cap = u64::from(31 - (a.cap_koma & 31));
+    let amv = a.head_move();
+    let is_board = amv.is_board_move();
+    let not_board = u64::from(!is_board);
+    let not_prom = u64::from(!amv.is_promote());
+    let inv_drop = if amv.is_drop() {
+        u64::from(7 - (amv.hand_ktype() & 7))
+    } else {
+        0
+    };
+    let length = u64::from(a.length.min(7));
+    let tie13 = if a.ml_tie != 0 {
+        (u64::from(a.ml_tie) << 5) | (inv_cap & 0x1f)
+    } else {
+        (inv_cap << 8) | (not_board << 7) | (not_prom << 6) | (inv_drop << 3) | length
+    };
+    let low = (cu << 35)
+        | (not_imm << 34)
+        | (not_inc << 33)
+        | (not_pr << 32)
+        | (sh << 19)
+        | (nouse2 << 13)
+        | (tie13 & 0x1fff);
+    (pn << 68) | (dn << 38) | u128::from(low)
+}
+
+/// AND sort key for `make_tree` and `extract_pv`: prioritizes longest resistance (`max sh` up to 8191)
+/// ahead of `inc` (`無駄合` / `駒余り` eliminated).
+#[inline(always)]
+pub fn and_sort_key_mt(a: &MvItem) -> u128 {
+    let dn = u128::from(a.tdata.dn.min(INFINATE));
+    let pn = u128::from(a.tdata.pn.min(INFINATE));
+    let inc = u64::from(a.inc());
+    let nouse2 = u64::from(a.nouse2.min(63));
+    let sh_clamped = a.tdata.sh.min(0x1fff);
+    let sh_ord = u64::from(if a.tdata.pn == 0 {
+        0x1fff - sh_clamped
+    } else {
+        sh_clamped
+    });
+    let amv = a.head_move();
+    let is_board = amv.is_board_move();
+    let not_board = u64::from(!is_board);
+    let inv_cap = u64::from(31 - (a.cap_koma & 31));
+    let src_ord = if is_board {
+        u64::from(a.src_koma & 31)
+    } else {
+        0
+    };
+    let not_prom = u64::from(!amv.is_promote());
+    let drop_ord = if amv.is_drop() {
+        u64::from(amv.hand_ktype() & 7)
+    } else {
+        0
+    };
+    let tie15 = if a.ml_tie != 0 {
+        (not_board << 14) | (u64::from(a.ml_tie.min(127)) << 7) | (inv_cap << 2) | not_prom
+    } else {
+        (not_board << 14) | (inv_cap << 9) | (src_ord << 4) | (not_prom << 3) | drop_ord
+    };
+    let low = (inc << 34) | (nouse2 << 28) | (sh_ord << 15) | (tie15 & 0x7fff);
+    let is_rep = u128::from(a.is_rep());
+    let inv_rep = u128::from(u16::MAX - a.rep_plus1);
+    (dn << 84) | (is_rep << 82) | (inv_rep << 66) | (pn << 36) | u128::from(low)
+}
+
 #[inline(always)]
 fn small_insertion_sort(list: &mut [MvItem]) {
     let len = list.len();
@@ -210,6 +338,88 @@ pub fn reorder_first_and(list: &mut [MvItem]) {
     let key = and_sort_key(&list[0]);
     list[0].sort_key = key;
     debug_assert!(list[1..].iter().all(|x| x.sort_key == and_sort_key(x)));
+    shift_head_to(list, key);
+}
+
+#[inline]
+pub fn sort_or_mt(list: &mut [MvItem]) {
+    let len = list.len();
+    if len <= 1 {
+        return;
+    }
+    for item in list.iter_mut() {
+        item.sort_key = or_sort_key_mt(item);
+    }
+    if len == 2 {
+        if list[0].sort_key > list[1].sort_key {
+            list.swap(0, 1);
+        }
+    } else if len <= 24 {
+        small_insertion_sort(list);
+    } else {
+        list.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
+    }
+}
+
+#[inline]
+pub fn sort_or_pv(list: &mut [MvItem]) {
+    let len = list.len();
+    if len <= 1 {
+        return;
+    }
+    for item in list.iter_mut() {
+        item.sort_key = or_sort_key_pv(item);
+    }
+    if len == 2 {
+        if list[0].sort_key > list[1].sort_key {
+            list.swap(0, 1);
+        }
+    } else if len <= 24 {
+        small_insertion_sort(list);
+    } else {
+        list.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
+    }
+}
+
+#[inline]
+pub fn reorder_first_or_mt(list: &mut [MvItem]) {
+    if list.len() <= 1 {
+        return;
+    }
+    let key = or_sort_key_mt(&list[0]);
+    list[0].sort_key = key;
+    debug_assert!(list[1..].iter().all(|x| x.sort_key == or_sort_key_mt(x)));
+    shift_head_to(list, key);
+}
+
+#[inline]
+pub fn sort_and_mt(list: &mut [MvItem]) {
+    let len = list.len();
+    if len <= 1 {
+        return;
+    }
+    for item in list.iter_mut() {
+        item.sort_key = and_sort_key_mt(item);
+    }
+    if len == 2 {
+        if list[0].sort_key > list[1].sort_key {
+            list.swap(0, 1);
+        }
+    } else if len <= 24 {
+        small_insertion_sort(list);
+    } else {
+        list.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
+    }
+}
+
+#[inline]
+pub fn reorder_first_and_mt(list: &mut [MvItem]) {
+    if list.len() <= 1 {
+        return;
+    }
+    let key = and_sort_key_mt(&list[0]);
+    list[0].sort_key = key;
+    debug_assert!(list[1..].iter().all(|x| x.sort_key == and_sort_key_mt(x)));
     shift_head_to(list, key);
 }
 

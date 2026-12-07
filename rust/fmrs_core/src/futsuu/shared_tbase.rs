@@ -1636,8 +1636,10 @@ impl ShardSlot {
         let ze = self.zentry(zloc);
         let (head, next_zf, overflow_mc) = self.load_inline_card(ze);
 
-        // Fast path (~90%): single inline card with matching `cur_mkey` -> overwrite directly in place!
-        if overflow_mc == NONE16 && head.mkey.0 == cur_mkey.0 {
+        // Fast path (~90%): single inline card with matching `cur_mkey` -> overwrite directly in place
+        // unless `make_tree` (`flag == true`) hits an already-protected card.
+        let keep_existing_head = flag && head.head_tdata.pn == 0 && head.protect;
+        if overflow_mc == NONE16 && head.mkey.0 == cur_mkey.0 && !keep_existing_head {
             if head.tlist_tail != NONE16 {
                 self.free_tlist_chain(meta, head.tlist_tail);
             }
@@ -1650,11 +1652,12 @@ impl ShardSlot {
         let mut kept = SmallVec::<[(Option<u16>, CardSnap); 8]>::new();
         let mut freed = SmallVec::<[u16; 8]>::new();
 
-        // Step 1: remove first card matching `cur_mkey`.
+        // Step 1: remove first card matching `cur_mkey` unless `make_tree` hits a protected card.
         let mut removed_cur = false;
         let mut after_cur = SmallVec::<[(Option<u16>, CardSnap); 8]>::new();
         for (pidx, c) in orig_cards {
-            if !removed_cur && c.mkey.0 == cur_mkey.0 {
+            let keep_c = flag && c.head_tdata.pn == 0 && c.protect;
+            if !removed_cur && c.mkey.0 == cur_mkey.0 && !keep_c {
                 removed_cur = true;
                 if c.tlist_tail != NONE16 {
                     self.free_tlist_chain(meta, c.tlist_tail);
@@ -3431,6 +3434,11 @@ impl SharedTBase {
     #[inline]
     pub fn make_tree_update(&self, ks: &KeyState, mv: &mut MvItem, tn: Turn) {
         self.update_inner(ks, mv, tn, true, false, |_, _| false);
+    }
+
+    #[inline]
+    pub fn make_tree_update_pass(&self, ks: &KeyState, mv: &mut MvItem, tn: Turn, force_sh: bool) {
+        self.update_inner(ks, mv, tn, true, force_sh, |_, _| false);
     }
 
     #[inline]
