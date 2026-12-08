@@ -14,9 +14,10 @@ use crate::futsuu::cycle_skip::{
     CycleTracker, SharedCorridorTable, MAX_CERT_NODES,
 };
 use crate::futsuu::ni_cache::{
-    alloc_zeroed_slice, mkey_bound_dec_if_bounded, mkey_bound_inc, mkey_min_dec_sat,
-    proof_tbase_mkey, BoardPlanes, LocalMetaTable, NiFootprint, NiHit, SharedNiCache,
-    MIN_NI_INSERT_SH, MIN_NI_INSERT_WORK,
+    alloc_zeroed_slice, disproof_tbase_mkey, mkey_bound_dec_if_bounded, mkey_bound_inc,
+    mkey_min_dec_sat, proof_tbase_mkey, BoardPlanes, LocalMetaTable, NiFootprint, NiHit,
+    SharedNiCache, MIN_DNI_INSERT_WORK, MIN_NI_INSERT_SH, MIN_NI_INSERT_WORK,
+    REQ_AT_MOST_1_W_LANCE_PER_COL,
 };
 use crate::futsuu::proof::{
     and_sort_key, disproof_koma, disproof_koma_and, disproof_koma_or, or_sort_key, proof_koma,
@@ -34,7 +35,7 @@ use crate::futsuu::solver::{
 use crate::futsuu::types::{
     sq_file, sq_rank, KeyState, MKey, Move, MoveChain, MvItem, SearchConfig, SearchResult, TData,
     Turn, DISTANCE, INFINATE, MAKE_TREE_PN_PLUS, PRE_DISPROOF_MAX, PRE_PROOF_MAX, PROMOTED,
-    PROOF_MAX, TSUME_MAX_DEPTH,
+    PROOF_MAX, SKY, TSUME_MAX_DEPTH,
 };
 
 const IF_SLOTS: usize = 65536;
@@ -974,6 +975,7 @@ struct SharedRunState<'a> {
     config: &'a SearchConfig,
     tbase: &'a SharedTBase,
     ni_cache: &'a SharedNiCache,
+    dni_cache: &'a SharedNiCache,
     inflight: &'a InFlightTable,
     corridor: &'a SharedCorridorTable,
     dag: &'a SharedDagTable,
@@ -998,6 +1000,7 @@ impl<'a> SharedRunState<'a> {
         config: &'a SearchConfig,
         tbase: &'a SharedTBase,
         ni_cache: &'a SharedNiCache,
+        dni_cache: &'a SharedNiCache,
         inflight: &'a InFlightTable,
         corridor: &'a SharedCorridorTable,
         dag: &'a SharedDagTable,
@@ -1010,6 +1013,7 @@ impl<'a> SharedRunState<'a> {
             config,
             tbase,
             ni_cache,
+            dni_cache,
             inflight,
             corridor,
             dag,
@@ -1044,6 +1048,7 @@ struct RawWorkerScratch {
     mv_pool: Vec<Vec<MvItem>>,
     local_tt: Box<[LocalTerminalEntry]>,
     local_meta: LocalMetaTable,
+    local_dni_meta: LocalMetaTable,
     cycle_tracker: Option<Box<CycleTracker>>,
     epoch: u64,
 }
@@ -1055,6 +1060,7 @@ impl RawWorkerScratch {
             mv_pool: Vec::with_capacity(pool_depth),
             local_tt: vec![LocalTerminalEntry::EMPTY; LOCAL_TT_SIZE].into_boxed_slice(),
             local_meta: LocalMetaTable::new(4096, epoch),
+            local_dni_meta: LocalMetaTable::new(4096, epoch),
             cycle_tracker: None,
             epoch,
         }
@@ -1065,6 +1071,7 @@ impl RawWorkerScratch {
         if self.epoch != epoch {
             self.local_tt.fill(LocalTerminalEntry::EMPTY);
             self.local_meta.sync_epoch(epoch);
+            self.local_dni_meta.sync_epoch(epoch);
             if let Some(ct) = self.cycle_tracker.as_mut() {
                 ct.clear();
             }
@@ -1114,6 +1121,7 @@ struct WorkerCtx<'a, H> {
     mv_pool: Vec<Vec<MvItem>>,
     local_tt: Box<[LocalTerminalEntry]>,
     local_meta: LocalMetaTable,
+    local_dni_meta: LocalMetaTable,
     cycle_tracker: Option<Box<CycleTracker>>,
     raw_epoch: u64,
     local_nodes: u64,
@@ -1245,6 +1253,7 @@ impl<'a, H> WorkerCtx<'a, H> {
             mv_pool: raw.mv_pool,
             local_tt: raw.local_tt,
             local_meta: raw.local_meta,
+            local_dni_meta: raw.local_dni_meta,
             cycle_tracker: raw.cycle_tracker,
             raw_epoch: raw.epoch,
             local_nodes: 0,
@@ -1281,6 +1290,7 @@ impl<'a, H> WorkerCtx<'a, H> {
                 mv_pool: self.mv_pool,
                 local_tt: self.local_tt,
                 local_meta: self.local_meta,
+                local_dni_meta: self.local_dni_meta,
                 cycle_tracker: self.cycle_tracker,
                 epoch: self.raw_epoch,
             },
@@ -1762,15 +1772,39 @@ impl<'a, H> WorkerCtx<'a, H> {
     }
 
     #[inline]
+    fn ni_record_and_leaf_futile<P: PositionBackend>(&mut self, pos: &P) -> bool {
+        let Some((mask, def_max)) = pos.ni_proof_and_futile_local(&[]) else {
+            return false;
+        };
+        let fp = NiFootprint {
+            valid: true,
+            mask,
+            att_min: MKey::EMPTY,
+            def_max,
+            sh: 2,
+            hinc: false,
+            nouse: 0,
+        };
+        self.record_ni_meta(pos.zkey(), &fp, 1);
+        true
+    }
+
+    #[inline]
     fn ni_record_and_proof<P: PositionBackend>(
         &mut self,
         pos: &P,
         mvlist: &MvItem,
         evasions: &[MvItem],
         local_work: u64,
-    ) {
-        let Some((mut mask, mut def_max)) = pos.ni_proof_and_local(evasions) else {
-            return;
+        proof_flag: bool,
+    ) -> bool {
+        let local_res = if proof_flag {
+            pos.ni_proof_and_futile_local(evasions)
+        } else {
+            pos.ni_proof_and_local(evasions)
+        };
+        let Some((mut mask, mut def_max)) = local_res else {
+            return false;
         };
         let mut att_min = MKey::EMPTY;
         let mut head_nouse = 0u8;
@@ -1782,7 +1816,7 @@ impl<'a, H> WorkerCtx<'a, H> {
             let Some((child_fp, cw)) =
                 self.lookup_ni_meta(child_ks.zkey, child_ks.mkey[0], child_ks.mkey[1])
             else {
-                return;
+                return false;
             };
             sum_child_work = sum_child_work.saturating_add(cw as u64);
             if idx == 0 {
@@ -1812,12 +1846,17 @@ impl<'a, H> WorkerCtx<'a, H> {
         }
         let nouse = head_nouse.saturating_add(att_min.total().saturating_sub(head_att_tot));
         let hinc = head_hinc || nouse != 0;
+        let sh = if proof_flag {
+            mvlist.tdata.sh.max(2)
+        } else {
+            mvlist.tdata.sh
+        };
         let fp = NiFootprint {
             valid: true,
             mask,
             att_min,
             def_max,
-            sh: mvlist.tdata.sh,
+            sh,
             hinc,
             nouse,
         };
@@ -1826,6 +1865,195 @@ impl<'a, H> WorkerCtx<'a, H> {
         if tot_work >= MIN_NI_INSERT_WORK && fp.sh >= MIN_NI_INSERT_SH {
             let (planes, rhash) = pos.ni_planes_and_ring_hash();
             self.shared.ni_cache.insert(rhash, &planes, &fp, tot_work);
+        }
+        true
+    }
+
+    #[inline(always)]
+    fn lookup_dni_meta(
+        &self,
+        zkey: u64,
+        att_cur: MKey,
+        def_cur: MKey,
+    ) -> Option<(NiFootprint, u16)> {
+        self.local_dni_meta
+            .lookup(zkey, def_cur, att_cur)
+            .or_else(|| self.shared.dni_cache.lookup_meta(zkey, def_cur, att_cur))
+    }
+
+    #[inline(always)]
+    fn record_dni_meta(&mut self, zkey: u64, fp: &NiFootprint, work: u16) {
+        self.local_dni_meta.record(zkey, fp, work);
+        self.shared.dni_cache.record_meta(zkey, fp, work);
+    }
+
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn dni_apply_hit<P: PositionBackend>(
+        &mut self,
+        pos: &P,
+        hit: NiHit,
+        hit_work: u16,
+        att_cur: MKey,
+        def_cur: MKey,
+        mvlist: &mut MvItem,
+        tn: Turn,
+    ) -> bool {
+        let ks = pos.key_state();
+        let tb_mkey = disproof_tbase_mkey(hit.att_min, hit.def_max, att_cur, def_cur);
+        mvlist.tdata = TData::FUDUMI;
+        mvlist.mkey = tb_mkey;
+        mvlist.clear_rep();
+        let fp = NiFootprint {
+            valid: true,
+            mask: hit.mask,
+            att_min: hit.att_min,
+            def_max: hit.def_max,
+            sh: 0,
+            hinc: false,
+            nouse: 0,
+        };
+        let w16 = hit_work.max(MIN_DNI_INSERT_WORK as u16);
+        self.record_dni_meta(ks.zkey, &fp, w16);
+        self.shared.tbase.update(&ks, mvlist, tn);
+        true
+    }
+
+    #[inline]
+    fn dni_try_lookup_with_planes<P: PositionBackend>(
+        &mut self,
+        pos: &P,
+        planes: &BoardPlanes,
+        rhash: u64,
+        mvlist: &mut MvItem,
+        tn: Turn,
+    ) -> bool {
+        if tn != Turn::Sente || pos.n_oute() != 0 || !self.shared.dni_cache.has_tag_match(rhash) {
+            return false;
+        }
+        let att_cur = pos.mkey(Turn::Sente);
+        let def_cur = pos.mkey(Turn::Gote);
+        let Some((hit, hit_work)) = self
+            .shared
+            .dni_cache
+            .lookup_disproof_hit(rhash, planes, att_cur, def_cur)
+        else {
+            return false;
+        };
+        self.dni_apply_hit(pos, hit, hit_work, att_cur, def_cur, mvlist, tn)
+    }
+
+    #[inline]
+    fn dni_record_or_disproof<P: PositionBackend>(
+        &mut self,
+        pos: &P,
+        checks: &[MvItem],
+        local_work: u64,
+    ) {
+        let mut child_mask: u128 = 0;
+        let mut child_def_min = MKey::EMPTY;
+        let mut child_att_max = crate::futsuu::ni_cache::MAX_HAND;
+        let mut sum_child_work = 0u64;
+        for c_item in checks {
+            let child_ks = pos.key_forward_item(c_item);
+            let Some((child_fp, cw)) =
+                self.lookup_dni_meta(child_ks.zkey, child_ks.mkey[0], child_ks.mkey[1])
+            else {
+                return;
+            };
+            let mv = c_item.head_move();
+            if mv.is_board_move()
+                && mv.is_promote()
+                && c_item.src_koma == SKY
+                && (child_fp.req_absent() & REQ_AT_MOST_1_W_LANCE_PER_COL) != 0
+            {
+                return;
+            }
+            child_mask |= if mv.is_drop() {
+                crate::futsuu::ni_cache::upgrade_ni_mask_for_white_drop(
+                    child_fp.mask,
+                    mv.hand_ktype(),
+                    sq_file(mv.dest()),
+                )
+            } else {
+                child_fp.mask
+            };
+            child_def_min = child_def_min.max(child_fp.att_min);
+            let c_att = if mv.is_drop() {
+                mkey_bound_inc(child_fp.def_max, mv.hand_ktype())
+            } else if c_item.cap_koma != 0 {
+                mkey_bound_dec_if_bounded(child_fp.def_max, c_item.cap_koma % PROMOTED)
+            } else {
+                child_fp.def_max
+            };
+            child_att_max = child_att_max.min(c_att);
+            sum_child_work = sum_child_work.saturating_add(cw as u64);
+        }
+        let Some((local_mask, local_att_max)) = pos.ni_disproof_or_local(checks) else {
+            return;
+        };
+        let fp = NiFootprint {
+            valid: true,
+            mask: local_mask | child_mask,
+            att_min: child_def_min,
+            def_max: local_att_max.min(child_att_max),
+            sh: 0,
+            hinc: false,
+            nouse: 0,
+        };
+        let tot_work = sum_child_work.saturating_add(1).max(local_work);
+        self.record_dni_meta(pos.zkey(), &fp, tot_work.min(u16::MAX as u64) as u16);
+        if tot_work >= MIN_DNI_INSERT_WORK {
+            let (planes, rhash) = pos.ni_planes_and_ring_hash();
+            self.shared
+                .dni_cache
+                .insert_disproof(rhash, &planes, &fp, tot_work);
+        }
+    }
+
+    #[inline]
+    fn dni_record_and_disproof<P: PositionBackend>(
+        &mut self,
+        pos: &P,
+        best_ev: &MvItem,
+        local_work: u64,
+    ) {
+        let child_ks = pos.key_forward_item(best_ev);
+        let Some((child_fp, child_work)) =
+            self.lookup_dni_meta(child_ks.zkey, child_ks.mkey[0], child_ks.mkey[1])
+        else {
+            return;
+        };
+        let ev = best_ev.head_move();
+        let Some((ev_mask, mut def_min)) = pos.ni_disproof_and_move_mask(ev) else {
+            return;
+        };
+        let c_def = if ev.is_drop() {
+            let mut d = child_fp.att_min;
+            d.inc(ev.hand_ktype());
+            d
+        } else if best_ev.cap_koma != 0 {
+            mkey_min_dec_sat(child_fp.att_min, best_ev.cap_koma % PROMOTED)
+        } else {
+            child_fp.att_min
+        };
+        def_min = def_min.max(c_def);
+        let fp = NiFootprint {
+            valid: true,
+            mask: child_fp.mask | ev_mask,
+            att_min: def_min,
+            def_max: child_fp.def_max,
+            sh: 0,
+            hinc: false,
+            nouse: 0,
+        };
+        let tot_work = (child_work as u64).saturating_add(1).max(local_work);
+        self.record_dni_meta(pos.zkey(), &fp, tot_work.min(u16::MAX as u64) as u16);
+        if tot_work >= MIN_DNI_INSERT_WORK {
+            let (planes, rhash) = pos.ni_planes_and_ring_hash();
+            self.shared
+                .dni_cache
+                .insert_disproof(rhash, &planes, &fp, tot_work);
         }
     }
 
@@ -2294,12 +2522,13 @@ impl<'a, H> WorkerCtx<'a, H> {
                             }
                         }
                         self.shared.tbase.update(&and_ks, &mut cand_item, tn);
-                        if P::SUPPORTS_NI && self.use_ni && !proof_flag && !invalid_flag {
+                        if P::SUPPORTS_NI && self.use_ni && !invalid_flag {
                             self.ni_record_and_proof(
                                 &and_pos,
                                 &cand_item,
                                 &ev_list,
                                 MIN_NI_INSERT_WORK,
+                                proof_flag,
                             );
                         }
                     }
@@ -2845,12 +3074,13 @@ impl<'a, H> WorkerCtx<'a, H> {
                             }
                         }
                         self.shared.tbase.update(&and_ks, &mut and_item, tn);
-                        if P::SUPPORTS_NI && self.use_ni && !proof_flag && !invalid_flag {
+                        if P::SUPPORTS_NI && self.use_ni && !invalid_flag {
                             self.ni_record_and_proof(
                                 and_pos,
                                 &and_item,
                                 &ev_list,
                                 MIN_NI_INSERT_WORK,
+                                proof_flag,
                             );
                         }
                     }
@@ -2941,11 +3171,20 @@ impl<'a, H> WorkerCtx<'a, H> {
             && th_tdata.sh >= 2
             && pos.count() < TSUME_MAX_DEPTH - 1;
 
+        let want_dni = P::SUPPORTS_NI
+            && self.use_ni
+            && !self.in_make_tree
+            && pos.count() > 0
+            && th_tdata.dn >= 2
+            && pos.count() < TSUME_MAX_DEPTH - 1;
         let mut pushed_cycle_frame = false;
         if want_cyc {
             let (planes, rhash) = pos.ni_planes_and_ring_hash();
             if want_ni && self.ni_try_lookup_with_planes(pos, &planes, rhash, th_tdata, mvlist, tn)
             {
+                return;
+            }
+            if want_dni && self.dni_try_lookup_with_planes(pos, &planes, rhash, mvlist, tn) {
                 return;
             }
             if pos.count() >= 16
@@ -2968,8 +3207,21 @@ impl<'a, H> WorkerCtx<'a, H> {
                 );
                 pushed_cycle_frame = true;
             }
-        } else if want_ni && self.ni_try_lookup(pos, th_tdata, mvlist, tn) {
-            return;
+        } else if (want_ni || want_dni) && tn == Turn::Sente && pos.n_oute() == 0 {
+            let rhash = pos.ni_ring_hash();
+            let hit_p = want_ni && self.shared.ni_cache.has_tag_match(rhash);
+            let hit_d = want_dni && self.shared.dni_cache.has_tag_match(rhash);
+            if hit_p || hit_d {
+                let planes = pos.ni_planes();
+                if hit_p
+                    && self.ni_try_lookup_with_planes(pos, &planes, rhash, th_tdata, mvlist, tn)
+                {
+                    return;
+                }
+                if hit_d && self.dni_try_lookup_with_planes(pos, &planes, rhash, mvlist, tn) {
+                    return;
+                }
+            }
         }
 
         let mut list = self.acquire_list();
@@ -3025,6 +3277,9 @@ impl<'a, H> WorkerCtx<'a, H> {
             mvlist.tdata = TData::FUDUMI;
             mvlist.mkey = disproof_koma(pos);
             self.shared.tbase.update(&ks, mvlist, tn);
+            if P::SUPPORTS_NI && self.use_ni && !self.in_make_tree && pos.count() > 0 {
+                self.dni_record_or_disproof(pos, &[], 0);
+            }
             return;
         }
 
@@ -3051,17 +3306,21 @@ impl<'a, H> WorkerCtx<'a, H> {
         let mut ks0 = pos.key_forward_item(&list[0]);
         self.shared.tbase.prefetch(ks0.zkey);
         if use_rep_pf {
-            self.shared
-                .dag
-                .prefetch_rep(advance_path_key(self.path_key, list[0].head_move(), depth));
+            self.shared.dag.prefetch_rep(advance_path_key(
+                self.path_key,
+                list[0].head_move(),
+                depth,
+            ));
         }
         let mut ks1 = if n > 1 {
             let k = pos.key_forward_item(&list[1]);
             self.shared.tbase.prefetch(k.zkey);
             if use_rep_pf {
-                self.shared
-                    .dag
-                    .prefetch_rep(advance_path_key(self.path_key, list[1].head_move(), depth));
+                self.shared.dag.prefetch_rep(advance_path_key(
+                    self.path_key,
+                    list[1].head_move(),
+                    depth,
+                ));
             }
             k
         } else {
@@ -3071,9 +3330,11 @@ impl<'a, H> WorkerCtx<'a, H> {
             let k = pos.key_forward_item(&list[2]);
             self.shared.tbase.prefetch(k.zkey);
             if use_rep_pf {
-                self.shared
-                    .dag
-                    .prefetch_rep(advance_path_key(self.path_key, list[2].head_move(), depth));
+                self.shared.dag.prefetch_rep(advance_path_key(
+                    self.path_key,
+                    list[2].head_move(),
+                    depth,
+                ));
             }
             k
         } else {
@@ -3373,6 +3634,15 @@ impl<'a, H> WorkerCtx<'a, H> {
                 if mvlist.tdata.pn == 0 && P::SUPPORTS_NI && self.use_ni && pos.count() > 0 {
                     let work = self.local_nodes.saturating_sub(entry_nodes);
                     self.ni_record_or_proof(pos, mvlist, &list[0], work);
+                } else if mvlist.tdata.dn == 0
+                    && !mvlist.is_rep()
+                    && P::SUPPORTS_NI
+                    && self.use_ni
+                    && !self.in_make_tree
+                    && pos.count() > 0
+                {
+                    let work = self.local_nodes.saturating_sub(entry_nodes);
+                    self.dni_record_or_disproof(pos, list, work);
                 }
                 return;
             }
@@ -3781,13 +4051,25 @@ impl<'a, H> WorkerCtx<'a, H> {
         let ks = pos.key_state();
         let entry_nodes = self.local_nodes;
 
-        if P::SUPPORTS_NI
-            && self.use_ni
-            && th_tdata.pn >= 2
-            && th_tdata.sh >= 2
-            && self.ni_try_lookup(pos, th_tdata, mvlist, tn)
-        {
-            return;
+        if P::SUPPORTS_NI && self.use_ni && tn == Turn::Sente && pos.n_oute() == 0 {
+            let want_p = th_tdata.pn >= 2 && th_tdata.sh >= 2;
+            let want_d = !self.in_make_tree && th_tdata.dn >= 2;
+            if want_p || want_d {
+                let rhash = pos.ni_ring_hash();
+                let hit_p = want_p && self.shared.ni_cache.has_tag_match(rhash);
+                let hit_d = want_d && self.shared.dni_cache.has_tag_match(rhash);
+                if hit_p || hit_d {
+                    let planes = pos.ni_planes();
+                    if hit_p
+                        && self.ni_try_lookup_with_planes(pos, &planes, rhash, th_tdata, mvlist, tn)
+                    {
+                        return;
+                    }
+                    if hit_d && self.dni_try_lookup_with_planes(pos, &planes, rhash, mvlist, tn) {
+                        return;
+                    }
+                }
+            }
         }
 
         let (proof_flag, invalid_flag) = {
@@ -3803,8 +4085,12 @@ impl<'a, H> WorkerCtx<'a, H> {
         if list.is_empty() {
             tsumi_proof(pos, mvlist, proof_flag);
             self.shared.tbase.update(&ks, mvlist, tn);
-            if P::SUPPORTS_NI && self.use_ni && !proof_flag && !invalid_flag {
-                self.ni_record_and_leaf(pos);
+            if P::SUPPORTS_NI && self.use_ni && !invalid_flag {
+                if !proof_flag {
+                    self.ni_record_and_leaf(pos);
+                } else {
+                    self.ni_record_and_leaf_futile(pos);
+                }
             }
             return;
         }
@@ -3821,9 +4107,11 @@ impl<'a, H> WorkerCtx<'a, H> {
             let cks = pos.key_forward_item(&list[p]);
             self.shared.tbase.prefetch(cks.zkey);
             if use_rep_pf {
-                self.shared
-                    .dag
-                    .prefetch_rep(advance_path_key(self.path_key, list[p].head_move(), depth));
+                self.shared.dag.prefetch_rep(advance_path_key(
+                    self.path_key,
+                    list[p].head_move(),
+                    depth,
+                ));
             }
         }
         while i < list.len() {
@@ -3891,6 +4179,10 @@ impl<'a, H> WorkerCtx<'a, H> {
             self.shared
                 .tbase
                 .update_with_path(&ks, mvlist, tn, |z, m| self.path.has_exact(z, m));
+            if P::SUPPORTS_NI && self.use_ni && !self.in_make_tree {
+                let work = self.local_nodes.saturating_sub(entry_nodes);
+                self.dni_record_and_disproof(pos, &list[f_idx], work);
+            }
             return;
         }
 
@@ -4108,14 +4400,17 @@ impl<'a, H> WorkerCtx<'a, H> {
                 self.shared
                     .tbase
                     .update_with_path(&ks, mvlist, tn, |z, m| self.path.has_exact(z, m));
-                if mvlist.tdata.pn == 0
+                if mvlist.tdata.pn == 0 && P::SUPPORTS_NI && self.use_ni && !invalid_flag {
+                    let work = self.local_nodes.saturating_sub(entry_nodes);
+                    self.ni_record_and_proof(pos, mvlist, list, work, proof_flag);
+                } else if mvlist.tdata.dn == 0
+                    && !mvlist.is_rep()
                     && P::SUPPORTS_NI
                     && self.use_ni
-                    && !proof_flag
-                    && !invalid_flag
+                    && !self.in_make_tree
                 {
                     let work = self.local_nodes.saturating_sub(entry_nodes);
-                    self.ni_record_and_proof(pos, mvlist, list, work);
+                    self.dni_record_and_disproof(pos, &list[0], work);
                 }
                 return;
             }
@@ -4440,6 +4735,7 @@ struct PostTreeBuilder<'a, H, F> {
     config: &'a SearchConfig,
     tbase: &'a SharedTBase,
     ni_cache: &'a SharedNiCache,
+    dni_cache: &'a SharedNiCache,
     inflight: &'a InFlightTable,
     corridor: &'a SharedCorridorTable,
     dag: &'a SharedDagTable,
@@ -4532,6 +4828,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
             self.config,
             self.tbase,
             self.ni_cache,
+            self.dni_cache,
             self.inflight,
             self.corridor,
             self.dag,
@@ -4539,7 +4836,8 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
             self.start,
             false,
             self.nodes,
-        );
+        )
+        .with_hooks(self.external_abort.clone(), self.progress_cb.clone());
         let raw = self.probe_raw.take().unwrap();
         let h = self.probe_heuristic.take().unwrap();
         let mut w = WorkerCtx::from_raw::<P>(0, &shared, h, raw, Some(cap), true);
@@ -4579,6 +4877,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
             self.config,
             self.tbase,
             self.ni_cache,
+            self.dni_cache,
             self.inflight,
             self.corridor,
             self.dag,
@@ -4586,7 +4885,8 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
             self.start,
             false,
             self.nodes,
-        );
+        )
+        .with_hooks(self.external_abort.clone(), self.progress_cb.clone());
         let fallback_t0: Mutex<Option<MvItem>> = Mutex::new(None);
         let base_item = item.clone();
         let make_h = self.make_heuristic;
@@ -4659,6 +4959,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                 self.config,
                 self.tbase,
                 self.ni_cache,
+                self.dni_cache,
                 self.inflight,
                 self.corridor,
                 self.dag,
@@ -4734,6 +5035,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                 self.config,
                 self.tbase,
                 self.ni_cache,
+                self.dni_cache,
                 self.inflight,
                 self.corridor,
                 self.dag,
@@ -4777,6 +5079,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
             self.config,
             self.tbase,
             self.ni_cache,
+            self.dni_cache,
             self.inflight,
             self.corridor,
             self.dag,
@@ -4784,7 +5087,8 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
             self.start,
             false,
             self.nodes,
-        );
+        )
+        .with_hooks(self.external_abort.clone(), self.progress_cb.clone());
         let fallback_t0: Mutex<Option<MvItem>> = Mutex::new(None);
         let base_item = item.clone();
         let make_h = self.make_heuristic;
@@ -4869,6 +5173,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
             self.config,
             self.tbase,
             self.ni_cache,
+            self.dni_cache,
             self.inflight,
             self.corridor,
             self.dag,
@@ -4876,7 +5181,8 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
             self.start,
             false,
             self.nodes,
-        );
+        )
+        .with_hooks(self.external_abort.clone(), self.progress_cb.clone());
         let th_probe_pn =
             (self.tbase.gc_max_level() + MAKE_TREE_PN_PLUS).max(self.config.mt_min_pn);
         let mt_min_pn = self.config.mt_min_pn;
@@ -4884,6 +5190,13 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
         let make_h = self.make_heuristic;
         let scratches = self.scratches;
         let epoch = self.solve_epoch;
+
+        // Cap each individual `bn_search_*` call inside `parallel_warm_proof_dag` so a single
+        // heavy subtree (e.g. a GC-evicted or `NiCache`-closed node) cannot strand the other
+        // `N - 1` workers idle on `warm_cv` while one thread grinds single-threaded. Any heavy
+        // subtree that is genuinely needed by `make_tree` will be escalated to all `N` threads
+        // by `probe_or` / `probe_and`.
+        const WARM_SUBTREE_CAP: u64 = 16_384;
 
         self.pool.broadcast(|bctx| {
             let slot_id = bctx.index();
@@ -4962,9 +5275,20 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                                 dn: INFINATE - 1,
                                 sh: TSUME_MAX_DEPTH.saturating_sub(pos.count()),
                             };
+                            w.warmup_cap = Some(w.local_nodes.saturating_add(WARM_SUBTREE_CAP));
                             w.skip_root_ni = true;
                             w.bn_search_or(&pos, or_th, &mut or_item);
                             w.skip_root_ni = false;
+                            w.warmup_cap = Some(u64::MAX);
+                            while !w.path.entries.is_empty() {
+                                w.path.pop();
+                            }
+                            if w.abort
+                                && !shared.abort_bn.load(Ordering::Relaxed)
+                                && !shared.suspended.load(Ordering::Relaxed)
+                            {
+                                w.abort = false;
+                            }
 
                             min_proven_sh = u16::MAX;
                             best_proven_idx = None;
@@ -5046,7 +5370,21 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                                         && !shared.abort_bn.load(Ordering::Relaxed)
                                     {
                                         let cpos = and_pos.move_forward(ev_list[0].head_move());
+                                        w.warmup_cap =
+                                            Some(w.local_nodes.saturating_add(WARM_SUBTREE_CAP));
                                         w.bn_search_or(&cpos, ev_th, &mut ev_list[0]);
+                                        w.warmup_cap = Some(u64::MAX);
+                                        while !w.path.entries.is_empty() {
+                                            w.path.pop();
+                                        }
+                                        if w.abort {
+                                            if !shared.abort_bn.load(Ordering::Relaxed)
+                                                && !shared.suspended.load(Ordering::Relaxed)
+                                            {
+                                                w.abort = false;
+                                            }
+                                            break;
+                                        }
                                         if ev_list[0].tdata.dn == 0
                                             || ev_list[0].tdata.pn >= INFINATE - 1
                                         {
@@ -5101,7 +5439,21 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                                     break;
                                 }
                                 let child_pos = pos.move_forward(list[i].head_move());
+                                w.warmup_cap = Some(w.local_nodes.saturating_add(WARM_SUBTREE_CAP));
                                 w.bn_search_and(&child_pos, thdata, &mut list[i]);
+                                w.warmup_cap = Some(u64::MAX);
+                                while !w.path.entries.is_empty() {
+                                    w.path.pop();
+                                }
+                                if w.abort {
+                                    if !shared.abort_bn.load(Ordering::Relaxed)
+                                        && !shared.suspended.load(Ordering::Relaxed)
+                                    {
+                                        w.abort = false;
+                                        continue;
+                                    }
+                                    break;
+                                }
                             }
                         }
                     }
@@ -5133,6 +5485,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
         F: Fn(usize) -> H + Sync,
     {
         let mut warmed = false;
+        let gc_before_warm = self.tbase.gc_num();
         if !mvlist.inc()
             && mvlist.tdata.sh >= 32
             && self.pool.current_num_threads() >= 2
@@ -5147,7 +5500,8 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                 break;
             }
             self.mt_force_sh = pass == 0;
-            self.skip_sh_capped_probes = warmed && pass == 0 && !self.tbase.any_gc();
+            self.skip_sh_capped_probes =
+                warmed && pass == 0 && self.tbase.gc_num() == gc_before_warm;
             self.tbase.clear_protect();
             if !mvlist.inc() {
                 let mut list = self.acquire_list();
@@ -5230,7 +5584,6 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                     && list[i].tdata.pn != 0
                     && list[i].tdata.dn != 0
                     && list[i].tdata.sh >= th_probe_sh
-                    && !self.tbase.any_gc()
                 {
                     continue;
                 }
@@ -5294,7 +5647,11 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
             return;
         }
 
-        if self.tbase.any_gc() && mvlist.tdata.sh < list[0].tdata.sh && !list[0].inc() {
+        if !self.in_pv_extract
+            && self.tbase.gc_num() >= 64
+            && mvlist.tdata.sh < list[0].tdata.sh
+            && !list[0].inc()
+        {
             let ptsh = mvlist.tdata.sh;
             for item in list.iter_mut() {
                 if item.tdata.pn != 0 || self.suspend {
@@ -5717,11 +6074,14 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
         F: Fn(usize) -> H + Sync,
     {
         let mut expanded_or: HashSet<(u64, MKey)> = HashSet::new();
+        let mut failed_ghi_child: std::collections::HashMap<(u64, MKey), u64> =
+            std::collections::HashMap::new();
         for &ghi_node_cap in &[65_536u64, 524_288] {
             if self.config.node_limit.is_some_and(|nl| self.nodes >= nl) && ghi_node_cap > 0 {
                 break;
             }
-            let pv = self.extract_pv_inner(root, ghi_node_cap, &mut expanded_or);
+            let pv =
+                self.extract_pv_inner(root, ghi_node_cap, &mut expanded_or, &mut failed_ghi_child);
             if !pv.is_empty() && !pv.len().is_multiple_of(2) {
                 let mut end_pos = root.clone();
                 for &mv in &pv {
@@ -5753,11 +6113,13 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
         root: &P,
         ghi_max_node_cap: u64,
         expanded_or: &mut HashSet<(u64, MKey)>,
+        failed_ghi_child: &mut std::collections::HashMap<(u64, MKey), u64>,
     ) -> Vec<Move>
     where
         H: SearchHeuristic<P> + Clone + Send + Sync,
         F: Fn(usize) -> H + Sync,
     {
+        let mut ghi_probe_nodes = 0u64;
         let mut pv = Vec::new();
         let mut seen: std::collections::HashMap<(u64, MKey), usize> =
             std::collections::HashMap::new();
@@ -5907,7 +6269,26 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                                 {
                                     let child = pos.move_forward(item.head_move());
                                     if ghi_here && has_any_proven_child {
+                                        if !best_valid_pv.is_empty() && ghi_probe_nodes >= 8_000_000
+                                        {
+                                            break 'probe_or;
+                                        }
+                                        let ckey = (child.zkey(), child.mkey(root_tn));
+                                        if failed_ghi_child.get(&ckey).copied().unwrap_or(0)
+                                            >= node_cap
+                                        {
+                                            continue;
+                                        }
+                                        let n0 = self.nodes;
                                         self.probe_and_bounded(&child, th, item, node_cap);
+                                        ghi_probe_nodes = ghi_probe_nodes
+                                            .saturating_add(self.nodes.saturating_sub(n0));
+                                        if item.tdata.pn != 0 {
+                                            failed_ghi_child
+                                                .entry(ckey)
+                                                .and_modify(|v| *v = (*v).max(node_cap))
+                                                .or_insert(node_cap);
+                                        }
                                     } else {
                                         self.probe_and(&child, th, item);
                                     }
@@ -6145,7 +6526,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                 }
                 if !is_trailing_futile
                     && !self.suspend
-                    && self.nodes.saturating_sub(pv_start_nodes) < 64_000_000
+                    && self.nodes.saturating_sub(pv_start_nodes) < 4_000_000
                     && !self.config.node_limit.is_some_and(|nl| self.nodes >= nl)
                     && list.iter().all(|it| it.tdata.pn == 0)
                     && list.iter().any(|it| {
@@ -6449,6 +6830,7 @@ pub struct ParallelEngine {
     pool: rayon::ThreadPool,
     tbase: SharedTBase,
     ni_cache: SharedNiCache,
+    dni_cache: SharedNiCache,
     inflight: InFlightTable,
     corridor: SharedCorridorTable,
     dag: SharedDagTable,
@@ -6469,18 +6851,19 @@ impl ParallelEngine {
             .build()
             .expect("failed to build parallel solver thread pool");
         let (ni_buckets, ni_meta) = if hash_mb >= 32768 {
-            (65536, 1_048_576)
+            (65_536, 2_097_152)
         } else if hash_mb >= 4096 {
-            (16384, 262144)
+            (16_384, 524_288)
         } else if hash_mb >= 512 {
-            (8192, 262144)
+            (8_192, 262_144)
         } else {
-            (2048, 65536)
+            (2_048, 65_536)
         };
         Self {
             pool,
             tbase: SharedTBase::new(hash_mb),
             ni_cache: SharedNiCache::new(ni_buckets, ni_meta),
+            dni_cache: SharedNiCache::new(ni_buckets, ni_meta),
             inflight: InFlightTable::new(),
             corridor: SharedCorridorTable::new(),
             dag: SharedDagTable::new(hash_mb),
@@ -6554,6 +6937,7 @@ impl ParallelEngine {
     {
         self.tbase.clear();
         self.ni_cache.clear();
+        self.dni_cache.clear();
         self.corridor.clear();
         self.dag.clear();
         self.last_cycle_stats = None;
@@ -6580,6 +6964,7 @@ impl ParallelEngine {
             config,
             &self.tbase,
             &self.ni_cache,
+            &self.dni_cache,
             &self.inflight,
             &self.corridor,
             &self.dag,
@@ -6746,9 +7131,11 @@ impl ParallelEngine {
         }
         let max_thpn = shared.max_thpn.load(Ordering::Relaxed);
 
-        let post_cfg = if mvlist.tdata.pn == 0 && !suspend {
+        let bn_solved_mate = mvlist.tdata.pn == 0 && !suspend;
+        let post_cfg = if bn_solved_mate {
             let mut c = config.clone();
-            c.node_limit = Some(bn_nodes.saturating_add(150_000_000));
+            let post_budget = (bn_nodes / 4).clamp(150_000_000, 1_000_000_000);
+            c.node_limit = Some(bn_nodes.saturating_add(post_budget));
             c.time_limit_secs = None;
             Some(c)
         } else {
@@ -6760,6 +7147,7 @@ impl ParallelEngine {
             config: eff_post_cfg,
             tbase: &self.tbase,
             ni_cache: &self.ni_cache,
+            dni_cache: &self.dni_cache,
             inflight: &self.inflight,
             corridor: &self.corridor,
             dag: &self.dag,
@@ -6800,7 +7188,7 @@ impl ParallelEngine {
         }
         suspend = post.suspend;
 
-        let mut mate = if mvlist.tdata.pn == 0 && !post.error && !suspend {
+        let mut mate = if mvlist.tdata.pn == 0 && !post.error && (!suspend || bn_solved_mate) {
             Some(true)
         } else if mvlist.tdata.dn == 0 && !post.error {
             Some(false)
@@ -6810,7 +7198,8 @@ impl ParallelEngine {
 
         let pv_cfg = if mate == Some(true) {
             let mut c = config.clone();
-            c.node_limit = Some(post.nodes.saturating_add(150_000_000));
+            let pv_budget = (post.nodes / 4).clamp(150_000_000, 1_000_000_000);
+            c.node_limit = Some(post.nodes.saturating_add(pv_budget));
             c.time_limit_secs = None;
             Some(c)
         } else {
@@ -6818,7 +7207,7 @@ impl ParallelEngine {
         };
         if let Some(ref c) = pv_cfg {
             post.config = c;
-            post.suspend = suspend;
+            post.suspend = false;
         }
 
         let pv = if mate == Some(true) {

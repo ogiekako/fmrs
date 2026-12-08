@@ -58,13 +58,26 @@ fn same_dn_regime(target_dp: i16, src_dp: i16) -> bool {
         || src_dp >= (SUM_DN_MAX_DEPTH as i16)
 }
 
+/// Safe upward propagation bound for `pn` writes: only propagate from shallower-or-equal depths
+/// (`src_dp <= target_dp`) so deep detour/cycle inflation never overwrites shallow spine entries.
 #[inline(always)]
-fn valid_dom_pn(target_dp: i16, src_dp: i16, pn: u32) -> bool {
+fn valid_dom_pn_write(target_dp: i16, src_dp: i16, pn: u32) -> bool {
     pn < INFINATE - 2
         && src_dp >= 0
         && src_dp <= target_dp
         && src_dp < 1850
         && same_pn_regime(target_dp, src_dp)
+}
+
+/// Safe dominance bound for `pn` reads: allow arbitrary `pn` from shallower-or-equal depths
+/// (`src_dp <= target_dp`), plus small `pn <= 16` hints within `+64` plies for transposition
+/// sharing while preventing deep-to-shallow high-`pn` inflation chains.
+#[inline(always)]
+fn valid_dom_pn(target_dp: i16, src_dp: i16, pn: u32) -> bool {
+    pn < INFINATE - 2
+        && (0..1850).contains(&src_dp)
+        && same_pn_regime(target_dp, src_dp)
+        && (src_dp <= target_dp || (src_dp <= target_dp.saturating_add(64) && pn <= 16))
 }
 
 #[inline(always)]
@@ -1908,7 +1921,7 @@ impl ShardSlot {
                         dom_dn = head_td.dn;
                     }
                     if !mcard.cur && !in_path(ks.zkey, mcard.mkey) {
-                        if valid_dom_pn(mcard.head_dp, target_dp, mv.tdata.pn)
+                        if valid_dom_pn_write(mcard.head_dp, target_dp, mv.tdata.pn)
                             && mv.tdata.pn > head_td.pn
                         {
                             let mut updated_td = head_td;
@@ -1928,7 +1941,9 @@ impl ShardSlot {
                             if valid_dom_dn(target_dp, ndp, ntd.dn) && ntd.dn > dom_dn {
                                 dom_dn = ntd.dn;
                             }
-                            if valid_dom_pn(ndp, target_dp, mv.tdata.pn) && mv.tdata.pn > ntd.pn {
+                            if valid_dom_pn_write(ndp, target_dp, mv.tdata.pn)
+                                && mv.tdata.pn > ntd.pn
+                            {
                                 ntd.pn = mv.tdata.pn;
                                 ts.w0.store(pack_w2(ntd, ndp, false), Ordering::Relaxed);
                             }
@@ -2064,7 +2079,7 @@ impl ShardSlot {
         let mut hit_head = false;
         if card.head_dp == target_dp {
             hit_head = true;
-        } else if valid_dom_pn(card.head_dp, target_dp, new_td.pn)
+        } else if valid_dom_pn_write(card.head_dp, target_dp, new_td.pn)
             && new_td.pn > card.head_tdata.pn
         {
             card.head_tdata.pn = new_td.pn;
@@ -2083,7 +2098,7 @@ impl ShardSlot {
             if ndp == target_dp {
                 same_tl = tl;
             } else {
-                if valid_dom_pn(ndp, target_dp, new_td.pn) && new_td.pn > ntd.pn {
+                if valid_dom_pn_write(ndp, target_dp, new_td.pn) && new_td.pn > ntd.pn {
                     ntd.pn = new_td.pn;
                     ts.w0.store(pack_w2(ntd, ndp, false), Ordering::Relaxed);
                 }

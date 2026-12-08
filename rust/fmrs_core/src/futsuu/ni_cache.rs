@@ -32,6 +32,7 @@ pub(crate) unsafe fn alloc_zeroed_slice<T>(len: usize) -> Box<[T]> {
 pub const MAX_HAND: MKey = MKey::new(18, 4, 4, 4, 4, 2, 2);
 pub const MIN_NI_INSERT_WORK: u64 = 8;
 pub const MIN_NI_INSERT_SH: u16 = 3;
+pub const MIN_DNI_INSERT_WORK: u64 = 12;
 
 /// Exact 81-square bitmask (`bits 0..81`).
 pub const NI_SQ_MASK: u128 = (1u128 << 81) - 1;
@@ -52,6 +53,16 @@ const NI_CAP_SHIFT: u32 = 112;
 const NI_LANCE_COLS_MASK: u16 = 0x07fc;
 const NI_CAP_MASK: u16 = 0x07ff;
 const NI_SLIDER_MASK: u16 = 0x3fff;
+
+/// Merge two packed `NiCache` masks (without `cap_unique`) via bitwise OR of `sq_mask`,
+/// `req_absent`, and `node_pm`.
+#[inline(always)]
+pub const fn merge_ni_masks(a: u128, b: u128) -> u128 {
+    let sq = (a & NI_SQ_MASK) | (b & NI_SQ_MASK);
+    let req = (((a >> NI_REQ_SHIFT) as u16) | ((b >> NI_REQ_SHIFT) as u16)) & NI_SLIDER_MASK;
+    let pm = (((a >> NI_PM_SHIFT) as u16) | ((b >> NI_PM_SHIFT) as u16)) & NI_SLIDER_MASK;
+    pack_ni_mask(sq, req, pm)
+}
 
 /// Bit `2 + col` (`col = 0..9`): requires White has 0 unpromoted `Lance`s on board in column `col`.
 #[inline(always)]
@@ -225,6 +236,15 @@ impl BoardPlanes {
         let w_lance = self.white & self.k1 & !(self.prom | self.k0 | self.k2);
         white_slider_mask_from_bbs(w_bish, w_rook, w_lance)
     }
+
+    #[inline(always)]
+    pub fn black_slider_present_mask(&self) -> u16 {
+        let b_k12 = self.black & self.k1 & self.k2;
+        let b_bish = b_k12 & !self.k0;
+        let b_rook = b_k12 & self.k0;
+        let b_lance = self.black & self.k1 & !(self.prom | self.k0 | self.k2);
+        white_slider_mask_from_bbs(b_bish, b_rook, b_lance)
+    }
 }
 
 impl NiFootprint {
@@ -294,6 +314,23 @@ pub fn mkey_min_dec_sat(mut m: MKey, ktype: u8) -> MKey {
 #[inline(always)]
 pub fn proof_tbase_mkey(att_min: MKey, def_max: MKey, att_cur: MKey, def_cur: MKey) -> MKey {
     crate::futsuu::futsuu_kernel::proof_tbase_mkey_kernel(att_min, def_max, att_cur, def_cur)
+}
+
+/// Dual of [`proof_tbase_mkey`]: convert a 2-hand disproof bound `(def_min, att_max)` into a
+/// 1-hand `TBase` disproof `att_mkey` valid on a board whose total hand pieces are
+/// `att_cur + def_cur`: any `att <= out` satisfies both `att <= att_max` and `def >= def_min`.
+#[inline(always)]
+pub fn disproof_tbase_mkey(def_min: MKey, att_max: MKey, att_cur: MKey, def_cur: MKey) -> MKey {
+    let mut out = MKey::EMPTY;
+    let mut kt = 1u8;
+    while kt <= 7 {
+        let tot = att_cur.get(kt).saturating_add(def_cur.get(kt));
+        let cap_by_def = tot.saturating_sub(def_min.get(kt));
+        let v = att_max.get(kt).min(cap_by_def);
+        mkey_set(&mut out, kt, v);
+        kt += 1;
+    }
+    out
 }
 
 /// Result of a successful `NiCache` lookup.
@@ -1122,13 +1159,51 @@ impl SharedNiCache {
 
     #[inline]
     pub fn insert(&self, ring_hash: u64, planes: &BoardPlanes, fp: &NiFootprint, work: u64) {
-        if !fp.valid || work < MIN_NI_INSERT_WORK || fp.sh < MIN_NI_INSERT_SH {
+        self.insert_with_mode(ring_hash, planes, fp, work, false);
+    }
+
+    /// Insert a pure (non-repetition) disproof (`dn == 0`) footprint where `fp.att_min` stores
+    /// `def_min` (minimum defender hand) and `fp.def_max` stores `att_max` (maximum attacker hand),
+    /// and `req_absent` guards against additional on-board Black sliders.
+    #[inline]
+    pub fn insert_disproof(
+        &self,
+        ring_hash: u64,
+        planes: &BoardPlanes,
+        fp: &NiFootprint,
+        work: u64,
+    ) {
+        self.insert_with_mode(ring_hash, planes, fp, work, true);
+    }
+
+    #[inline]
+    fn insert_with_mode(
+        &self,
+        ring_hash: u64,
+        planes: &BoardPlanes,
+        fp: &NiFootprint,
+        work: u64,
+        is_disproof: bool,
+    ) {
+        if !fp.valid {
+            return;
+        }
+        if is_disproof {
+            if work < MIN_DNI_INSERT_WORK {
+                return;
+            }
+        } else if work < MIN_NI_INSERT_WORK || fp.sh < MIN_NI_INSERT_SH {
             return;
         }
         let Some((sq_mask, req_absent)) = resolve_ni_mask(fp.mask) else {
             return;
         };
-        if (req_absent & planes.white_slider_present_mask()) != 0 {
+        let slider_pm = if is_disproof {
+            planes.black_slider_present_mask()
+        } else {
+            planes.white_slider_present_mask()
+        };
+        if (req_absent & slider_pm) != 0 {
             return;
         }
         if sq_mask.count_ones() >= 68 {
@@ -1432,6 +1507,100 @@ impl SharedNiCache {
         }
         best
     }
+
+    /// Exact non-interference disproof (`dn == 0`) lookup.
+    /// Matches when `planes` agrees on `sq_mask`, has no forbidden Black sliders (`req_absent`),
+    /// and satisfies `def_cur >= def_min` and `att_cur <= att_max`.
+    #[inline(always)]
+    pub fn lookup_disproof_hit(
+        &self,
+        ring_hash: u64,
+        planes: &BoardPlanes,
+        att_cur: MKey,
+        def_cur: MKey,
+    ) -> Option<(NiHit, u16)> {
+        let idx = (ring_hash as usize) & self.bucket_mask;
+        let seq_ref = unsafe { self.bucket_seqs.get_unchecked(idx) };
+        let s0 = seq_ref.load(Ordering::Acquire);
+        if (s0 & 1) != 0 {
+            return None;
+        }
+        let tb = unsafe { self.bucket_tags.get_unchecked(idx) };
+        let t0 = tb.words[0].load(Ordering::Relaxed);
+        if t0 == 0 {
+            return None;
+        }
+
+        let tag8 = ring_tag8(ring_hash);
+        let win_shift = ring_win_shift(ring_hash);
+        let q_black = (planes.black >> win_shift) as u64;
+        let q_white = (planes.white >> win_shift) as u64;
+        let win_b = unsafe { self.win.get_unchecked(idx) };
+
+        let mut cand16: u32;
+        #[cfg(target_arch = "x86_64")]
+        {
+            if std::arch::is_x86_feature_detected!("avx2") {
+                cand16 = unsafe { match_win_bucket16_avx2(win_b, tb, t0, tag8, q_black, q_white) };
+            } else {
+                cand16 = match_win_bucket16_scalar(win_b, tb, t0, tag8, q_black, q_white);
+            }
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            cand16 = match_win_bucket16_scalar(win_b, tb, t0, tag8, q_black, q_white);
+        }
+
+        if cand16 == 0 {
+            return None;
+        }
+
+        let q_pm = planes.black_slider_present_mask();
+        let ring_hi = (ring_hash >> 32) as u32;
+        let rest_b = unsafe { self.rest.get_unchecked(idx) };
+        let cold_b = unsafe { self.cold.get_unchecked(idx) };
+
+        while cand16 != 0 {
+            let way = cand16.trailing_zeros() as usize;
+            cand16 &= cand16 - 1;
+            let r = &rest_b.ways[way];
+            let (h_ring_hi, h_sh, h_work) = unpack_rest_meta(r.packed.load(Ordering::Relaxed));
+            if h_ring_hi != ring_hi {
+                continue;
+            }
+            let (h_def_min, h_att_max, h_req_absent) = unpack_mkeys_with_req(
+                r.att_min.load(Ordering::Relaxed),
+                r.def_max.load(Ordering::Relaxed),
+            );
+            if (q_pm & h_req_absent) != 0
+                || !def_cur.ge_all(h_def_min)
+                || !h_att_max.ge_all(att_cur)
+            {
+                continue;
+            }
+            let (c_planes, c_mask, _, _) = cold_b.ways[way].load_relaxed();
+            fence(Ordering::Acquire);
+            if seq_ref.load(Ordering::Relaxed) != s0 {
+                return None;
+            }
+            if planes.eq_on_mask(&c_planes, c_mask) {
+                let hit = NiHit {
+                    mask: pack_ni_mask(c_mask, h_req_absent, 0),
+                    att_min: h_def_min,
+                    def_max: h_att_max,
+                    tdata: TData {
+                        pn: INFINATE,
+                        dn: 0,
+                        sh: h_sh,
+                    },
+                    hinc: false,
+                    nouse: 0,
+                };
+                return Some((hit, h_work));
+            }
+        }
+        None
+    }
 }
 
 #[inline(always)]
@@ -1698,6 +1867,7 @@ impl LocalMetaTable {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::futsuu::types::Turn;
     use crate::futsuu::{FmrsPos, PositionBackend, SearchConfig, Solver};
 
     #[test]
@@ -2157,5 +2327,336 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn test_disproof_ni_soundness_adversarial() {
+        use crate::futsuu::types::{SHI, SKA, SKY, SRY, SUM};
+
+        // 1. Verify `black_slider_present_mask` matches board scan on random positions.
+        let mut rng = 0x1234_5678_9abc_def0u64;
+        let mut next_u64 = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+        let toks = [
+            "P", "L", "N", "S", "G", "B", "R", "+P", "+L", "+N", "+S", "+B", "+R", "p", "l", "n",
+            "s", "g", "b", "r",
+        ];
+        for trial in 0..400usize {
+            let mut grid = [[""; 9]; 9];
+            grid[(next_u64() % 9) as usize][(next_u64() % 9) as usize] = "k";
+            for _ in 0..((trial % 20) + 1) {
+                let r = (next_u64() % 9) as usize;
+                let f = (next_u64() % 9) as usize;
+                if !grid[r][f].is_empty() {
+                    continue;
+                }
+                let tok = toks[(next_u64() as usize) % toks.len()];
+                if (tok == "P" || tok == "L") && r == 0 {
+                    continue;
+                }
+                if tok == "N" && r <= 1 {
+                    continue;
+                }
+                if (tok == "p" || tok == "l") && r == 8 {
+                    continue;
+                }
+                if tok == "n" && r >= 7 {
+                    continue;
+                }
+                grid[r][f] = tok;
+            }
+            let mut sfen = String::new();
+            for r in 0..9 {
+                if r > 0 {
+                    sfen.push('/');
+                }
+                let mut empty = 0;
+                for f in 0..9 {
+                    if grid[r][f].is_empty() {
+                        empty += 1;
+                    } else {
+                        if empty > 0 {
+                            sfen.push_str(&empty.to_string());
+                            empty = 0;
+                        }
+                        sfen.push_str(grid[r][f]);
+                    }
+                }
+                if empty > 0 {
+                    sfen.push_str(&empty.to_string());
+                }
+            }
+            sfen.push_str(" b - 1");
+            let pos = FmrsPos::from_sfen(&sfen).unwrap();
+            let planes = pos.ni_planes();
+            let got = planes.black_slider_present_mask();
+            let mut want = 0u16;
+            let mut bish = 0usize;
+            let mut rook = 0usize;
+            let mut lcol = [0usize; 9];
+            for rank in 0..9 {
+                for file in 0..9 {
+                    let k = pos.board_at(rank * 9 + file);
+                    if k == SKA || k == SUM {
+                        want |= REQ_NO_W_BISH;
+                        bish += 1;
+                    } else if k == SHI || k == SRY {
+                        want |= REQ_NO_W_ROOK;
+                        rook += 1;
+                    } else if k == SKY {
+                        want |= req_no_w_lance_col(file);
+                        lcol[file] += 1;
+                    }
+                }
+            }
+            if bish >= 2 {
+                want |= REQ_AT_MOST_1_W_BISH;
+            }
+            if rook >= 2 {
+                want |= REQ_AT_MOST_1_W_ROOK;
+            }
+            if lcol.iter().any(|&c| c >= 2) {
+                want |= REQ_AT_MOST_1_W_LANCE_PER_COL;
+            }
+            assert_eq!(got, want, "black slider mismatch on {}", sfen);
+        }
+
+        // 2. Disproof footprint soundness: empty-check OR position (nomate) must reject distant
+        //    added Black Rook/Bishop/Lance that create a check, while hitting when an unrelated
+        //    distant White piece is added!
+        let p_base = FmrsPos::from_sfen("8k/9/9/9/9/9/9/9/9 b - 1").unwrap();
+        let (mask, att_max) = p_base.ni_disproof_or_local(&[]).expect("base disproof");
+        let fp = NiFootprint {
+            valid: true,
+            mask,
+            att_min: MKey::EMPTY,
+            def_max: att_max,
+            sh: 0,
+            hinc: false,
+            nouse: 0,
+        };
+        let cache = SharedNiCache::new(64, 1024);
+        let (planes_b, rhash_b) = p_base.ni_planes_and_ring_hash();
+        cache.insert_disproof(rhash_b, &planes_b, &fp, 32);
+
+        // Unrelated White Pawn at 9i: still nomate -> MUST HIT!
+        let p_ok = FmrsPos::from_sfen("8k/9/9/9/9/9/9/9/p8 b - 1").unwrap();
+        let (pl_ok, rh_ok) = p_ok.ni_planes_and_ring_hash();
+        assert!(cache
+            .lookup_disproof_hit(rh_ok, &pl_ok, p_ok.mkey(Turn::Sente), p_ok.mkey(Turn::Gote))
+            .is_some());
+
+        // Adversarial: adding a Black Rook at 9h (can slide to 1h/9a check!) -> MUST MISS!
+        let p_rook = FmrsPos::from_sfen("8k/9/9/9/9/9/9/R8/9 b - 1").unwrap();
+        let (pl_r, rh_r) = p_rook.ni_planes_and_ring_hash();
+        assert!(cache
+            .lookup_disproof_hit(
+                rh_r,
+                &pl_r,
+                p_rook.mkey(Turn::Sente),
+                p_rook.mkey(Turn::Gote)
+            )
+            .is_none());
+
+        // Adversarial: adding a Black Bishop at 9h -> MUST MISS!
+        let p_bish = FmrsPos::from_sfen("8k/9/9/9/9/9/9/B8/9 b - 1").unwrap();
+        let (pl_bi, rh_bi) = p_bish.ni_planes_and_ring_hash();
+        assert!(cache
+            .lookup_disproof_hit(
+                rh_bi,
+                &pl_bi,
+                p_bish.mkey(Turn::Sente),
+                p_bish.mkey(Turn::Gote)
+            )
+            .is_none());
+
+        // Adversarial: adding a Black Gold in hand -> MUST MISS (`att_max.ki == 0`)!
+        let p_hand = FmrsPos::from_sfen("8k/9/9/9/9/9/9/9/9 b G 1").unwrap();
+        let (pl_h, rh_h) = p_hand.ni_planes_and_ring_hash();
+        assert!(cache
+            .lookup_disproof_hit(
+                rh_h,
+                &pl_h,
+                p_hand.mkey(Turn::Sente),
+                p_hand.mkey(Turn::Gote)
+            )
+            .is_none());
+
+        // 3. Verify `disproof_tbase_mkey` invariants.
+        let dm = MKey::new(2, 0, 1, 0, 0, 0, 0);
+        let am = MKey::new(18, 4, 4, 0, 4, 2, 2);
+        let ac = MKey::new(3, 1, 1, 0, 1, 0, 0);
+        let dc = MKey::new(5, 0, 2, 0, 0, 0, 0);
+        let tb = disproof_tbase_mkey(dm, am, ac, dc);
+        assert!(tb.ge_all(ac));
+        assert!(am.ge_all(tb));
+        assert_eq!(tb.fu(), 6); // tot=8, def_min=2 => max att=6
+        assert_eq!(tb.ke(), 2); // tot=3, def_min=1 => max att=2
+        assert_eq!(tb.gi(), 0); // att_max=0 => 0
+
+        // 4. Randomized fuzz check across 200 small single-king puzzles: 4T `use_ni_cache=true`
+        //    (exercising both Proof NiCache futile-rescue and Disproof NiCache) MUST match 1T
+        //    ground-truth `use_ni_cache=false` on every solved position!
+        let mut s_ref = Solver::new(SearchConfig {
+            hash_mb: 16,
+            threads: 1,
+            use_ni_cache: false,
+            use_cycle_skip: false,
+            node_limit: Some(15_000),
+            ..Default::default()
+        });
+        let mut s_par = Solver::new(SearchConfig {
+            hash_mb: 32,
+            threads: 4,
+            use_ni_cache: true,
+            use_cycle_skip: false,
+            node_limit: Some(60_000),
+            ..Default::default()
+        });
+        let piece_pool = [
+            "P", "L", "N", "S", "G", "B", "R", "+P", "+B", "+R", "p", "l", "n", "s", "g", "b", "r",
+        ];
+        let hands = [
+            "G", "S", "2G", "R", "B", "GS", "GN", "GL", "2P", "BG", "RG", "GLP",
+        ];
+        let mut checked = 0usize;
+        for trial in 0..300usize {
+            let mut grid = [[""; 9]; 9];
+            let kr = (next_u64() % 3) as usize;
+            let kf = (next_u64() % 5) as usize;
+            grid[kr][kf] = "k";
+            for _ in 0..((trial % 7) + 4) {
+                let r = (next_u64() % 5) as usize;
+                let f = (next_u64() % 6) as usize;
+                if !grid[r][f].is_empty() {
+                    continue;
+                }
+                let tok = piece_pool[(next_u64() as usize) % piece_pool.len()];
+                if (tok == "P" || tok == "L") && r == 0 {
+                    continue;
+                }
+                if tok == "N" && r <= 1 {
+                    continue;
+                }
+                if (tok == "p" || tok == "l") && r == 8 {
+                    continue;
+                }
+                if tok == "n" && r >= 7 {
+                    continue;
+                }
+                // avoid double pawn
+                if tok == "P" && (0..9).any(|rr| grid[rr][f] == "P") {
+                    continue;
+                }
+                if tok == "p" && (0..9).any(|rr| grid[rr][f] == "p") {
+                    continue;
+                }
+                grid[r][f] = tok;
+            }
+            let mut sfen = String::new();
+            for r in 0..9 {
+                if r > 0 {
+                    sfen.push('/');
+                }
+                let mut empty = 0;
+                for f in 0..9 {
+                    if grid[r][f].is_empty() {
+                        empty += 1;
+                    } else {
+                        if empty > 0 {
+                            sfen.push_str(&empty.to_string());
+                            empty = 0;
+                        }
+                        sfen.push_str(grid[r][f]);
+                    }
+                }
+                if empty > 0 {
+                    sfen.push_str(&empty.to_string());
+                }
+            }
+            let h = hands[trial % hands.len()];
+            sfen.push_str(" b ");
+            sfen.push_str(h);
+            sfen.push_str(" 1");
+            let Ok(root) = FmrsPos::from_sfen(&sfen) else {
+                continue;
+            };
+            if root.n_oute() != 0 || root.pos_aux().checked_slow(crate::piece::Color::WHITE) {
+                continue;
+            }
+            // Respect standard Shogi piece-count limits so captures never overflow `Hands`.
+            let mut cnt = [0u8; 7];
+            for sq in 0..81 {
+                let k = root.board_at(sq);
+                let kt = match k {
+                    crate::futsuu::types::SFU
+                    | crate::futsuu::types::STO
+                    | crate::futsuu::types::GFU
+                    | crate::futsuu::types::GTO => Some(0),
+                    crate::futsuu::types::SKY
+                    | crate::futsuu::types::SNY
+                    | crate::futsuu::types::GKY
+                    | crate::futsuu::types::GNY => Some(1),
+                    crate::futsuu::types::SKE
+                    | crate::futsuu::types::SNK
+                    | crate::futsuu::types::GKE
+                    | crate::futsuu::types::GNK => Some(2),
+                    crate::futsuu::types::SGI
+                    | crate::futsuu::types::SNG
+                    | crate::futsuu::types::GGI
+                    | crate::futsuu::types::GNG => Some(3),
+                    crate::futsuu::types::SKI | crate::futsuu::types::GKI => Some(4),
+                    crate::futsuu::types::SKA
+                    | crate::futsuu::types::SUM
+                    | crate::futsuu::types::GKA
+                    | crate::futsuu::types::GUM => Some(5),
+                    crate::futsuu::types::SHI
+                    | crate::futsuu::types::SRY
+                    | crate::futsuu::types::GHI
+                    | crate::futsuu::types::GRY => Some(6),
+                    _ => None,
+                };
+                if let Some(i) = kt {
+                    cnt[i] += 1;
+                }
+            }
+            let att_h = root.mkey(Turn::Sente);
+            let def_h = root.mkey(Turn::Gote);
+            let caps = [18u8, 4, 4, 4, 4, 2, 2];
+            let kts = [
+                crate::futsuu::types::FU,
+                crate::futsuu::types::KY,
+                crate::futsuu::types::KE,
+                crate::futsuu::types::GI,
+                crate::futsuu::types::KI,
+                crate::futsuu::types::KA,
+                crate::futsuu::types::HI,
+            ];
+            if (0..7).any(|i| cnt[i] + att_h.get(kts[i]) + def_h.get(kts[i]) > caps[i]) {
+                continue;
+            }
+            let r_ref = s_ref.solve(&root);
+            if r_ref.mate.is_none() {
+                continue;
+            }
+            let r_par = s_par.solve(&root);
+            if r_par.mate.is_some() {
+                assert_eq!(
+                    r_par.mate, r_ref.mate,
+                    "Disproof/Proof NiCache soundness mismatch on sfen={}",
+                    sfen
+                );
+                checked += 1;
+            }
+        }
+        assert!(
+            checked >= 50,
+            "expected >= 50 fuzzed positions, got {}",
+            checked
+        );
     }
 }

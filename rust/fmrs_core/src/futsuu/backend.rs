@@ -137,7 +137,11 @@ pub trait PositionBackend: Clone + Send + Sync {
     }
 
     /// Append all legal evasion moves (AND node) into `out` using an [`HsOracle`] (`TBase` or `WorkerTBase`).
-    fn generate_evasion_with<O: HsOracle>(&self, oracle: &mut O, out: &mut Vec<MvItem>) -> (bool, bool);
+    fn generate_evasion_with<O: HsOracle>(
+        &self,
+        oracle: &mut O,
+        out: &mut Vec<MvItem>,
+    ) -> (bool, bool);
 
     /// Append all legal evasion moves (AND node) into `out`, returning `(invalid_drops, invalid_moves)`.
     #[inline]
@@ -201,7 +205,22 @@ pub trait PositionBackend: Clone + Send + Sync {
     }
 
     #[inline(always)]
+    fn ni_proof_and_futile_local(&self, _evasions: &[MvItem]) -> Option<(u128, MKey)> {
+        None
+    }
+
+    #[inline(always)]
     fn ni_proof_or_move_mask(&self, _mv: Move, _child_sh: u16) -> Option<u128> {
+        None
+    }
+
+    #[inline(always)]
+    fn ni_disproof_or_local(&self, _checks: &[MvItem]) -> Option<(u128, MKey)> {
+        None
+    }
+
+    #[inline(always)]
+    fn ni_disproof_and_move_mask(&self, _ev: Move) -> Option<(u128, MKey)> {
         None
     }
 }

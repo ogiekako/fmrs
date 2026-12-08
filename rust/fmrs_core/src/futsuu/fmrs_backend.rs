@@ -6,8 +6,9 @@ use smallvec::SmallVec;
 
 use crate::futsuu::backend::{HsOracle, OnePlyMate, PositionBackend};
 use crate::futsuu::ni_cache::{
-    mkey_set, pack_ni_mask, pack_ni_mask_cap, req_no_w_lance_col, white_slider_mask_from_bbs,
-    BoardPlanes, MAX_HAND, REQ_NO_W_BISH, REQ_NO_W_ROOK,
+    merge_ni_masks, mkey_set, pack_ni_mask, pack_ni_mask_cap, req_no_w_lance_col,
+    white_slider_mask_from_bbs, BoardPlanes, MAX_HAND, REQ_AT_MOST_1_W_BISH, REQ_AT_MOST_1_W_ROOK,
+    REQ_NO_W_BISH, REQ_NO_W_ROOK,
 };
 use crate::futsuu::types::{
     KeyState, MKey, Move, MoveChain, MvItem, Turn, DISTANCE, FU, GFU, GGI, GHI, GI, GKA, GKE, GKI,
@@ -1758,6 +1759,142 @@ impl PositionBackend for FmrsPos {
         self.ni_proof_and_common(evasions)
     }
 
+    fn ni_proof_and_futile_local(&self, evasions: &[MvItem]) -> Option<(u128, MKey)> {
+        if !self.pos.turn().is_white() || self.black_ou != NO_SQ {
+            return None;
+        }
+        for it in evasions {
+            if it.has_tail() {
+                return None;
+            }
+        }
+        let atk = self.attacker?;
+        if atk.double_check.is_some() || !atk.kind.is_line_piece() {
+            return None;
+        }
+        let ou = self.white_ou as usize;
+        let atk_sq = self.attack_sq as usize;
+        let mut kept_drop_dests = 0u128;
+        let mut has_inter_move = false;
+        for it in evasions {
+            let m = it.head_move();
+            if m.is_drop() {
+                kept_drop_dests |= 1u128 << sq_to_fmrs(m.dest()).index();
+            } else if m.prev_pos as usize == ou || m.dest() == atk_sq {
+                return None;
+            } else {
+                has_inter_move = true;
+            }
+        }
+        let (mut combined_packed, def_max) = self.ni_proof_and_common(evasions)?;
+        let wk = sq_to_fmrs(ou);
+        let between = BitBoard::between(atk.pos, wk).u128();
+        let omitted = between & !kept_drop_dests;
+        if omitted == 0 {
+            return Some((combined_packed, def_max));
+        }
+
+        let occ = self.pos.occupied_bb();
+        let black_bb = self.pos.color_bb(Color::BLACK);
+        let white_turn = self.pos.turn();
+        let white_bb = self.pos.color_bb(white_turn);
+
+        for dest_sq in BitBoard::from_u128(omitted) {
+            let d = SQ_FROM_FMRS[dest_sq.index()] as usize;
+            let local_ok = if !self.self_effect_contains(d) {
+                true
+            } else {
+                DISTANCE[ou][atk_sq] == 2
+                    && !has_inter_move
+                    && !has_attack_on_masked(&self.pos, white_turn, white_bb, occ, dest_sq, true)
+            };
+            if !local_ok {
+                return None;
+            }
+
+            let mut candidates = (king_power(dest_sq) & black_bb)
+                | (knight_power(Color::WHITE, dest_sq)
+                    & self.pos.bitboard(Color::BLACK, Kind::Knight));
+            candidates |= lance_reachable(occ, Color::WHITE, dest_sq)
+                & self.pos.bitboard(Color::BLACK, Kind::Lance);
+            candidates |= bishop_reachable(occ, dest_sq) & (self.pos.bishopish() & black_bb);
+            candidates |= rook_reachable(occ, dest_sq) & (self.pos.rookish() & black_bb);
+
+            let mut found_mask: Option<u128> = None;
+            'cand: for src_sq in candidates {
+                let src_kind = self.pos.must_get_kind(src_sq);
+                if src_kind == Kind::King
+                    || !power(Color::WHITE, dest_sq, src_kind).contains(src_sq)
+                {
+                    continue;
+                }
+                let can_prom =
+                    src_kind.promote().is_some() && (src_sq.row() < 3 || dest_sq.row() < 3);
+                let must_prom = match src_kind {
+                    Kind::Pawn | Kind::Lance => dest_sq.row() == 0,
+                    Kind::Knight => dest_sq.row() <= 1,
+                    _ => false,
+                };
+                let try_proms: &[bool] = if must_prom {
+                    &[true]
+                } else if can_prom {
+                    &[true, false]
+                } else {
+                    &[false]
+                };
+                for &promote in try_proms {
+                    let mut test_pos = self.pos.clone();
+                    test_pos.set_turn(Color::BLACK);
+                    test_pos.do_move(&Movement::move_with_opt_hints(
+                        src_sq,
+                        Some(src_kind),
+                        dest_sq,
+                        promote,
+                        None,
+                    ));
+                    let Some(new_atk) = attacker(&test_pos, Color::WHITE, false) else {
+                        continue;
+                    };
+                    if new_atk.double_check.is_none()
+                        && !BitBoard::between(new_atk.pos, wk).is_empty()
+                    {
+                        continue;
+                    }
+                    if !crate::futsuu::futsuu_kernel::is_checkmate_pos(&test_pos, new_atk) {
+                        continue;
+                    }
+                    let child = FmrsPos {
+                        pos: test_pos,
+                        zkey: 0,
+                        mkey: self.mkey,
+                        attacker: Some(new_atk),
+                        count: self.count + 2,
+                        n_oute: if new_atk.double_check.is_some() { 2 } else { 1 },
+                        attack_sq: SQ_FROM_FMRS[new_atk.pos.index()],
+                        white_ou: self.white_ou,
+                        black_ou: self.black_ou,
+                        white_in_check: false,
+                    };
+                    if let Some((leaf_packed, leaf_def_max)) = child.ni_proof_leaf() {
+                        if leaf_def_max == MAX_HAND {
+                            let move_sq = (1u128 << src_sq.index())
+                                | (1u128 << dest_sq.index())
+                                | BitBoard::between(src_sq, dest_sq).u128();
+                            found_mask =
+                                Some(merge_ni_masks(leaf_packed, pack_ni_mask(move_sq, 0, 0)));
+                            break 'cand;
+                        }
+                    }
+                }
+            }
+
+            let m = found_mask?;
+            combined_packed = merge_ni_masks(combined_packed, m);
+        }
+
+        Some((combined_packed, def_max))
+    }
+
     fn ni_proof_or_move_mask(&self, mv: Move, child_sh: u16) -> Option<u128> {
         if !self.pos.turn().is_black() || self.n_oute != 0 {
             return None;
@@ -1839,6 +1976,263 @@ impl PositionBackend for FmrsPos {
         }
         Some(pack_ni_mask_cap(mask, req_absent, node_pm, cap_unique))
     }
+
+    fn ni_disproof_or_local(&self, checks: &[MvItem]) -> Option<(u128, MKey)> {
+        if !self.pos.turn().is_black() || self.black_ou != NO_SQ || self.n_oute != 0 {
+            return None;
+        }
+        let p = &self.pos;
+        let wk = sq_to_fmrs(self.white_ou as usize);
+        let occ = p.occupied_bb();
+        let black_bb = p.black_bb().u128();
+        let (b_bish, b_rook, b_lance, node_pm) = pos_black_slider_info(p);
+        let mut req_absent = 0u16;
+
+        let att_cur = self.mkey[0];
+        let king_adj = king_power(wk).u128();
+        let knight_adj = knight_power(Color::WHITE, wk).u128();
+        let mut mask = (1u128 << wk.index()) | king_adj | knight_adj;
+
+        // Guard every empty/White square adjacent to `wk` against new non-slider / lance checks
+        // (Black rooks/dragons and bishops/horses are guarded globally below via their own rays +
+        // `REQ_NO_W_*` / `REQ_AT_MOST_1_W_*`, avoiding 8x redundant sliding-ray expansion).
+        for d in BitBoard::from_u128(king_adj & !black_bb) {
+            mask |= king_power(d).u128() | knight_power(Color::WHITE, d).u128();
+            if d.row() <= 6 {
+                let col = d.col();
+                if (b_lance & (0x1ffu128 << (col * 9))) == 0 {
+                    req_absent |= req_no_w_lance_col(col);
+                } else {
+                    mask |= lance_reachable(occ, Color::WHITE, d).u128();
+                }
+            }
+        }
+        // Only a Black Knight can give check by moving onto a knight-jump square `(±1, +2)` from `wk`.
+        for d in BitBoard::from_u128(knight_adj & !black_bb) {
+            mask |= knight_power(Color::WHITE, d).u128();
+        }
+
+        // Guard sliding rays from `wk` ONLY for slider classes that Black actually owns (on board or in hand).
+        let b_rook_cnt = b_rook.count_ones();
+        if b_rook_cnt == 0 {
+            req_absent |= REQ_NO_W_ROOK;
+            if att_cur.hi() > 0 {
+                mask |= rook_reachable(occ, wk).u128();
+            }
+        } else {
+            mask |= rook_reachable(occ, wk).u128();
+            if b_rook_cnt == 1 {
+                req_absent |= REQ_AT_MOST_1_W_ROOK;
+            }
+            for s in BitBoard::from_u128(b_rook) {
+                if s.col() == wk.col() || s.row() == wk.row() {
+                    let btw = BitBoard::between(s, wk).u128();
+                    let occ_btw = btw & occ.u128();
+                    if occ_btw.count_ones() == 1 && (occ_btw & black_bb) != 0 {
+                        // Potential discovered check along rook ray: skip for 100% soundness.
+                        return None;
+                    }
+                    mask |= btw;
+                }
+                mask |= (1u128 << s.index()) | rook_reachable(occ, s).u128() | king_power(s).u128();
+            }
+        }
+
+        // Black bishops / horses
+        let b_bish_cnt = b_bish.count_ones();
+        if b_bish_cnt == 0 {
+            req_absent |= REQ_NO_W_BISH;
+            if att_cur.ka() > 0 {
+                mask |= bishop_reachable(occ, wk).u128();
+            }
+        } else {
+            mask |= bishop_reachable(occ, wk).u128();
+            if b_bish_cnt == 1 {
+                req_absent |= REQ_AT_MOST_1_W_BISH;
+            }
+            for s in BitBoard::from_u128(b_bish) {
+                if s.col().abs_diff(wk.col()) == s.row().abs_diff(wk.row()) {
+                    let btw = BitBoard::between(s, wk).u128();
+                    let occ_btw = btw & occ.u128();
+                    if occ_btw.count_ones() == 1 && (occ_btw & black_bb) != 0 {
+                        return None;
+                    }
+                    mask |= btw;
+                }
+                mask |=
+                    (1u128 << s.index()) | bishop_reachable(occ, s).u128() | king_power(s).u128();
+            }
+        }
+
+        // Black lances on wk's file
+        let wk_col = wk.col();
+        let col_mask = 0x1ffu128 << (wk_col * 9);
+        if (b_lance & col_mask) == 0 {
+            req_absent |= req_no_w_lance_col(wk_col);
+            if att_cur.ky() > 0 {
+                mask |= lance_reachable(occ, Color::WHITE, wk).u128();
+            }
+        } else {
+            for s in BitBoard::from_u128(b_lance & col_mask) {
+                if s.row() > wk.row() {
+                    let btw = BitBoard::between(s, wk).u128();
+                    let occ_btw = btw & occ.u128();
+                    if occ_btw.count_ones() == 1 && (occ_btw & black_bb) != 0 {
+                        return None;
+                    }
+                }
+            }
+            mask |= col_mask;
+        }
+
+        // Guard against new drop checks via `att_max`.
+        let mut att_max = MAX_HAND;
+        for &kt in &[KY, KE, GI, KI, KA, HI] {
+            if att_cur.get(kt) == 0 {
+                mkey_set(&mut att_max, kt, 0);
+            }
+        }
+        if att_cur.fu() == 0 {
+            mkey_set(&mut att_max, FU, 0);
+        } else if wk.row() < 8 {
+            let head_sq = Square::new(wk_col, wk.row() + 1);
+            if !occ.contains(head_sq) {
+                let head_sh = SQ_FROM_FMRS[head_sq.index()] as usize;
+                let has_fu_drop = checks.iter().any(|it| {
+                    let m = it.head_move();
+                    m.is_drop() && m.hand_ktype() == FU && m.dest() == head_sh
+                });
+                if !has_fu_drop {
+                    let b_pawns = p.bitboard(Color::BLACK, Kind::Pawn).u128() & col_mask;
+                    if b_pawns != 0 {
+                        // Nifu blocked the pawn drop: guard the blocking pawn square.
+                        mask |= 1u128 << b_pawns.trailing_zeros();
+                    } else {
+                        // Uchifuzume blocked the pawn drop: skip conservatively.
+                        return None;
+                    }
+                }
+            }
+        }
+
+        Some((pack_ni_mask(mask, req_absent, node_pm), att_max))
+    }
+
+    fn ni_disproof_and_move_mask(&self, ev: Move) -> Option<(u128, MKey)> {
+        if !self.pos.turn().is_white() || self.black_ou != NO_SQ {
+            return None;
+        }
+        let atk = self.attacker?;
+        let p = &self.pos;
+        let wk = sq_to_fmrs(self.white_ou as usize);
+        let occ = p.occupied_bb();
+        let (b_bish, b_rook, b_lance, node_pm) = pos_black_slider_info(p);
+        let mut req_absent = 0u16;
+        let mut cap_unique = 0u16;
+        let mut def_min = MKey::EMPTY;
+        let mut mask = (1u128 << wk.index()) | (1u128 << atk.pos.index());
+        if let Some((sq2, _)) = atk.double_check {
+            mask |= 1u128 << sq2.index();
+        }
+
+        if ev.is_drop() {
+            if atk.double_check.is_some() {
+                return None;
+            }
+            let d = sq_to_fmrs(ev.dest());
+            let kt = ev.hand_ktype();
+            def_min.inc(kt);
+            mask |= (1u128 << d.index()) | BitBoard::between(atk.pos, wk).u128();
+            if kt == FU {
+                mask |= 0x1ffu128 << (d.col() * 9);
+            }
+            let occ_after = BitBoard::from_u128(occ.u128() | (1u128 << d.index()));
+            mask |= ni_black_attack_guard_smart(
+                occ_after,
+                wk,
+                b_bish,
+                b_rook,
+                b_lance,
+                &mut req_absent,
+            );
+            Some((pack_ni_mask(mask, req_absent, node_pm), def_min))
+        } else {
+            let s = sq_to_fmrs(ev.prev_pos as usize);
+            let d = sq_to_fmrs(ev.dest());
+            let d_bit = 1u128 << d.index();
+            mask |= (1u128 << s.index()) | d_bit | BitBoard::between(s, d).u128();
+            if (b_bish & d_bit) != 0 && b_bish.count_ones() == 1 {
+                cap_unique |= REQ_NO_W_BISH;
+            }
+            if (b_rook & d_bit) != 0 && b_rook.count_ones() == 1 {
+                cap_unique |= REQ_NO_W_ROOK;
+            }
+            if (b_lance & d_bit) != 0 && (b_lance & (0x1ffu128 << (d.col() * 9))).count_ones() == 1
+            {
+                cap_unique |= req_no_w_lance_col(d.col());
+            }
+            let occ_after = BitBoard::from_u128((occ.u128() & !(1u128 << s.index())) | d_bit);
+            let wk_after = if s == wk { d } else { wk };
+            let b_bish_after = b_bish & !d_bit;
+            let b_rook_after = b_rook & !d_bit;
+            let b_lance_after = b_lance & !d_bit;
+            mask |= ni_black_attack_guard_smart(
+                occ_after,
+                wk_after,
+                b_bish_after,
+                b_rook_after,
+                b_lance_after,
+                &mut req_absent,
+            );
+            Some((
+                pack_ni_mask_cap(mask, req_absent, node_pm, cap_unique),
+                def_min,
+            ))
+        }
+    }
+}
+
+#[inline(always)]
+fn pos_black_slider_info(p: &PositionAux) -> (u128, u128, u128, u16) {
+    let black_bb = p.black_bb().u128();
+    let b_bish = p.bishopish().u128() & black_bb;
+    let b_rook = p.rookish().u128() & black_bb;
+    let b_lance = p.bitboard(Color::BLACK, Kind::Lance).u128();
+    let pm = white_slider_mask_from_bbs(b_bish, b_rook, b_lance);
+    (b_bish, b_rook, b_lance, pm)
+}
+
+#[inline(always)]
+fn ni_black_attack_guard_smart(
+    occ: BitBoard,
+    target: Square,
+    b_bish: u128,
+    b_rook: u128,
+    b_lance: u128,
+    req_absent: &mut u16,
+) -> u128 {
+    let mut m = (1u128 << target.index())
+        | king_power(target).u128()
+        | knight_power(Color::WHITE, target).u128();
+    if b_bish == 0 {
+        *req_absent |= REQ_NO_W_BISH;
+    } else {
+        m |= bishop_reachable(occ, target).u128();
+    }
+    if b_rook == 0 {
+        *req_absent |= REQ_NO_W_ROOK;
+        if target.row() <= 6 {
+            let col = target.col();
+            if (b_lance & (0x1ffu128 << (col * 9))) == 0 {
+                *req_absent |= req_no_w_lance_col(col);
+            } else {
+                m |= lance_reachable(occ, Color::WHITE, target).u128();
+            }
+        }
+    } else {
+        m |= rook_reachable(occ, target).u128();
+    }
+    m
 }
 
 #[inline(always)]

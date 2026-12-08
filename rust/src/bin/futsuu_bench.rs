@@ -135,10 +135,11 @@ fn main() {
         let res = solver.solve(&root);
         if show_stats {
             eprintln!(
-                "stats: gc_num={} gc_max={} root_pn={} cycle={:?}",
+                "stats: gc_num={} gc_max={} root_pn={} error={} cycle={:?}",
                 res.gc_num,
                 res.gc_max_level,
                 res.root_pn,
+                res.error,
                 solver.cycle_stats()
             );
         }
