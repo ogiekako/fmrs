@@ -736,9 +736,10 @@ fn test_futsuu_sigma_longest_certificate_rust_and_lean_e2e() {
                 cert.root_height(),
                 "{name}: cert.pv.len() must equal root strategy height"
             );
-            assert!(
-                res.pv.len() <= cert.root_height(),
-                "{name}: solver PV ({}) cannot exceed σ-longest height ({}) if following σ",
+            assert_eq!(
+                res.pv.len(),
+                cert.root_height(),
+                "{name} (threads={threads}): solver PV ({}) must achieve σ-longest height ({})",
                 res.pv.len(),
                 cert.root_height()
             );
@@ -756,16 +757,20 @@ fn test_futsuu_sigma_longest_certificate_rust_and_lean_e2e() {
             }
             if name == "611ply_kotobuki" {
                 assert!(
-                    cert.pv.len() >= 611,
-                    "Kotobuki σ-longest PV must be >= 611 plies, got {}",
-                    cert.pv.len()
+                    res.pv.len() >= 611,
+                    "Kotobuki solver PV must be >= 611 plies, got {}",
+                    res.pv.len()
                 );
             }
+            // Directly certify the solver's own `res.pv` (not just `cert.pv`) via Lean 4's
+            // `verifySigmaLongestCertB` so any regression where the defender chooses a
+            // shorter-than-longest defense is rejected by the Lean kernel even without
+            // hardcoded `exact_plies`.
             queries.push((
                 format!("{name}[t={threads}]"),
-                cert.encode_lean_line(&root),
+                encode_sigma_cert_line_with_pv(&root, &cert.nodes, &res.pv),
                 true,
-                Some((cert.pv.len(), cert.nodes.len())),
+                Some((res.pv.len(), cert.nodes.len())),
             ));
         }
     }

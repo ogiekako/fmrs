@@ -8,7 +8,8 @@ use smallvec::SmallVec;
 use crate::futsuu::backend::PositionBackend;
 use crate::futsuu::futsuu_kernel::{
     ancestor_dominates_cycle, disproof_koma_and_mkey, disproof_koma_or_finalize,
-    disproof_koma_or_step, disproof_koma_or_unit, disproof_leaf_kind, proof_koma_and_finalize,
+    disproof_koma_or_step, disproof_koma_or_unit, disproof_leaf_kind, pack_and_sort_key_mt,
+    pack_or_sort_key, pack_or_sort_key_mt, pack_or_sort_key_pv, proof_koma_and_finalize,
     proof_koma_and_step, proof_koma_leaf, proof_koma_or_mkey,
 };
 use crate::futsuu::types::{
@@ -21,21 +22,6 @@ use crate::piece::Kind;
 /// plus all 11 tie-breaking levels of `proof_number_comp` into one register-pair comparison.
 #[inline(always)]
 pub fn or_sort_key(a: &MvItem) -> u128 {
-    let pn = u128::from(a.tdata.pn.min(INFINATE));
-    let dn_raw = a.tdata.dn.min(INFINATE);
-    // Break `pn` ties among `unknown` moves (`0 < pn < INFINATE`) by descending `dn`
-    // so forcing checks (hard for defender to refute) stay ahead of easily refuted siblings.
-    let dn = if a.tdata.pn > 0 && a.tdata.pn < INFINATE {
-        u128::from(INFINATE - dn_raw)
-    } else {
-        u128::from(dn_raw)
-    };
-    let not_imm = u64::from(!(a.tdata.pn == 0 && a.tdata.sh == 0));
-    let inc = u64::from(a.inc());
-    let sh = u64::from(a.tdata.sh.min(0x7ff));
-    let pr = u64::from(a.pr());
-    let cu = u64::from(a.cu());
-    let nouse2 = u64::from(a.nouse2.min(63));
     let inv_cap = u64::from(31 - (a.cap_koma & 31));
     let amv = a.head_move();
     let is_board = amv.is_board_move();
@@ -54,14 +40,16 @@ pub fn or_sort_key(a: &MvItem) -> u128 {
         (inv_cap << 8) | (not_board << 7) | (not_prom << 6) | (inv_drop << 3) | length
     };
 
-    let low = (not_imm << 33)
-        | (sh << 22)
-        | (inc << 21)
-        | (pr << 20)
-        | (cu << 19)
-        | (nouse2 << 13)
-        | tie13;
-    (pn << 64) | (dn << 36) | u128::from(low)
+    pack_or_sort_key(
+        a.tdata.pn,
+        a.tdata.dn,
+        a.tdata.sh,
+        a.inc(),
+        a.pr(),
+        a.cu(),
+        a.nouse2,
+        tie13,
+    )
 }
 
 /// Branchless 128-bit sort key for AND nodes (defender / 玉方), encoding exact `u32` `(dn, pn)`
@@ -114,19 +102,6 @@ pub fn and_sort_key(a: &MvItem) -> u128 {
 /// and `pr == false` before `pr == true` so `make_tree` expands ties and detects stack cycles.
 #[inline(always)]
 pub fn or_sort_key_mt(a: &MvItem) -> u128 {
-    let pn = u128::from(a.tdata.pn.min(INFINATE));
-    let dn_raw = a.tdata.dn.min(INFINATE);
-    let dn = if a.tdata.pn > 0 && a.tdata.pn < INFINATE {
-        u128::from(INFINATE - dn_raw)
-    } else {
-        u128::from(dn_raw)
-    };
-    let not_imm = u64::from(!(a.tdata.pn == 0 && a.tdata.sh == 0));
-    let inc = u64::from(a.inc());
-    let sh = u64::from(a.tdata.sh.min(0x1fff));
-    let pr = u64::from(a.pr());
-    let cu = u64::from(a.cu());
-    let nouse2 = u64::from(a.nouse2.min(63));
     let inv_cap = u64::from(31 - (a.cap_koma & 31));
     let amv = a.head_move();
     let is_board = amv.is_board_move();
@@ -143,14 +118,16 @@ pub fn or_sort_key_mt(a: &MvItem) -> u128 {
     } else {
         (inv_cap << 8) | (not_board << 7) | (not_prom << 6) | (inv_drop << 3) | length
     };
-    let low = (not_imm << 35)
-        | (sh << 22)
-        | (inc << 21)
-        | (pr << 20)
-        | (cu << 19)
-        | (nouse2 << 13)
-        | (tie13 & 0x1fff);
-    (pn << 68) | (dn << 38) | u128::from(low)
+    pack_or_sort_key_mt(
+        a.tdata.pn,
+        a.tdata.dn,
+        a.tdata.sh,
+        a.inc(),
+        a.pr(),
+        a.cu(),
+        a.nouse2,
+        tie13,
+    )
 }
 
 /// OR sort key for `extract_pv` (post-`make_tree` PV reconstruction):
@@ -159,19 +136,6 @@ pub fn or_sort_key_mt(a: &MvItem) -> u128 {
 /// jumping into unmaterialized `NiCache` / `CycleTracker` cards.
 #[inline(always)]
 pub fn or_sort_key_pv(a: &MvItem) -> u128 {
-    let pn = u128::from(a.tdata.pn.min(INFINATE));
-    let dn_raw = a.tdata.dn.min(INFINATE);
-    let dn = if a.tdata.pn > 0 && a.tdata.pn < INFINATE {
-        u128::from(INFINATE - dn_raw)
-    } else {
-        u128::from(dn_raw)
-    };
-    let cu = u64::from(a.cu());
-    let not_imm = u64::from(!(a.tdata.pn == 0 && a.tdata.sh == 0));
-    let not_pr = u64::from(!a.pr());
-    let inc = u64::from(a.inc());
-    let sh = u64::from(a.tdata.sh.min(0x1fff));
-    let nouse2 = u64::from(a.nouse2.min(63));
     let inv_cap = u64::from(31 - (a.cap_koma & 31));
     let amv = a.head_move();
     let is_board = amv.is_board_move();
@@ -188,30 +152,22 @@ pub fn or_sort_key_pv(a: &MvItem) -> u128 {
     } else {
         (inv_cap << 8) | (not_board << 7) | (not_prom << 6) | (inv_drop << 3) | length
     };
-    let low = (cu << 35)
-        | (not_imm << 34)
-        | (not_pr << 33)
-        | (sh << 20)
-        | (inc << 19)
-        | (nouse2 << 13)
-        | (tie13 & 0x1fff);
-    (pn << 68) | (dn << 38) | u128::from(low)
+    pack_or_sort_key_pv(
+        a.tdata.pn,
+        a.tdata.dn,
+        a.tdata.sh,
+        a.inc(),
+        a.pr(),
+        a.cu(),
+        a.nouse2,
+        tie13,
+    )
 }
 
 /// AND sort key for `make_tree` and `extract_pv`: prioritizes longest resistance (`max sh` up to 8191)
 /// first, and avoiding surplus (`!inc`, then fewer `nouse2`) second.
 #[inline(always)]
 pub fn and_sort_key_mt(a: &MvItem) -> u128 {
-    let dn = u128::from(a.tdata.dn.min(INFINATE));
-    let pn = u128::from(a.tdata.pn.min(INFINATE));
-    let inc = u64::from(a.inc());
-    let nouse2 = u64::from(a.nouse2.min(63));
-    let sh_clamped = a.tdata.sh.min(0x1fff);
-    let sh_ord = u64::from(if a.tdata.pn == 0 {
-        0x1fff - sh_clamped
-    } else {
-        sh_clamped
-    });
     let amv = a.head_move();
     let is_board = amv.is_board_move();
     let not_board = u64::from(!is_board);
@@ -232,10 +188,16 @@ pub fn and_sort_key_mt(a: &MvItem) -> u128 {
     } else {
         (not_board << 14) | (inv_cap << 9) | (src_ord << 4) | (not_prom << 3) | drop_ord
     };
-    let low = (sh_ord << 22) | (inc << 21) | (nouse2 << 15) | (tie15 & 0x7fff);
-    let is_rep = u128::from(a.is_rep());
-    let inv_rep = u128::from(u16::MAX - a.rep_plus1);
-    (dn << 84) | (is_rep << 82) | (inv_rep << 66) | (pn << 36) | u128::from(low)
+    pack_and_sort_key_mt(
+        a.tdata.dn,
+        a.is_rep(),
+        a.rep_plus1,
+        a.tdata.pn,
+        a.tdata.sh,
+        a.inc(),
+        a.nouse2,
+        tie15,
+    )
 }
 
 #[inline(always)]

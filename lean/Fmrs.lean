@@ -17,4 +17,5 @@ import Fmrs.Proofs.EvasionPhases
 import Fmrs.Proofs.EvasionTheorems
 import Fmrs.Proofs.FutsuuLemmas
 import Fmrs.Proofs.FutsuuTheorems
+import Fmrs.Proofs.FutsuuPriority
 import Fmrs.Proofs.FutsuuCert

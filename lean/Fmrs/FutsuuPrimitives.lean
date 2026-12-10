@@ -18,4 +18,11 @@ def has_evasion (pos : PositionAux) (att : Attacker) (should_return_check : Bool
   unfold has_evasion
   cases h : Generated.gen_evasions pos att b <;> simp
 
+/-- Mirror of `futsuu::types::INFINATE` (`0x0007_FFFF = 524287`). -/
+def INFINATE : Nat := 524287
+
+/-- Lossless integer widening mirrors (`u64::from`, `u128::from` on unsigned integers). -/
+@[inline] def u64_from (x : Nat) : Nat := x
+@[inline] def u128_from (x : Nat) : Nat := x
+
 end Fmrs

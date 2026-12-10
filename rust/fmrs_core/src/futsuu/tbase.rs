@@ -870,12 +870,14 @@ impl TBase {
                 MKeyCmp::Equal => {
                     let td = self.mpool[mc as usize].head_tdata;
                     if td.pn == 0 {
-                        if (force_sh && !self.mpool[mc as usize].protect())
-                            || td.sh > mv.tdata.sh
-                            || (td.sh == mv.tdata.sh
-                                && self.mpool[mc as usize].hinc()
-                                && !mv.hinc())
-                        {
+                        if crate::futsuu::futsuu_kernel::tsumi_should_update_sh(
+                            force_sh,
+                            self.mpool[mc as usize].protect(),
+                            td.sh,
+                            self.mpool[mc as usize].hinc(),
+                            mv.tdata.sh,
+                            mv.hinc(),
+                        ) {
                             self.mpool[mc as usize].head_tdata.sh = mv.tdata.sh;
                             self.mpool[mc as usize].set_hinc(mv.hinc());
                             self.mpool[mc as usize].nouse = mv.nouse;

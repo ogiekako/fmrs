@@ -208,4 +208,112 @@ def same_board_pos (a : PositionAux) (b : PositionAux) : Bool :=
 def same_full_position (a : PositionAux) (a_black : MKey) (a_white : MKey) (b : PositionAux) (b_black : MKey) (b_white : MKey) : Bool :=
   (((((a).turn == (b).turn) && (a_black == b_black)) && (a_white == b_white)) && same_board_pos (a) (b))
 
+def pack_or_sort_key (pn_raw : Nat) (dn_raw : Nat) (sh_raw : Nat) (inc : Bool) (pr : Bool) (cu : Bool) (nouse2_raw : Nat) (tie13 : Nat) : Nat :=
+  let pn := u128_from ((pn_raw).min (INFINATE))
+  let dn_clamped := (dn_raw).min (INFINATE)
+  let dn := if ((decide (pn_raw > 0)) && (decide (pn_raw < INFINATE))) then
+    u128_from ((INFINATE - dn_clamped))
+  else
+    u128_from (dn_clamped)
+  let not_imm := if ((pn_raw == 0) && (sh_raw == 0)) then
+    0
+  else
+    1
+  let inc_bit := if inc then
+    1
+  else
+    0
+  let sh := u64_from ((sh_raw).min (2047))
+  let pr_bit := if pr then
+    1
+  else
+    0
+  let cu_bit := if cu then
+    1
+  else
+    0
+  let nouse2 := u64_from ((nouse2_raw).min (63))
+  let low := ((((((((not_imm <<< 33)) ||| ((sh <<< 22))) ||| ((inc_bit <<< 21))) ||| ((pr_bit <<< 20))) ||| ((cu_bit <<< 19))) ||| ((nouse2 <<< 13))) ||| ((tie13 &&& 8191)))
+  ((((pn <<< 64)) ||| ((dn <<< 36))) ||| u128_from (low))
+
+def pack_or_sort_key_mt (pn_raw : Nat) (dn_raw : Nat) (sh_raw : Nat) (inc : Bool) (pr : Bool) (cu : Bool) (nouse2_raw : Nat) (tie13 : Nat) : Nat :=
+  let pn := u128_from ((pn_raw).min (INFINATE))
+  let dn_clamped := (dn_raw).min (INFINATE)
+  let dn := if ((decide (pn_raw > 0)) && (decide (pn_raw < INFINATE))) then
+    u128_from ((INFINATE - dn_clamped))
+  else
+    u128_from (dn_clamped)
+  let not_imm := if ((pn_raw == 0) && (sh_raw == 0)) then
+    0
+  else
+    1
+  let inc_bit := if inc then
+    1
+  else
+    0
+  let sh := u64_from ((sh_raw).min (8191))
+  let pr_bit := if pr then
+    1
+  else
+    0
+  let cu_bit := if cu then
+    1
+  else
+    0
+  let nouse2 := u64_from ((nouse2_raw).min (63))
+  let low := ((((((((not_imm <<< 35)) ||| ((sh <<< 22))) ||| ((inc_bit <<< 21))) ||| ((pr_bit <<< 20))) ||| ((cu_bit <<< 19))) ||| ((nouse2 <<< 13))) ||| ((tie13 &&& 8191)))
+  ((((pn <<< 68)) ||| ((dn <<< 38))) ||| u128_from (low))
+
+def pack_or_sort_key_pv (pn_raw : Nat) (dn_raw : Nat) (sh_raw : Nat) (inc : Bool) (pr : Bool) (cu : Bool) (nouse2_raw : Nat) (tie13 : Nat) : Nat :=
+  let pn := u128_from ((pn_raw).min (INFINATE))
+  let dn_clamped := (dn_raw).min (INFINATE)
+  let dn := if ((decide (pn_raw > 0)) && (decide (pn_raw < INFINATE))) then
+    u128_from ((INFINATE - dn_clamped))
+  else
+    u128_from (dn_clamped)
+  let cu_bit := if cu then
+    1
+  else
+    0
+  let not_imm := if ((pn_raw == 0) && (sh_raw == 0)) then
+    0
+  else
+    1
+  let not_pr := if pr then
+    0
+  else
+    1
+  let inc_bit := if inc then
+    1
+  else
+    0
+  let sh := u64_from ((sh_raw).min (8191))
+  let nouse2 := u64_from ((nouse2_raw).min (63))
+  let low := ((((((((cu_bit <<< 35)) ||| ((not_imm <<< 34))) ||| ((not_pr <<< 33))) ||| ((sh <<< 20))) ||| ((inc_bit <<< 19))) ||| ((nouse2 <<< 13))) ||| ((tie13 &&& 8191)))
+  ((((pn <<< 68)) ||| ((dn <<< 38))) ||| u128_from (low))
+
+def pack_and_sort_key_mt (dn_raw : Nat) (is_rep : Bool) (rep_plus1 : Nat) (pn_raw : Nat) (sh_raw : Nat) (inc : Bool) (nouse2_raw : Nat) (tie15 : Nat) : Nat :=
+  let dn := u128_from ((dn_raw).min (INFINATE))
+  let pn := u128_from ((pn_raw).min (INFINATE))
+  let inc_bit := if inc then
+    1
+  else
+    0
+  let nouse2 := u64_from ((nouse2_raw).min (63))
+  let sh_clamped := (sh_raw).min (8191)
+  let sh_ord := if (pn_raw == 0) then
+    u64_from ((8191 - sh_clamped))
+  else
+    u64_from (sh_clamped)
+  let low := (((((sh_ord <<< 22)) ||| ((inc_bit <<< 21))) ||| ((nouse2 <<< 15))) ||| ((tie15 &&& 32767)))
+  let is_rep_bit := if is_rep then
+    1
+  else
+    0
+  let inv_rep := u128_from ((65535 - rep_plus1))
+  ((((((dn <<< 84)) ||| ((is_rep_bit <<< 82))) ||| ((inv_rep <<< 66))) ||| ((pn <<< 36))) ||| u128_from (low))
+
+def tsumi_should_update_sh (force_sh : Bool) (existing_protect : Bool) (existing_sh : Nat) (existing_hinc : Bool) (new_sh : Nat) (new_hinc : Bool) : Bool :=
+  ((((force_sh && (!(existing_protect)))) || (decide (existing_sh > new_sh))) || ((((existing_sh == new_sh) && existing_hinc) && (!(new_hinc)))))
+
 end Fmrs.Generated

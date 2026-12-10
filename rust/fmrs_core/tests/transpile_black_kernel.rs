@@ -28,6 +28,16 @@ fn repo_root() -> PathBuf {
 #[test]
 fn black_kernel_rust_and_lean_are_in_sync() {
     let root = repo_root();
+    let primitives = fs::read_to_string(root.join("lean/Fmrs/FutsuuPrimitives.lean"))
+        .expect("failed to read lean/Fmrs/FutsuuPrimitives.lean");
+    let expected_inf = format!(
+        "def INFINATE : Nat := {}",
+        fmrs_core::futsuu::types::INFINATE
+    );
+    assert!(
+        primitives.contains(&expected_inf),
+        "lean/Fmrs/FutsuuPrimitives.lean must define `{expected_inf}` to match Rust `futsuu::types::INFINATE`"
+    );
     check_or_update_kernel(
         &root.join("rust/fmrs_core/src/position/advance/black_kernel.rs"),
         &root.join("lean/Fmrs/Generated/BlackKernel.lean"),
@@ -251,7 +261,7 @@ fn transpile_type(ty: &Type) -> String {
                 "BitBoard" | "Square" | "Color" | "Kind" | "PositionAux" | "Attacker" | "MKey"
                 | "Verdict" => name,
                 "bool" => "Bool".to_string(),
-                "u8" => "Nat".to_string(),
+                "u8" | "u16" | "u32" | "u64" | "u128" => "Nat".to_string(),
                 "Option" => {
                     if let PathArguments::AngleBracketed(ab) = &seg.arguments {
                         if let Some(GenericArgument::Type(inner)) = ab.args.first() {
@@ -606,6 +616,9 @@ fn transpile_path(path: &syn::Path) -> String {
             ("Verdict", "Unknown") => "Verdict.unknown".to_string(),
             ("Verdict", "Mate") => "Verdict.mate".to_string(),
             ("Verdict", "NoMate") => "Verdict.noMate".to_string(),
+            ("u16", "MAX") => "65535".to_string(),
+            ("u64", "from") => "u64_from".to_string(),
+            ("u128", "from") => "u128_from".to_string(),
             _ => panic!("Unsupported 2-segment path: {}::{}", ty, item),
         },
         _ => panic!("Unsupported path: {:?}", segs),
@@ -641,6 +654,7 @@ fn transpile_expr(expr: &Expr, indent: usize) -> String {
                 BinOp::BitAnd(_) => "&&&",
                 BinOp::BitOr(_) => "|||",
                 BinOp::BitXor(_) => "^^^",
+                BinOp::Shl(_) => "<<<",
                 BinOp::And(_) => "&&",
                 BinOp::Or(_) => "||",
                 BinOp::Eq(_) => "==",

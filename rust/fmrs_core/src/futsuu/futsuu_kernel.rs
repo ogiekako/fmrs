@@ -24,7 +24,7 @@
     clippy::needless_bool
 )]
 
-use crate::futsuu::types::{MKey, Verdict};
+use crate::futsuu::types::{MKey, Verdict, INFINATE};
 use crate::piece::{Color, Kind};
 use crate::position::advance::attack_prevent::{has_evasion, Attacker};
 use crate::position::advance::black_kernel::{gen_black_checks, MoveSink};
@@ -392,4 +392,175 @@ pub fn same_full_position(
     b_white: MKey,
 ) -> bool {
     a.turn() == b.turn() && a_black == b_black && a_white == b_white && same_board_pos(a, b)
+}
+
+// ============================================================================
+// 6. Priority Ordering & Mate-Length Update Predicates (OR/AND Sort Keys & TBase)
+// ============================================================================
+
+/// Pack 128-bit OR-node sort key (Phase-1 df-pn): shortest `sh` strictly precedes
+/// avoiding surplus (`!inc`) and `nouse2`.
+#[inline(always)]
+pub fn pack_or_sort_key(
+    pn_raw: u32,
+    dn_raw: u32,
+    sh_raw: u16,
+    inc: bool,
+    pr: bool,
+    cu: bool,
+    nouse2_raw: u8,
+    tie13: u64,
+) -> u128 {
+    let pn = u128::from(pn_raw.min(INFINATE));
+    let dn_clamped = dn_raw.min(INFINATE);
+    let dn = if pn_raw > 0 && pn_raw < INFINATE {
+        u128::from(INFINATE - dn_clamped)
+    } else {
+        u128::from(dn_clamped)
+    };
+    let not_imm = if pn_raw == 0 && sh_raw == 0 {
+        0u64
+    } else {
+        1u64
+    };
+    let inc_bit = if inc { 1u64 } else { 0u64 };
+    let sh = u64::from(sh_raw.min(0x7ff));
+    let pr_bit = if pr { 1u64 } else { 0u64 };
+    let cu_bit = if cu { 1u64 } else { 0u64 };
+    let nouse2 = u64::from(nouse2_raw.min(63));
+    let low = (not_imm << 33)
+        | (sh << 22)
+        | (inc_bit << 21)
+        | (pr_bit << 20)
+        | (cu_bit << 19)
+        | (nouse2 << 13)
+        | (tie13 & 0x1fff);
+    (pn << 64) | (dn << 36) | u128::from(low)
+}
+
+/// Pack 128-bit OR-node sort key for `make_tree`: widens `sh` to 13 bits (`0..=8191`)
+/// with shortest `sh` strictly ahead of avoiding surplus (`!inc`) and `nouse2`.
+#[inline(always)]
+pub fn pack_or_sort_key_mt(
+    pn_raw: u32,
+    dn_raw: u32,
+    sh_raw: u16,
+    inc: bool,
+    pr: bool,
+    cu: bool,
+    nouse2_raw: u8,
+    tie13: u64,
+) -> u128 {
+    let pn = u128::from(pn_raw.min(INFINATE));
+    let dn_clamped = dn_raw.min(INFINATE);
+    let dn = if pn_raw > 0 && pn_raw < INFINATE {
+        u128::from(INFINATE - dn_clamped)
+    } else {
+        u128::from(dn_clamped)
+    };
+    let not_imm = if pn_raw == 0 && sh_raw == 0 {
+        0u64
+    } else {
+        1u64
+    };
+    let inc_bit = if inc { 1u64 } else { 0u64 };
+    let sh = u64::from(sh_raw.min(0x1fff));
+    let pr_bit = if pr { 1u64 } else { 0u64 };
+    let cu_bit = if cu { 1u64 } else { 0u64 };
+    let nouse2 = u64::from(nouse2_raw.min(63));
+    let low = (not_imm << 35)
+        | (sh << 22)
+        | (inc_bit << 21)
+        | (pr_bit << 20)
+        | (cu_bit << 19)
+        | (nouse2 << 13)
+        | (tie13 & 0x1fff);
+    (pn << 68) | (dn << 38) | u128::from(low)
+}
+
+/// Pack 128-bit OR-node sort key for `extract_pv`: keeps `!cu`, immediate mate, and `pr`
+/// above `sh`, and places shortest `sh` strictly ahead of avoiding surplus (`!inc`) and `nouse2`.
+#[inline(always)]
+pub fn pack_or_sort_key_pv(
+    pn_raw: u32,
+    dn_raw: u32,
+    sh_raw: u16,
+    inc: bool,
+    pr: bool,
+    cu: bool,
+    nouse2_raw: u8,
+    tie13: u64,
+) -> u128 {
+    let pn = u128::from(pn_raw.min(INFINATE));
+    let dn_clamped = dn_raw.min(INFINATE);
+    let dn = if pn_raw > 0 && pn_raw < INFINATE {
+        u128::from(INFINATE - dn_clamped)
+    } else {
+        u128::from(dn_clamped)
+    };
+    let cu_bit = if cu { 1u64 } else { 0u64 };
+    let not_imm = if pn_raw == 0 && sh_raw == 0 {
+        0u64
+    } else {
+        1u64
+    };
+    let not_pr = if pr { 0u64 } else { 1u64 };
+    let inc_bit = if inc { 1u64 } else { 0u64 };
+    let sh = u64::from(sh_raw.min(0x1fff));
+    let nouse2 = u64::from(nouse2_raw.min(63));
+    let low = (cu_bit << 35)
+        | (not_imm << 34)
+        | (not_pr << 33)
+        | (sh << 20)
+        | (inc_bit << 19)
+        | (nouse2 << 13)
+        | (tie13 & 0x1fff);
+    (pn << 68) | (dn << 38) | u128::from(low)
+}
+
+/// Pack 128-bit AND-node sort key for post-search (`make_tree`, `bns_plus`, `extract_pv`):
+/// for proven children (`pn_raw == 0`), prioritizes 1st = longest resistance (`max sh`),
+/// 2nd = avoiding surplus (`!inc`), 3rd = fewer surplus pieces (`min nouse2`).
+#[inline(always)]
+pub fn pack_and_sort_key_mt(
+    dn_raw: u32,
+    is_rep: bool,
+    rep_plus1: u16,
+    pn_raw: u32,
+    sh_raw: u16,
+    inc: bool,
+    nouse2_raw: u8,
+    tie15: u64,
+) -> u128 {
+    let dn = u128::from(dn_raw.min(INFINATE));
+    let pn = u128::from(pn_raw.min(INFINATE));
+    let inc_bit = if inc { 1u64 } else { 0u64 };
+    let nouse2 = u64::from(nouse2_raw.min(63));
+    let sh_clamped = sh_raw.min(0x1fff);
+    let sh_ord = if pn_raw == 0 {
+        u64::from(0x1fff - sh_clamped)
+    } else {
+        u64::from(sh_clamped)
+    };
+    let low = (sh_ord << 22) | (inc_bit << 21) | (nouse2 << 15) | (tie15 & 0x7fff);
+    let is_rep_bit = if is_rep { 1u128 } else { 0u128 };
+    let inv_rep = u128::from(u16::MAX - rep_plus1);
+    (dn << 84) | (is_rep_bit << 82) | (inv_rep << 66) | (pn << 36) | u128::from(low)
+}
+
+/// Predicate governing whether `tsumi_update` replaces an existing proven card's `sh`/`hinc`:
+/// when not forced (`!force_sh || existing_protect`), never worsens `sh` (`new_sh > existing_sh`),
+/// always accepts strictly shorter `sh`, and breaks exact `sh` ties by clearing `hinc`.
+#[inline(always)]
+pub fn tsumi_should_update_sh(
+    force_sh: bool,
+    existing_protect: bool,
+    existing_sh: u16,
+    existing_hinc: bool,
+    new_sh: u16,
+    new_hinc: bool,
+) -> bool {
+    (force_sh && !existing_protect)
+        || existing_sh > new_sh
+        || (existing_sh == new_sh && existing_hinc && !new_hinc)
 }

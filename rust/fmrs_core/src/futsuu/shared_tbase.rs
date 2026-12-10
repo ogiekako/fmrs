@@ -1705,10 +1705,14 @@ impl ShardSlot {
                 MKeyCmp::Equal => {
                     let td = c.head_tdata;
                     if td.pn == 0 {
-                        if (force_sh && !c.protect)
-                            || td.sh > mv.tdata.sh
-                            || (td.sh == mv.tdata.sh && c.hinc && !mv.hinc())
-                        {
+                        if crate::futsuu::futsuu_kernel::tsumi_should_update_sh(
+                            force_sh,
+                            c.protect,
+                            td.sh,
+                            c.hinc,
+                            mv.tdata.sh,
+                            mv.hinc(),
+                        ) {
                             c.head_tdata.sh = mv.tdata.sh;
                             c.hinc = mv.hinc();
                             c.nouse = mv.nouse;
