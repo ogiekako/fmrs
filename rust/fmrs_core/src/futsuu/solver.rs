@@ -850,7 +850,7 @@ impl Solver {
             self.make_tree(root, &mut mvlist, heuristic);
             self.add_thpn = self.max_thpn;
             let mut lv = self.config.search_level;
-            while lv > 0 && !self.redundant && !self.suspend && !self.error {
+            while lv > 0 && !self.suspend && !self.error {
                 self.add_thpn = self.add_thpn.saturating_add(1);
                 self.tbase.clear_protect();
                 let ptsh = mvlist.tdata.sh;
@@ -978,9 +978,7 @@ impl Solver {
             }
             self.mt_force_sh = pass == 0;
             self.tbase.clear_protect();
-            if !mvlist.inc() {
-                self.make_tree_or(root, mvlist, heuristic);
-            }
+            self.make_tree_or(root, mvlist, heuristic);
             if mvlist.inc() {
                 self.redundant = true;
             }
@@ -3340,7 +3338,7 @@ impl Solver {
             // Fast key-only lookup first; only materialize child_pos if a shallow search is needed!
             let child_ks = pos.key_forward_item(&list[i]);
             self.tbase.make_tree_lookup(&child_ks, &mut list[i], tn);
-            if list[i].tdata.pn == 0 && !list[i].inc() && list[i].tdata.sh < min_proven_sh {
+            if list[i].tdata.pn == 0 && list[i].tdata.sh < min_proven_sh {
                 min_proven_sh = list[i].tdata.sh;
             }
             if !list[i].search()
@@ -3400,7 +3398,7 @@ impl Solver {
             reorder_first_or_mt(list);
         }
 
-        if self.tbase.gc_num > 0 && mvlist.tdata.sh < list[0].tdata.sh && !list[0].inc() {
+        if self.tbase.gc_num > 0 && mvlist.tdata.sh < list[0].tdata.sh {
             let ptsh = mvlist.tdata.sh;
             for item in list.iter_mut() {
                 if item.tdata.pn != 0 {
@@ -3416,7 +3414,7 @@ impl Solver {
             return;
         }
 
-        while !list[0].inc() && !list[0].pr() && !self.suspend && !self.error {
+        while !list[0].pr() && !self.suspend && !self.error {
             let child_pos = pos.move_forward(list[0].head_move());
             self.make_tree_and(&child_pos, &mut list[0], heuristic);
             if self.suspend || self.error {
@@ -3508,7 +3506,7 @@ impl Solver {
         let ks = pos.key_state();
         let current = self.tbase.make_tree_set_item(&ks, tn, false);
         for item in list.iter_mut() {
-            if !item.inc() && !item.cu() && !item.pr() && !self.suspend && !self.error {
+            if !item.cu() && !item.pr() && !self.suspend && !self.error {
                 let child_pos = pos.move_forward(item.head_move());
                 self.make_tree_or(&child_pos, item, heuristic);
                 if !self.suspend && !self.error {
@@ -3613,7 +3611,7 @@ impl Solver {
 
         sort_or(list);
 
-        if list[0].tdata.pn == 0 && (list[0].inc() || list[0].tdata.sh == 0) {
+        if list[0].tdata.pn == 0 && list[0].tdata.sh == 0 {
             mvlist.tdata.pn = list[0].tdata.pn;
             mvlist.tdata.dn = if pos.count() > 0 {
                 disproof_number(list).0
@@ -3641,7 +3639,7 @@ impl Solver {
                     self.bns_plus_and(&child_pos, item, tsh, heuristic);
                     self.tbase.clear_current(current);
                     item.set_pr(true);
-                    if item.tdata.pn == 0 && item.inc() {
+                    if item.tdata.pn == 0 && item.tdata.sh == 0 {
                         break;
                     }
                 }
@@ -3665,14 +3663,16 @@ impl Solver {
                 let child_pos = pos.move_forward(item.head_move());
                 self.bn_search_and(&child_pos, thdata, item, heuristic);
                 item.set_pr(true);
-                if item.tdata.pn == 0 && item.inc() {
+                if item.tdata.pn == 0 && item.tdata.sh == 0 {
                     break;
                 }
             }
         }
 
         sort_or(list);
-        if mvlist.tdata.sh > list[0].tdata.sh || list[0].inc() {
+        if mvlist.tdata.sh > list[0].tdata.sh
+            || (mvlist.tdata.sh == list[0].tdata.sh && mvlist.inc() && !list[0].inc())
+        {
             mvlist.tdata.pn = list[0].tdata.pn;
             mvlist.tdata.dn = if pos.count() > 0 {
                 disproof_number(list).0
@@ -3745,7 +3745,7 @@ impl Solver {
             i += 1;
         }
 
-        sort_and(list);
+        sort_and_mt(list);
 
         let thdata = TData {
             pn: INFINATE - 1,
@@ -3755,18 +3755,18 @@ impl Solver {
         while list[0].tdata.pn != 0 && !self.suspend {
             let child_pos = pos.move_forward(list[0].head_move());
             self.bn_search_or(&child_pos, thdata, &mut list[0], heuristic);
-            reorder_first_and(list);
+            reorder_first_and_mt(list);
         }
 
         let mut tsh = ptsh.saturating_sub(1);
         let ks = pos.key_state();
         let current = self.tbase.make_tree_set_item(&ks, tn, false);
-        while !list[0].inc() && !list[0].pr() && !self.suspend {
+        while !list[0].pr() && !self.suspend {
             tsh = tsh.min(list[0].tdata.sh);
             let child_pos = pos.move_forward(list[0].head_move());
             self.bns_plus_or(&child_pos, &mut list[0], tsh, heuristic);
             list[0].set_pr(true);
-            reorder_first_and(list);
+            reorder_first_and_mt(list);
         }
         self.tbase.clear_current(current);
 
@@ -3982,7 +3982,7 @@ impl Solver {
                                     self.bn_search_and(&child, th, item, &mut dummy_h);
                                     self.suspend = false;
                                     if item.tdata.pn == 0 {
-                                        if ghi_here && !item.inc() && !item.pr() {
+                                        if ghi_here && !item.pr() {
                                             let saved_err = self.error;
                                             let saved_force = self.mt_force_sh;
                                             let saved_in_pv = self.in_pv_extract;
@@ -4049,7 +4049,13 @@ impl Solver {
                 } else if !pos.mkey(def_tn).is_empty() {
                     let all_short = list.iter().all(|it| {
                         it.all_moves().into_iter().all(|emv| {
-                            let mut tmp = MvItem::single_with_hints(emv, it.src_koma, it.cap_koma);
+                            let src_koma = if emv.is_board_move() {
+                                pos.board_at(emv.prev_pos as usize)
+                            } else {
+                                0
+                            };
+                            let cap_koma = pos.board_at(emv.dest());
+                            let mut tmp = MvItem::single_with_hints(emv, src_koma, cap_koma);
                             let cks = pos.key_forward_item(&tmp);
                             self.tbase.make_tree_lookup(&cks, &mut tmp, root_tn);
                             tmp.tdata.sh <= 2 && tmp.tdata.dn != 0
@@ -4206,9 +4212,7 @@ impl Solver {
                     && list.iter().all(|it| it.tdata.pn == 0)
                     && list.iter().any(|it| {
                         let cks = pos.key_forward_item(it);
-                        !it.inc()
-                            && !it.pr()
-                            && !expanded_or.contains(&(cks.zkey, cks.mkey_for(root_tn)))
+                        !it.pr() && !expanded_or.contains(&(cks.zkey, cks.mkey_for(root_tn)))
                     })
                 {
                     let mut dummy_h = DefaultHeuristic;
@@ -4223,7 +4227,7 @@ impl Solver {
                     for item in &mut list {
                         let cks = pos.key_forward_item(item);
                         let ckey = (cks.zkey, cks.mkey_for(root_tn));
-                        if !item.inc() && !item.pr() && expanded_or.insert(ckey) {
+                        if !item.pr() && expanded_or.insert(ckey) {
                             let child = pos.move_forward(item.head_move());
                             self.config.node_limit = Some(self.nodes + 1_000_000);
                             self.make_tree_or(&child, item, &mut dummy_h);
@@ -4269,7 +4273,7 @@ impl Solver {
                     break;
                 }
                 let mv = list[0].head_move();
-                if list.len() >= 2 && !list[0].inc() && !list[1].inc() {
+                if list.len() >= 2 {
                     and_hist.push((pos.clone(), ply, and_full_key, mv, list[1].tdata.sh));
                 }
                 pv.push(mv);

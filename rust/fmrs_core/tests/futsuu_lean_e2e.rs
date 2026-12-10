@@ -695,6 +695,11 @@ fn test_futsuu_sigma_longest_certificate_rust_and_lean_e2e() {
             None,
         ),
         (
+            "45ply_7type_interposition",
+            "1p1nps1r1/5+p1b1/1s1l1+p3/2p5l/3p4l/3n3gl/n+p1+ps3n/p+p+pgr+p2p/g+p+p+p+p+pgsk b B 1",
+            Some(45),
+        ),
+        (
             "611ply_kotobuki",
             "g3p3+r/3lPG3/1s4ppp/1l1B4P/L2b1kPl1/3+p3+R+p/3+p2+s1S/+NP+p1gS3/1g+p2P3 b 4P3n 1",
             None,

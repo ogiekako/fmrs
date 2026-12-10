@@ -872,7 +872,9 @@ impl TBase {
                     if td.pn == 0 {
                         if (force_sh && !self.mpool[mc as usize].protect())
                             || td.sh > mv.tdata.sh
-                            || self.mpool[mc as usize].hinc() != mv.hinc()
+                            || (td.sh == mv.tdata.sh
+                                && self.mpool[mc as usize].hinc()
+                                && !mv.hinc())
                         {
                             self.mpool[mc as usize].head_tdata.sh = mv.tdata.sh;
                             self.mpool[mc as usize].set_hinc(mv.hinc());

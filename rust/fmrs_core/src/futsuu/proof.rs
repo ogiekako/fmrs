@@ -31,7 +31,7 @@ pub fn or_sort_key(a: &MvItem) -> u128 {
         u128::from(dn_raw)
     };
     let not_imm = u64::from(!(a.tdata.pn == 0 && a.tdata.sh == 0));
-    let not_inc = u64::from(!a.inc());
+    let inc = u64::from(a.inc());
     let sh = u64::from(a.tdata.sh.min(0x7ff));
     let pr = u64::from(a.pr());
     let cu = u64::from(a.cu());
@@ -55,8 +55,8 @@ pub fn or_sort_key(a: &MvItem) -> u128 {
     };
 
     let low = (not_imm << 33)
-        | (not_inc << 32)
-        | (sh << 21)
+        | (sh << 22)
+        | (inc << 21)
         | (pr << 20)
         | (cu << 19)
         | (nouse2 << 13)
@@ -100,6 +100,10 @@ pub fn and_sort_key(a: &MvItem) -> u128 {
         (not_board << 14) | (inv_cap << 9) | (src_ord << 4) | (not_prom << 3) | drop_ord
     };
 
+    // Note: during df-pn (`bn_search_and`), keeping `inc` ahead of `sh_ord` prevents futile
+    // surplus interpositions from inflating `sh`/`inc` during proof-number search; post-search
+    // (`make_tree`, `bns_plus`, `extract_pv`) uses `and_sort_key_mt` which strictly puts
+    // longest resistance (`max sh`) 1st and avoiding surplus (`!inc`, `min nouse2`) 2nd.
     let low = (inc << 32) | (nouse2 << 26) | (sh_ord << 15) | tie15;
     let is_rep = u128::from(a.is_rep());
     let inv_rep = u128::from(u16::MAX - a.rep_plus1);
@@ -118,7 +122,7 @@ pub fn or_sort_key_mt(a: &MvItem) -> u128 {
         u128::from(dn_raw)
     };
     let not_imm = u64::from(!(a.tdata.pn == 0 && a.tdata.sh == 0));
-    let not_inc = u64::from(!a.inc());
+    let inc = u64::from(a.inc());
     let sh = u64::from(a.tdata.sh.min(0x1fff));
     let pr = u64::from(a.pr());
     let cu = u64::from(a.cu());
@@ -140,8 +144,8 @@ pub fn or_sort_key_mt(a: &MvItem) -> u128 {
         (inv_cap << 8) | (not_board << 7) | (not_prom << 6) | (inv_drop << 3) | length
     };
     let low = (not_imm << 35)
-        | (not_inc << 34)
-        | (sh << 21)
+        | (sh << 22)
+        | (inc << 21)
         | (pr << 20)
         | (cu << 19)
         | (nouse2 << 13)
@@ -165,7 +169,7 @@ pub fn or_sort_key_pv(a: &MvItem) -> u128 {
     let cu = u64::from(a.cu());
     let not_imm = u64::from(!(a.tdata.pn == 0 && a.tdata.sh == 0));
     let not_pr = u64::from(!a.pr());
-    let not_inc = u64::from(!a.inc());
+    let inc = u64::from(a.inc());
     let sh = u64::from(a.tdata.sh.min(0x1fff));
     let nouse2 = u64::from(a.nouse2.min(63));
     let inv_cap = u64::from(31 - (a.cap_koma & 31));
@@ -186,16 +190,16 @@ pub fn or_sort_key_pv(a: &MvItem) -> u128 {
     };
     let low = (cu << 35)
         | (not_imm << 34)
-        | (not_inc << 33)
-        | (not_pr << 32)
-        | (sh << 19)
+        | (not_pr << 33)
+        | (sh << 20)
+        | (inc << 19)
         | (nouse2 << 13)
         | (tie13 & 0x1fff);
     (pn << 68) | (dn << 38) | u128::from(low)
 }
 
 /// AND sort key for `make_tree` and `extract_pv`: prioritizes longest resistance (`max sh` up to 8191)
-/// ahead of `inc` (`無駄合` / `駒余り` eliminated).
+/// first, and avoiding surplus (`!inc`, then fewer `nouse2`) second.
 #[inline(always)]
 pub fn and_sort_key_mt(a: &MvItem) -> u128 {
     let dn = u128::from(a.tdata.dn.min(INFINATE));
@@ -228,7 +232,7 @@ pub fn and_sort_key_mt(a: &MvItem) -> u128 {
     } else {
         (not_board << 14) | (inv_cap << 9) | (src_ord << 4) | (not_prom << 3) | drop_ord
     };
-    let low = (inc << 34) | (nouse2 << 28) | (sh_ord << 15) | (tie15 & 0x7fff);
+    let low = (sh_ord << 22) | (inc << 21) | (nouse2 << 15) | (tie15 & 0x7fff);
     let is_rep = u128::from(a.is_rep());
     let inv_rep = u128::from(u16::MAX - a.rep_plus1);
     (dn << 84) | (is_rep << 82) | (inv_rep << 66) | (pn << 36) | u128::from(low)
@@ -1168,11 +1172,11 @@ mod tests {
                 Ordering::Greater
             };
         }
-        if a.inc() != b.inc() {
-            return b.inc().cmp(&a.inc());
-        }
         if a.tdata.sh != b.tdata.sh {
             return a.tdata.sh.cmp(&b.tdata.sh);
+        }
+        if a.inc() != b.inc() {
+            return a.inc().cmp(&b.inc());
         }
         if a.pr() != b.pr() {
             return a.pr().cmp(&b.pr());
@@ -1305,5 +1309,32 @@ mod tests {
                 assert_eq!(disproof_number_comp(a, b), ref_and_comp(a, b));
             }
         }
+    }
+
+    #[test]
+    fn test_and_sort_key_mt_longest_first_then_avoid_surplus() {
+        let mv = Move::normal(10, 20);
+        let mk = |sh: u16, inc: bool, nouse2: u8| {
+            let mut it = MvItem::single_with_hints(mv, 1, 0);
+            it.tdata = TData {
+                pn: 0,
+                dn: INFINATE,
+                sh,
+            };
+            it.set_inc(inc);
+            it.nouse2 = nouse2;
+            it
+        };
+        // 1st goal: longest resistance (`sh=44`, even with surplus) beats shorter clean (`sh=16`, no surplus).
+        let long_redundant = mk(44, true, 5);
+        let short_clean = mk(16, false, 0);
+        assert!(and_sort_key_mt(&long_redundant) < and_sort_key_mt(&short_clean));
+
+        // 2nd goal: on equal length (`sh=20`), avoiding surplus (`inc=false`) beats surplus (`inc=true`).
+        let eq_clean = mk(20, false, 0);
+        let eq_red1 = mk(20, true, 1);
+        let eq_red3 = mk(20, true, 3);
+        assert!(and_sort_key_mt(&eq_clean) < and_sort_key_mt(&eq_red1));
+        assert!(and_sort_key_mt(&eq_red1) < and_sort_key_mt(&eq_red3));
     }
 }

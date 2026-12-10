@@ -69,7 +69,8 @@ fn trailing_futile_interposition_not_subtracted_from_steps() {
             assert_eq!(res.mate, Some(true));
             assert_eq!(res.mate_steps as usize, res.pv.len());
             assert_eq!(
-                res.mate_steps, expected_steps,
+                res.mate_steps,
+                expected_steps,
                 "sfen={sfen} threads={threads} pv={:?}",
                 res.pv.iter().map(|m| m.to_sfen()).collect::<Vec<_>>()
             );
@@ -108,5 +109,33 @@ fn meta_shinsekai_endgame_ikkan_ryu_leaf_and_full_steps() {
             res_880.mate_steps
         );
         assert_valid_nodup_checkmate_pv(sfen_880, &res_880.pv);
+    }
+}
+
+#[test]
+fn defender_prefers_longest_over_avoiding_surplus() {
+    // 攻方盤上0枚・持駒角1枚・玉方持駒なしの初手七種移動合局面:
+    // 玉方が歩・桂・香を省略すれば駒余りなしの17手早詰があるが、
+    // 最長逃れ（1位の目標）を優先すれば七種合すべてが発生して45手詰（駒余りあり）となる。
+    let sfen =
+        "1p1nps1r1/5+p1b1/1s1l1+p3/2p5l/3p4l/3n3gl/n+p1+ps3n/p+p+pgr+p2p/g+p+p+p+p+pgsk b B 1";
+    for threads in [1, 4] {
+        let mut solver = Solver::new(SearchConfig {
+            hash_mb: 64,
+            threads,
+            ..Default::default()
+        });
+        let root = FmrsPos::from_sfen(sfen).unwrap();
+        let res = solver.solve(&root);
+        assert_eq!(res.mate, Some(true), "threads={threads}");
+        assert_eq!(
+            res.mate_steps,
+            45,
+            "threads={threads}: defender must maximize length (45) ahead of avoiding surplus (17), pv={:?}",
+            res.pv.iter().map(|m| m.to_sfen()).collect::<Vec<_>>()
+        );
+        assert_eq!(res.pv.len(), 45);
+        assert!(res.redundant, "45-ply optimal line has surplus pieces");
+        assert_valid_nodup_checkmate_pv(sfen, &res.pv);
     }
 }

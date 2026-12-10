@@ -5257,7 +5257,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                             tbase.make_tree_lookup(&child_ks, item, tn);
                             if item.tdata.pn == 0 {
                                 any_proven = true;
-                                if !item.inc() && item.tdata.sh < min_proven_sh {
+                                if item.tdata.sh < min_proven_sh {
                                     min_proven_sh = item.tdata.sh;
                                     best_proven_idx = Some(i);
                                 }
@@ -5296,10 +5296,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                             for (i, item) in list.iter_mut().enumerate() {
                                 let child_ks = pos.key_forward_item(item);
                                 tbase.make_tree_lookup(&child_ks, item, tn);
-                                if item.tdata.pn == 0
-                                    && !item.inc()
-                                    && item.tdata.sh < min_proven_sh
-                                {
+                                if item.tdata.pn == 0 && item.tdata.sh < min_proven_sh {
                                     min_proven_sh = item.tdata.sh;
                                     best_proven_idx = Some(i);
                                 }
@@ -5321,7 +5318,6 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                                 for (ci, citem) in list.iter().enumerate() {
                                     if ci != b_idx
                                         && citem.tdata.pn == 0
-                                        && !citem.inc()
                                         && citem.tdata.sh <= sh_cap
                                     {
                                         cand_checks.push(ci);
@@ -5393,8 +5389,14 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                                         reorder_first_and_mt(&mut ev_list);
                                     }
 
-                                    for ev_item in ev_list.iter().rev() {
-                                        if ev_item.tdata.pn == 0 && !ev_item.inc() {
+                                    let top_sh = ev_list.first().map_or(0, |e| e.tdata.sh);
+                                    for (eidx, ev_item) in ev_list.iter().enumerate().rev() {
+                                        if ev_item.tdata.pn == 0
+                                            && !ev_item.pr()
+                                            && (!ev_item.inc()
+                                                || eidx == 0
+                                                || ev_item.tdata.sh >= top_sh)
+                                        {
                                             new_children
                                                 .push(and_pos.move_forward(ev_item.head_move()));
                                         }
@@ -5406,6 +5408,9 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                                     let mut st = warm_mu.lock().unwrap();
                                     let mut pushed = 0usize;
                                     for cpos in new_children.drain(..) {
+                                        if st.visited.len() >= 8192 {
+                                            break;
+                                        }
                                         let key = (cpos.zkey(), cpos.mkey(root_tn));
                                         if st.visited.insert(key) {
                                             st.stack.push(cpos);
@@ -5486,8 +5491,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
     {
         let mut warmed = false;
         let gc_before_warm = self.tbase.gc_num();
-        if !mvlist.inc()
-            && mvlist.tdata.sh >= 32
+        if mvlist.tdata.sh >= 32
             && self.pool.current_num_threads() >= 2
             && !self.error
             && !self.suspend
@@ -5503,11 +5507,9 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
             self.skip_sh_capped_probes =
                 warmed && pass == 0 && self.tbase.gc_num() == gc_before_warm;
             self.tbase.clear_protect();
-            if !mvlist.inc() {
-                let mut list = self.acquire_list();
-                self.make_tree_or_inner(root, mvlist, &mut list);
-                self.release_list(list);
-            }
+            let mut list = self.acquire_list();
+            self.make_tree_or_inner(root, mvlist, &mut list);
+            self.release_list(list);
             if mvlist.inc() {
                 self.redundant = true;
             }
@@ -5557,7 +5559,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
             }
             let child_ks = pos.key_forward_item(&list[i]);
             self.tbase.make_tree_lookup(&child_ks, &mut list[i], tn);
-            if list[i].tdata.pn == 0 && !list[i].inc() && list[i].tdata.sh < min_proven_sh {
+            if list[i].tdata.pn == 0 && list[i].tdata.sh < min_proven_sh {
                 min_proven_sh = list[i].tdata.sh;
             }
             if !list[i].search()
@@ -5647,11 +5649,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
             return;
         }
 
-        if !self.in_pv_extract
-            && self.tbase.gc_num() >= 64
-            && mvlist.tdata.sh < list[0].tdata.sh
-            && !list[0].inc()
-        {
+        if !self.in_pv_extract && self.tbase.gc_num() >= 64 && mvlist.tdata.sh < list[0].tdata.sh {
             let ptsh = mvlist.tdata.sh;
             for item in list.iter_mut() {
                 if item.tdata.pn != 0 || self.suspend {
@@ -5673,7 +5671,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
             return;
         }
 
-        while !list[0].inc() && !list[0].pr() && !self.suspend && !self.error {
+        while !list[0].pr() && !self.suspend && !self.error {
             let child_pos = pos.move_forward(list[0].head_move());
             let mut sub = self.acquire_list();
             self.make_tree_and_inner(&child_pos, &mut list[0], &mut sub);
@@ -5777,7 +5775,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
         let ks = pos.key_state();
         let current = self.tbase.make_tree_set_item(&ks, tn, false);
         for item in list.iter_mut() {
-            if !item.inc() && !item.cu() && !item.pr() && !self.suspend && !self.error {
+            if !item.cu() && !item.pr() && !self.suspend && !self.error {
                 let child_pos = pos.move_forward(item.head_move());
                 let mut sub = self.acquire_list();
                 self.make_tree_or_inner(&child_pos, item, &mut sub);
@@ -5875,7 +5873,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
 
         sort_or(list);
 
-        if list[0].tdata.pn == 0 && (list[0].inc() || list[0].tdata.sh == 0) {
+        if list[0].tdata.pn == 0 && list[0].tdata.sh == 0 {
             mvlist.tdata.pn = list[0].tdata.pn;
             mvlist.tdata.dn = if pos.count() > 0 {
                 disproof_number(list).0
@@ -5905,7 +5903,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                     self.release_list(sub);
                     drop(_cur_guard);
                     item.set_pr(true);
-                    if item.tdata.pn == 0 && item.inc() {
+                    if item.tdata.pn == 0 && item.tdata.sh == 0 {
                         break;
                     }
                 }
@@ -5929,14 +5927,16 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                 let child_pos = pos.move_forward(item.head_move());
                 self.probe_and(&child_pos, thdata, item);
                 item.set_pr(true);
-                if item.tdata.pn == 0 && item.inc() {
+                if item.tdata.pn == 0 && item.tdata.sh == 0 {
                     break;
                 }
             }
         }
 
         sort_or(list);
-        if mvlist.tdata.sh > list[0].tdata.sh || list[0].inc() {
+        if mvlist.tdata.sh > list[0].tdata.sh
+            || (mvlist.tdata.sh == list[0].tdata.sh && mvlist.inc() && !list[0].inc())
+        {
             mvlist.tdata.pn = list[0].tdata.pn;
             mvlist.tdata.dn = if pos.count() > 0 {
                 disproof_number(list).0
@@ -6009,7 +6009,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
             i += 1;
         }
 
-        sort_and(list);
+        sort_and_mt(list);
 
         let thdata = TData {
             pn: INFINATE - 1,
@@ -6022,20 +6022,20 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
             if list[0].tdata.dn == 0 || list[0].tdata.pn >= INFINATE - 1 {
                 break;
             }
-            reorder_first_and(list);
+            reorder_first_and_mt(list);
         }
 
         let mut tsh = ptsh.saturating_sub(1);
         let ks = pos.key_state();
         let current = self.tbase.make_tree_set_item(&ks, tn, false);
-        while !list[0].inc() && !list[0].pr() && !self.suspend {
+        while !list[0].pr() && !self.suspend {
             tsh = tsh.min(list[0].tdata.sh);
             let child_pos = pos.move_forward(list[0].head_move());
             let mut sub = self.acquire_list();
             self.bns_plus_or_inner(&child_pos, &mut list[0], tsh, &mut sub);
             self.release_list(sub);
             list[0].set_pr(true);
-            reorder_first_and(list);
+            reorder_first_and_mt(list);
         }
         self.tbase.clear_current_token(current);
 
@@ -6293,7 +6293,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                                         self.probe_and(&child, th, item);
                                     }
                                     if item.tdata.pn == 0 {
-                                        if ghi_here && !item.inc() && !item.pr() {
+                                        if ghi_here && !item.pr() {
                                             let saved_err = self.error;
                                             let saved_force = self.mt_force_sh;
                                             let saved_in_pv = self.in_pv_extract;
@@ -6368,7 +6368,13 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                 } else if !pos.mkey(def_tn).is_empty() {
                     let all_short = list.iter().all(|it| {
                         it.all_moves().into_iter().all(|emv| {
-                            let mut tmp = MvItem::single_with_hints(emv, it.src_koma, it.cap_koma);
+                            let src_koma = if emv.is_board_move() {
+                                pos.board_at(emv.prev_pos as usize)
+                            } else {
+                                0
+                            };
+                            let cap_koma = pos.board_at(emv.dest());
+                            let mut tmp = MvItem::single_with_hints(emv, src_koma, cap_koma);
                             let cks = pos.key_forward_item(&tmp);
                             self.tbase.make_tree_lookup(&cks, &mut tmp, root_tn);
                             tmp.tdata.sh <= 2 && tmp.tdata.dn != 0
@@ -6531,9 +6537,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                     && list.iter().all(|it| it.tdata.pn == 0)
                     && list.iter().any(|it| {
                         let cks = pos.key_forward_item(it);
-                        !it.inc()
-                            && !it.pr()
-                            && !expanded_or.contains(&(cks.zkey, cks.mkey_for(root_tn)))
+                        !it.pr() && !expanded_or.contains(&(cks.zkey, cks.mkey_for(root_tn)))
                     })
                 {
                     let saved_err = self.error;
@@ -6545,7 +6549,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                     for item in &mut list {
                         let cks = pos.key_forward_item(item);
                         let ckey = (cks.zkey, cks.mkey_for(root_tn));
-                        if !item.inc() && !item.pr() && expanded_or.insert(ckey) {
+                        if !item.pr() && expanded_or.insert(ckey) {
                             let child = pos.move_forward(item.head_move());
                             let mut sub = self.acquire_list();
                             self.make_tree_or_inner(&child, item, &mut sub);
@@ -6589,7 +6593,7 @@ impl<'a, H, F> PostTreeBuilder<'a, H, F> {
                     break;
                 }
                 let mv = list[0].head_move();
-                if list.len() >= 2 && !list[0].inc() && !list[1].inc() {
+                if list.len() >= 2 {
                     and_hist.push((pos.clone(), ply, and_full_key, mv, list[1].tdata.sh));
                 }
                 pv.push(mv);
@@ -7175,7 +7179,7 @@ impl ParallelEngine {
         if mvlist.tdata.pn == 0 && !post.suspend && !post.error {
             post.make_tree(root, &mut mvlist);
             let mut lv = config.search_level;
-            while lv > 0 && !post.redundant && !post.suspend && !post.error {
+            while lv > 0 && !post.suspend && !post.error {
                 post.add_thpn = post.add_thpn.saturating_add(1);
                 self.tbase.clear_protect();
                 let ptsh = mvlist.tdata.sh;

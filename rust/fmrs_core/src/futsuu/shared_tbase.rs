@@ -1705,7 +1705,10 @@ impl ShardSlot {
                 MKeyCmp::Equal => {
                     let td = c.head_tdata;
                     if td.pn == 0 {
-                        if (force_sh && !c.protect) || td.sh > mv.tdata.sh || c.hinc != mv.hinc() {
+                        if (force_sh && !c.protect)
+                            || td.sh > mv.tdata.sh
+                            || (td.sh == mv.tdata.sh && c.hinc && !mv.hinc())
+                        {
                             c.head_tdata.sh = mv.tdata.sh;
                             c.hinc = mv.hinc();
                             c.nouse = mv.nouse;
