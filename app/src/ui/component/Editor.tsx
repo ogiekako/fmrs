@@ -226,30 +226,17 @@ export function Editor(props: {}) {
               ← 協力詰ソルバー
             </a>
           ) : (
-            <>
-              <a
-                href={futsuuPagePath()}
-                className="text-secondary text-decoration-none"
-                onClick={(e) => {
-                  e.preventDefault();
-                  if (state.solving) return;
-                  dispatch({ ty: "set-mode", mode: "futsuu" });
-                }}
-              >
-                普通詰ソルバー →
-              </a>
-              <a
-                href={ogiekakoPagePath()}
-                className="text-secondary text-decoration-none"
-                onClick={(e) => {
-                  e.preventDefault();
-                  if (state.solving) return;
-                  setShowOgiekako(true);
-                }}
-              >
-                ogiekako 協力詰作品集 →
-              </a>
-            </>
+            <a
+              href={ogiekakoPagePath()}
+              className="text-secondary text-decoration-none"
+              onClick={(e) => {
+                e.preventDefault();
+                if (state.solving) return;
+                setShowOgiekako(true);
+              }}
+            >
+              ogiekako 協力詰作品集 →
+            </a>
           )}
         </div>
       </div>
